@@ -23,6 +23,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install Linux runtime libraries for Gmsh
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglu1-mesa libxrender1 libxcursor1 libxft2 libxinerama1
+
       - name: Install dependencies
         run: |
           npm ci
@@ -56,4 +61,4 @@ jobs:
           files: fem-workbench.vsix
 
       - name: Publish to Visual Studio Marketplace (Trusted Publishing OIDC)
-        run: npx @vscode/vsce publish --oidc
+        run: npx @vscode/vsce publish --oidc --packagePath fem-workbench.vsix
