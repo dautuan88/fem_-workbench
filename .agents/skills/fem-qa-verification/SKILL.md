@@ -23,7 +23,7 @@ description: Strict anti-hallucination verification workflow for FEM Workbench. 
 
 ## Mandatory Verification Sequence
 
-Run all of the following from `/Volumes/AnhTuanDAU/fem-workbench` after the final code edit:
+Run all of the following from `/Volumes/AnhTuanDAU/fem-workbench` after the final code edit (for full release steps including Marketplace validation & live reinstall check, also invoke `kaizen-release-gate`):
 
 ```bash
 npm run check-types
@@ -32,9 +32,10 @@ npm run test:ts
 npm run test:py
 npm run test:e2e
 npm run test:vscode
+npm run test:live-vscode
 .venv/bin/python scripts/verify_capability_matrix.py
 .venv/bin/python scripts/benchmark_large_mesh.py --smoke
-npx @vscode/vsce package
+npx @vscode/vsce package --no-dependencies -o /tmp/fem-workbench-check.vsix
 ```
 
-Also enforce `.agents/rules/PROJECT_RULES.md`: all commands must exit with code `0` after the final edit with zero skipped assertions and clean VSIX packaging.
+Also enforce `.agents/rules/PROJECT_RULES.md` and `.agents/rules/KAIZEN_RELEASE_LAW.md`: all commands must exit with code `0` after the final edit with zero skipped assertions and clean VSIX packaging.

@@ -1,50 +1,12 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findVsCodeExecutable } from './vsCodeLauncherHelper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
-
-function findVsCodeExecutable() {
-  if (process.env.VSCODE_EXECUTABLE_PATH && fs.existsSync(process.env.VSCODE_EXECUTABLE_PATH)) {
-    return process.env.VSCODE_EXECUTABLE_PATH;
-  }
-  if (process.platform === 'darwin') {
-    for (const candidate of [
-      '/Applications/Visual Studio Code.app/Contents/MacOS/Code',
-      '/Applications/Visual Studio Code.app/Contents/MacOS/Electron',
-    ]) {
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
-  if (process.platform === 'win32') {
-    const winCandidates = [
-      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe'),
-      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Microsoft VS Code', 'Code.exe'),
-      'C:\\Program Files\\Microsoft VS Code\\Code.exe',
-    ].filter(Boolean);
-    for (const c of winCandidates) {
-      if (fs.existsSync(c)) return c;
-    }
-    try {
-      const out = execFileSync('where', ['code.cmd'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-      const first = out.split(/\r?\n/)[0]?.trim();
-      if (first) {
-        const codeExe = path.resolve(path.dirname(first), '..', 'Code.exe');
-        if (fs.existsSync(codeExe)) return codeExe;
-      }
-    } catch {
-      // Fall through
-    }
-  }
-  const candidates = ['/usr/bin/code', '/usr/share/code/code', '/snap/bin/code'];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return null;
-}
 
 async function main() {
   const exe = findVsCodeExecutable();

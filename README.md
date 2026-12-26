@@ -8,6 +8,20 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+---
+
+## Live Interactive Demo & Video Walkthrough
+
+> **Inside VS Code?** Open the built-in interactive English guide anytime via **Command Palette** (`Ctrl+Shift+P` / `Cmd+Shift+P`) → **`FEM Workbench: Open Quick Start Walkthrough (English)`** (or via **Help → Get Started → FEM Workbench**).
+
+![FEM Workbench Interactive Live Demo Inside VS Code](media/demo.gif)
+
+[![Watch Full HD Demo Video (MP4)](media/screenshots/video_poster.png)](https://github.com/dautuan88/fem_-workbench/raw/main/media/demo.mp4)
+
+*(Click the preview card above to open the **Full HD MP4 Demo Video** cleanly in your browser — covering 3D VTU warp/Von Mises/Plot Over Line/Solid Slice, SpreadSheet Top-25 Table, Gmsh 3D Studio CAD inspection & refinement, Code_Aster `.export` Form + `.comm` validation, and Abaqus `.inp` boundary condition checks directly inside VS Code.)*
+
+---
+
 ## Why FEM Workbench?
 
 Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaView, **FEM Workbench** combines:
@@ -21,11 +35,27 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 
 ## Screenshots
 
-| ParaView-Style VTU Postprocessing (`DEPL` + `SIGM_VonMises` + Plot Over Line) | Gmsh Desktop Studio (`gmsh_pipe_flange.py` + `Quality_SICN` + CAD Inspector) |
+| Real VS Code 3D Postprocessing (`cantilever_beam.vtu` Deform + `SIGM_VonMises` + Plot Over Line) | Real VS Code Gmsh Desktop Studio (`gmsh_pipe_flange.py` + `Quality_SICN` + CAD Inspector) |
 |---|---|
 | ![VTU Postprocessing](media/screenshots/vtu_postproc.png) | ![Gmsh Desktop Studio](media/screenshots/gmsh_studio.png) |
-| **Abaqus `.inp` Assembly Pre-Check (2 Instances + `*BOUNDARY` / `*CLOAD` 3D Markers)** | **Synchronized Split Compare A/B + Top-25 Extremes SpreadSheet View** |
-| ![Abaqus Precheck](media/screenshots/abaqus_precheck.png) | ![Split Compare](media/screenshots/split_compare.png) |
+| **Code_Aster `.export` Graphical Form + Validated `.comm` IntelliSense** | **Abaqus `.inp` Assembly (`*BOUNDARY` / `*CLOAD` 3D Arrows & Sets)** |
+| ![Code_Aster Workbench](media/screenshots/code_aster_workbench.png) | ![Abaqus Precheck](media/screenshots/abaqus_precheck.png) |
+
+**Synchronized Split Compare (A/B + Diff B−A) & Top-25 Extremes SpreadSheet View:**
+
+![Split Compare & Extremes Table](media/screenshots/split_compare.png)
+
+---
+
+## Quick English User Guide (Inside VS Code)
+
+1. **Zero-Python Instant 3D Viewer**: Click any `.vtu`, `.pvtu`, `.vtp`, `.vtk`, or `.pvd` file in Explorer to open the WebGL viewer (`Surface + Edges`, `Wireframe`, `WarpByVector`, `Slice / Marching Tetrahedra`, `Threshold`, `3D Glyphs`, `Plot Over Line`, `Calculator`, `Save/Load View`, `PNG 2x Export`).
+2. **Mouse & ViewCube Controls**: Use **ParaView/VTK** (`Left-drag` Rotate, `Middle/Shift+Left` Pan, `Scroll` Zoom) or switch **Mouse Preset → Gmsh** (`Right-drag` Pan). Click any **ViewCube** face (`+X`, `-X`, `+Y`, `-Y`, `+Z`, `-Z`, `Iso [6]`) or press **`R`** / **`Reset View`** to snap camera.
+3. **Interactive Walkthrough**: Run **FEM Workbench: Open Quick Start Walkthrough (English)** to launch bundled demo models (`cantilever_beam.vtu`, `gmsh_pipe_flange.py`, `code_aster_demo.export`, `abaqus_bracket.inp`) in one click—even without an open workspace.
+4. **Environments & Solvers (Optional, Non-Invasive)**:
+   - Restricted workstation without admin rights? Keep **Status Bar → `FEM: Visualizer Mode`** (`femWorkbench.operatingMode = "visualizer-only"`).
+   - Need `.med`/`.rmed`/`.xdmf`/`.inp`/`.cdb` or live `gmsh`: run **Setup Local Python & Gmsh (`.venv` — Opt-In)** or pick an existing Conda/venv via **Select FEM Python Environment**.
+   - Run **FEniCSx (`Serial` / `MPI`)** and **Code_Aster (`.export` / Docker / `run_aster` / `cave`)** directly via right-click or the **FEM Project Explorer** sidebar.
 
 ---
 
@@ -181,9 +211,10 @@ npm run test:ts
 # Python backend unit tests
 PYTHONPATH=python python3 -m pytest python/tests -v
 
-# Headless Chrome WebGL E2E, VS Code Electron Extension Host tests & Large-Mesh benchmark
+# Real VS Code Electron Extension Host & Kaizen All-Buttons E2E + Benchmarks
 npm run test:e2e
 npm run test:vscode
+npm run test:live-vscode
 python3 scripts/verify_capability_matrix.py
 python3 scripts/benchmark_large_mesh.py --all
 ```

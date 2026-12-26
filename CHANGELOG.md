@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3] - 2026-12-26
+
+### Added
+- **Interactive VS Code English Walkthrough & Guide**: Contributed **Get Started with FEM Workbench** (`contributes.walkthroughs` + command `femWorkbench.openWalkthrough`) with 5 illustrated step-by-step modules and one-click sample launchers (`examples/cantilever_beam.vtu`, `gmsh_pipe_flange.py`, `code_aster_demo.export`, `abaqus_bracket.inp`) working even in workspace-less windows.
+- **Visual Documentation & Video Demo**: Captured clean real Electron VS Code screenshots (`media/screenshots/*.png`, including `.export` + `.comm` split workflow), animated inline Marketplace walkthrough GIF (`media/demo.gif`), and Full HD H.264 demo video (`media/demo.mp4` linked via poster card).
+- **Kaizen PDCA Pre-Release & Live VS Code Verification Law**: Added `.agents/rules/KAIZEN_RELEASE_LAW.md`, `AGENTS.md`, `.agents/skills/kaizen-release-gate/SKILL.md`, and cross-platform live Electron CDP harness (`npm run test:live-vscode` via `test/liveVsCodeAllButtons.mjs` + `test/suite/liveVsCodeSuite.js`) enforcing 10 QA gates, REX-to-Regression test locking, dual independent audits, 3-OS CI, and post-publish Marketplace reinstall smoke checks.
+
 ## [0.1.2] - 2026-12-26
 
 ### Fixed (Post-v0.1.1 Live VS Code Verification)

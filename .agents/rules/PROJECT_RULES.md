@@ -18,19 +18,20 @@ Every contributor and AI coding agent working in `/Volumes/AnhTuanDAU/fem-workbe
 
 ## 2. Full QA & E2E Verification Gate (No Shortcuts, No Skips)
 
-After the **final code edit**, ALL of the following checks MUST be executed and pass with exit code `0` and zero skipped/relaxed assertions before concluding work or pushing:
+After the **final code edit**, ALL of the following checks MUST be executed and pass with exit code `0` and zero skipped/relaxed assertions before concluding work or pushing (see [KAIZEN_RELEASE_LAW.md](.agents/rules/KAIZEN_RELEASE_LAW.md) for the complete PDCA pre-release pipeline):
 
 1. TypeScript typecheck: `npm run check-types`
 2. Production bundle build: `npm run build`
 3. Pure-TypeScript / Node unit tests: `npm run test:ts`
 4. Python backend tests: `npm run test:py` (`PYTHONPATH=python pytest python/tests -v`)
 5. Real Headless Chrome WebGL E2E: `npm run test:e2e` (`0` console errors, `0` uncaught exceptions, non-blank renders)
-6. Real VS Code Electron Extension Host E2E: `npm run test:vscode` (activation, commands, LSP, CustomEditors, Webview/onboarding flows)
-7. Capability Matrix audit: `python scripts/verify_capability_matrix.py` (`"ok": true`)
-8. Large-mesh smoke benchmark: `python scripts/benchmark_large_mesh.py --smoke`
-9. Clean VSIX package & hygiene check: `npx @vscode/vsce package` producing a `.vsix` with `0` macOS `._*`, `0` `__pycache__`, `0` `.pyc`, `0` `.venv`, and `0` `node_modules` entries.
+6. Real VS Code Electron Extension Host E2E: `npm run test:vscode` (activation, commands, LSP, CustomEditors, Walkthrough, onboarding flows)
+7. Live Electron VS Code All-Buttons & Solvers CDP E2E: `npm run test:live-vscode` (tests real VS Code Webview DOM buttons, Gmsh Studio, `.export` Form, Explorer, Timebar, and live solvers when present / `FEM_REQUIRE_LIVE_SOLVERS=1`)
+8. Capability Matrix audit: `python scripts/verify_capability_matrix.py` (`"ok": true`)
+9. Large-mesh smoke benchmark: `python scripts/benchmark_large_mesh.py --smoke` (`--all` before releases)
+10. Clean VSIX package & hygiene check: `npx @vscode/vsce package` producing a `.vsix` with `0` macOS `._*`, `0` `__pycache__`, `0` `.pyc`, `0` `.venv`, and `0` `node_modules` entries (remove local test `.vsix` artifacts before committing).
 
-New user-facing commands, workflows, or file formats added to the extension MUST include matching automated unit tests **and** Chrome E2E or VS Code Extension Host E2E coverage before being considered complete.
+New user-facing commands, workflows, file formats, or REX/live-testing bug fixes MUST include matching automated unit tests **and** Chrome E2E or VS Code live E2E assertions (**REX-to-Regression Lock**) before release.
 
 ---
 

@@ -12,7 +12,9 @@ tsconfig.json
 tsconfig.webview.json
 esbuild.js
 CONTRIBUTING.md
+AGENTS.md
 .gitignore
+media/*.mp4
 **/*.map
 **/*.ts
 .pytest_cache/**

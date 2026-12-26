@@ -12,8 +12,15 @@ import { FenicsxRunner } from './solvers/fenicsxRunner.js';
 import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
 import { FemProjectExplorer } from './views/femProjectExplorer.js';
 
-function resolveTargetUri(arg?: unknown): vscode.Uri | undefined {
+function resolveTargetUri(arg?: unknown, extensionUri?: vscode.Uri): vscode.Uri | undefined {
   if (arg instanceof vscode.Uri) return arg;
+  if (typeof arg === 'string' && arg.trim()) {
+    const trimmed = arg.trim();
+    if (!path.isAbsolute(trimmed) && extensionUri) {
+      return vscode.Uri.joinPath(extensionUri, ...trimmed.split(/[\\/]+/));
+    }
+    return vscode.Uri.file(trimmed);
+  }
   if (arg && typeof arg === 'object' && 'resourceUri' in arg) {
     const maybe = (arg as { resourceUri?: vscode.Uri }).resourceUri;
     if (maybe instanceof vscode.Uri) return maybe;
@@ -102,7 +109,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('femWorkbench.refreshExplorer', () => explorer.refresh()),
 
     vscode.commands.registerCommand('femWorkbench.openInViewer', async (arg?: unknown) => {
-      let uri = resolveTargetUri(arg);
+      let uri = resolveTargetUri(arg, context.extensionUri);
       if (!uri) {
         const picked = await vscode.window.showOpenDialog({
           canSelectMany: false,
@@ -135,6 +142,8 @@ export function activate(context: vscode.ExtensionContext): void {
       const ext = path.extname(uri.fsPath).toLowerCase();
       if (ext === '.bp' || ext === '.py' || ext === '.geo') {
         await viewerProvider.openProgrammaticPanel(uri);
+      } else if (ext === '.export') {
+        await vscode.commands.executeCommand('vscode.openWith', uri, ExportFormEditorProvider.viewType);
       } else if (ext === '.npz') {
         await vscode.commands.executeCommand('vscode.openWith', uri, FemViewerProvider.npzViewType);
       } else {
@@ -143,12 +152,20 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('femWorkbench.openInGmshStudio', async (arg?: unknown) => {
-      const uri = resolveTargetUri(arg);
+      const uri = resolveTargetUri(arg, context.extensionUri);
       if (!uri) {
         vscode.window.showWarningMessage('Open or select a .geo, .msh, or Python gmsh script first.');
         return;
       }
       await viewerProvider.openProgrammaticPanel(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.openWalkthrough', async () => {
+      await vscode.commands.executeCommand(
+        'workbench.action.openWalkthrough',
+        'dautuan88.fem-workbench#femWorkbench.gettingStarted',
+        false
+      );
     }),
 
     vscode.commands.registerCommand('femWorkbench.openAdiosDirectory', async () => {
@@ -190,7 +207,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('femWorkbench.runFenicsx', async (arg?: unknown) => {
-      const uri = resolveTargetUri(arg);
+      const uri = resolveTargetUri(arg, context.extensionUri);
       if (!uri) {
         vscode.window.showWarningMessage('Open or select a FEniCSx Python script first.');
         return;
@@ -199,7 +216,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('femWorkbench.runFenicsxMpi', async (arg?: unknown) => {
-      const uri = resolveTargetUri(arg);
+      const uri = resolveTargetUri(arg, context.extensionUri);
       if (!uri) {
         vscode.window.showWarningMessage('Open or select a FEniCSx Python script first.');
         return;
@@ -208,7 +225,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('femWorkbench.runCodeAster', async (arg?: unknown) => {
-      const uri = resolveTargetUri(arg);
+      const uri = resolveTargetUri(arg, context.extensionUri);
       if (!uri || !uri.fsPath.toLowerCase().endsWith('.export')) {
         vscode.window.showWarningMessage('Open or select a Code_Aster .export file first.');
         return;
@@ -217,7 +234,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('femWorkbench.validateCodeAsterStudy', async (arg?: unknown) => {
-      const uri = resolveTargetUri(arg);
+      const uri = resolveTargetUri(arg, context.extensionUri);
       if (!uri) return;
       if (uri.fsPath.toLowerCase().endsWith('.export')) {
         await commSupport.validateExportStudy(uri);

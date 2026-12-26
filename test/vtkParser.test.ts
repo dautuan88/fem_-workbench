@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import test from 'node:test';
 import * as zlib from 'node:zlib';
 import { validateCommText } from '../src/parsers/commValidator.js';
@@ -937,4 +939,11 @@ test('REX regression: 2D/3D skin dedup, PVTU Point+Cell same-name fields, and SI
     expUnits
   );
   assert.ok(badGmshIssues.some((iss) => iss.severity === 'error' && iss.message.includes('UNITE_GMSH=99')));
+
+  // REX regression: bundled examples/code_aster_demo.export references mesh.msh, so examples/mesh.geo with FACE_L/FACE_R must ship in repo
+  const exDir = path.join(process.cwd(), 'examples');
+  const meshGeo = fs.readFileSync(path.join(exDir, 'mesh.geo'), 'utf8');
+  const demoComm = fs.readFileSync(path.join(exDir, 'code_aster_demo.comm'), 'utf8');
+  assert.ok(meshGeo.includes('FACE_L') && meshGeo.includes('FACE_R') && meshGeo.includes('SOLID'));
+  assert.ok(demoComm.includes("'FACE_L'") && demoComm.includes("'FACE_R'"));
 });

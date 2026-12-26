@@ -1,0 +1,88 @@
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+export function findVsCodeExecutable() {
+  if (process.env.VSCODE_EXECUTABLE_PATH && fs.existsSync(process.env.VSCODE_EXECUTABLE_PATH)) {
+    return process.env.VSCODE_EXECUTABLE_PATH;
+  }
+  if (process.platform === 'darwin') {
+    for (const candidate of [
+      '/Applications/Visual Studio Code.app/Contents/MacOS/Code',
+      '/Applications/Visual Studio Code.app/Contents/MacOS/Electron',
+    ]) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  if (process.platform === 'win32') {
+    const winCandidates = [
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Microsoft VS Code', 'Code.exe'),
+      'C:\\Program Files\\Microsoft VS Code\\Code.exe',
+    ].filter(Boolean);
+    for (const c of winCandidates) {
+      if (fs.existsSync(c)) return c;
+    }
+    try {
+      const out = execFileSync('where', ['code.cmd'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const first = out.split(/\r?\n/)[0]?.trim();
+      if (first) {
+        const codeExe = path.resolve(path.dirname(first), '..', 'Code.exe');
+        if (fs.existsSync(codeExe)) return codeExe;
+      }
+    } catch {
+      // Fall through
+    }
+  }
+  for (const c of ['/usr/bin/code', '/usr/share/code/code', '/snap/bin/code']) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+export function findProjectPython(repoRoot) {
+  const candidates =
+    process.platform === 'win32'
+      ? [path.join(repoRoot, '.venv', 'Scripts', 'python.exe'), 'python']
+      : [path.join(repoRoot, '.venv', 'bin', 'python'), 'python3', 'python'];
+  for (const c of candidates) {
+    if (c.includes(path.sep)) {
+      if (fs.existsSync(c)) return c;
+    } else {
+      try {
+        execFileSync(c, ['--version'], { stdio: 'ignore' });
+        return c;
+      } catch {
+        // Try next
+      }
+    }
+  }
+  return null;
+}
+
+export function findInstalledExtensionDir(publisherDotName = 'dautuan88.fem-workbench') {
+  const extRoot = path.join(os.homedir(), '.vscode', 'extensions');
+  if (!fs.existsSync(extRoot)) return null;
+  const matches = fs
+    .readdirSync(extRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name.startsWith(`${publisherDotName}-`))
+    .map((d) => d.name)
+    .sort()
+    .reverse();
+  return matches.length > 0 ? path.join(extRoot, matches[0]) : null;
+}
+
+export function allocateEphemeralPort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 9335;
+      srv.close(() => resolve(port));
+    });
+  });
+}

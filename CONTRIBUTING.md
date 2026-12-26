@@ -33,14 +33,14 @@ PYTHONPATH=python python3 -m pytest python/tests -v
 
 ## Pull Requests & Mandatory Project Rules
 
-All contributions MUST follow the repository engineering and QA law defined in [PROJECT_RULES.md](.agents/rules/PROJECT_RULES.md), [CHIEF_ENGINEER_MINDSET.md](.agents/rules/CHIEF_ENGINEER_MINDSET.md), [fem-first-principles-review](.agents/skills/fem-first-principles-review/SKILL.md), and [fem-qa-verification](.agents/skills/fem-qa-verification/SKILL.md):
+All contributions MUST follow the repository engineering and QA law defined in [PROJECT_RULES.md](.agents/rules/PROJECT_RULES.md), [KAIZEN_RELEASE_LAW.md](.agents/rules/KAIZEN_RELEASE_LAW.md), [CHIEF_ENGINEER_MINDSET.md](.agents/rules/CHIEF_ENGINEER_MINDSET.md), [fem-first-principles-review](.agents/skills/fem-first-principles-review/SKILL.md), [fem-qa-verification](.agents/skills/fem-qa-verification/SKILL.md), and [kaizen-release-gate](.agents/skills/kaizen-release-gate/SKILL.md):
 
 - Think through edge cases (cross-platform, workspace-less mode, Remote SSH, non-admin workstations) before writing code.
-- Keep functions modular and add both unit tests in `test/` / `python/tests/` and E2E checks (`test/suite/extensionHost.test.js` or `test/e2e/verifyWebviewChrome.mjs`) for new user-facing workflows.
+- Keep functions modular and add both unit tests in `test/` / `python/tests/` and E2E checks (`test/suite/extensionHost.test.js`, `test/e2e/verifyWebviewChrome.mjs`, or `test/suite/liveVsCodeSuite.js`) for new user-facing workflows (**REX-to-Regression Lock**).
 - Never fabricate results or swallow parse/render errors silently.
-- Run the **complete** post-edit verification sequence before submitting:
+- Run the **complete** post-edit Kaizen verification sequence before submitting or releasing:
   1. `npm run check-types && npm run build`
   2. `npm run test:ts && npm run test:py`
-  3. `npm run test:e2e && npm run test:vscode`
+  3. `npm run test:e2e && npm run test:vscode && npm run test:live-vscode`
   4. `python3 scripts/verify_capability_matrix.py && python3 scripts/benchmark_large_mesh.py --smoke`
-  5. `npx @vscode/vsce package` (verify zero `._*`, `__pycache__`, `.venv`, `node_modules`)
+  5. `npx @vscode/vsce package` (verify zero `._*`, `__pycache__`, `.venv`, `node_modules`, then clean up local `.vsix` files)

@@ -32,6 +32,7 @@ async function run() {
     'femWorkbench.setupLocalPython',
     'femWorkbench.setOperatingMode',
     'femWorkbench.openSetupGuide',
+    'femWorkbench.openWalkthrough',
   ]) {
     assert.ok(cmds.includes(expectedCmd), `Missing command registration: ${expectedCmd}`);
   }
@@ -178,10 +179,22 @@ async function run() {
     await fs.rm(tmpPvtuDir, { recursive: true, force: true }).catch(() => {});
   }
 
-  // 5. Verify extensionKind, Docker settings schema, and opening FEM .py script in editor
+  // 5. Verify extensionKind, Docker settings schema, Walkthrough assets & bundled example string arg, and opening FEM .py script
   assert.deepEqual(ext.packageJSON.extensionKind, ['workspace']);
   const inspectImg = cfg.inspect('codeAster.dockerImage');
   assert.equal(inspectImg?.defaultValue, 'local/code-aster:latest');
+
+  const walkthroughs = ext.packageJSON.contributes?.walkthroughs ?? [];
+  assert.ok(walkthroughs.length >= 1, 'Expected contributes.walkthroughs entry');
+  for (const step of walkthroughs[0].steps ?? []) {
+    if (step.media?.image) {
+      const mediaPath = path.join(repoRoot, step.media.image);
+      const exists = await fs.access(mediaPath).then(() => true).catch(() => false);
+      assert.equal(exists, true, `Walkthrough step '${step.id}' references missing image: ${step.media.image}`);
+    }
+  }
+  await vscode.commands.executeCommand('femWorkbench.openWalkthrough');
+  await vscode.commands.executeCommand('femWorkbench.openInViewer', 'examples/cantilever_beam.vtu');
 
   const fenicsUri = vscode.Uri.file(path.join(repoRoot, 'examples', 'fenicsx_demo.py'));
   const fenicsDoc = await vscode.workspace.openTextDocument(fenicsUri);

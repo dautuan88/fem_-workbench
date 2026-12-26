@@ -1,0 +1,49 @@
+---
+trigger: always_on
+---
+
+# Kaizen PDCA Pre-Release & Continuous Improvement Law
+
+Every release (`patch`, `minor`, or `major`) of **FEM Workbench** MUST follow the structured **Kaizen / PDCA Loop** to eliminate regressions and guarantee zero-defect user experience inside real VS Code across Windows, macOS, and Linux.
+
+---
+
+## 1. Plan — First-Principles Design & Boundary Audit
+- Read affected files before modifying code.
+- Explicitly design for all OS matrices (`win32`, `darwin`, `linux`), unactivated Conda/venv paths, Workspace vs Workspace-less sessions, Remote SSH (`.fwb` binary buffers), and **Visualizer-Only** corporate machines without admin rights or solvers.
+
+## 2. Do — Clean-Room MIT & Minimal-Friction Implementation
+- Maintain clean-room MIT boundaries (never copy GPL code).
+- Keep pure logic in `vscode`-free testable modules and execute subprocesses with argument arrays (`execFile` / `ShellExecution(cmd, args)`).
+
+## 3. Check — The 10-Gate Verification Standard (After Final Edit)
+Every release candidate MUST pass ALL 10 checks with exit code `0` and zero skipped assertions after the **final code or asset edit**:
+
+1. `npm run check-types` (Extension Host + Webview strict TypeScript)
+2. `npm run build` (Production esbuild bundle)
+3. `npm run test:ts` (Pure-TS parsers, filters, solver helpers, scaling)
+4. `npm run test:py` (`pytest` backend suite across VTU/PVTU/PVD/MED/RMED/INP/CDB/Gmsh/XDMF/NPZ)
+5. `npm run test:e2e` (Headless Chrome WebGL pixel & layout verification)
+6. `npm run test:vscode` (VS Code Extension Host commands, LSP, CustomEditors, Walkthrough)
+7. `npm run test:live-vscode` (Real Electron VS Code + CDP driving **all toolbar/sidebar/filter buttons**, `.export` Form, Gmsh 3D Studio, Timebar, Explorer, Status Bar, plus live Docker Code_Aster & Conda FEniCSx serial/MPI when solvers are present; `--require-solvers` on solver workstations)
+8. `python scripts/verify_capability_matrix.py` (`"ok": true`)
+9. `python scripts/benchmark_large_mesh.py --all` (up to `1,000,000` hexes)
+10. Clean VSIX hygiene scan (`npx @vscode/vsce package` + archive check: zero `._*` AppleDouble, `__pycache__`, `.pyc`, `.venv`, `.pytest_cache`, `node_modules`, stale root `.vsix` deleted)
+
+Plus **Visual Inspection** of screenshots captured inside real VS Code and **Dual Independent Sign-Off**:
+- `chief-engineer` -> explicit **`APPROVED`**
+- `fem-qa-auditor` -> explicit **`PASS`**
+
+## 4. Act — REX-to-Regression Rule (Never Fix Twice)
+Whenever a defect is uncovered during live VS Code testing, field usage (`REX`), or CI:
+1. Document the root cause clearly.
+2. Fix cleanly across all OS code paths (`darwin`, `linux`, `win32`).
+3. Add **both** a fast unit regression test (`test/` or `python/tests/`) **and** a live VS Code assertion (`test/suite/liveVsCodeSuite.js` / `test/suite/extensionHost.test.js`) before shipping so the defect is permanently locked out.
+
+## 5. Standardize — CI, Publish & Post-Release Live Verification
+Never declare a release finished right after `git push` or `vsce publish`:
+1. Confirm clean working tree (`git status --short` empty, zero `._*` or untracked `.vsix`).
+2. Wait for 3-OS GitHub Actions CI (`windows-latest`, `macos-latest`, `ubuntu-latest`) to finish `success`.
+3. Tag `vX.Y.Z` -> create GitHub Release -> wait for `Publish Extension` OIDC workflow to log `Published ... vX.Y.Z.`.
+4. Query Marketplace gallery API until the new version flips to validated (`flags === 1`).
+5. Run `code --install-extension dautuan88.fem-workbench --force` and execute a final smoke verification (`npm run test:live-vscode -- --installed`) directly against the Marketplace-installed copy.

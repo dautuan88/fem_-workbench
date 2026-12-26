@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and Python.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -246,6 +246,66 @@
         "title": "Refresh FEM Project Explorer",
         "category": "FEM Workbench",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "femWorkbench.openWalkthrough",
+        "title": "Open Quick Start Walkthrough (English)",
+        "category": "FEM Workbench",
+        "icon": "$(rocket)"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "femWorkbench.gettingStarted",
+        "title": "Get Started with FEM Workbench",
+        "description": "Interactive English guide: inspect 3D VTU/MED meshes without leaving VS Code, remesh with Gmsh Studio, and run Code_Aster or FEniCSx studies.",
+        "steps": [
+          {
+            "id": "vtuPostproc",
+            "title": "1. Open the 3D FEM Postprocessor (Zero Python)",
+            "description": "Open any `.vtu`, `.pvtu`, `.vtp`, `.vtk`, or `.pvd` file for hardware-accelerated WebGL postprocessing (`Deform`, `Von Mises`, `Slice`, `Threshold`, `Plot Over Line`, `Calculator`). No local Python or admin rights required.\n[Open Demo Cantilever Beam (.vtu)](command:femWorkbench.openInViewer?%5B%22examples%2Fcantilever_beam.vtu%22%5D)\n[Show FEM Project Explorer](command:workbench.view.extension.femWorkbench)",
+            "media": {
+              "image": "media/screenshots/vtu_postproc.png",
+              "altText": "FEM Workbench 3D Viewer inside VS Code displaying deformed beam stress contours and Plot Over Line"
+            }
+          },
+          {
+            "id": "liveDemoTour",
+            "title": "2. Explore Filters, Glyphs & Synchronized Split Compare",
+            "description": "Chain ParaView-style filters cleanly: **Solid Marching-Tetrahedra Slice**, **3D Vector Glyphs**, **Min/Max Pins**, **Top-25 Extreme Table**, and **Split Compare (A/B + Diff B−A)**.\n[Watch Full HD Demo Video (MP4)](https://github.com/dautuan88/fem_-workbench/raw/main/media/demo.mp4)\n[Read Full Documentation](https://github.com/dautuan88/fem_-workbench#readme)",
+            "media": {
+              "image": "media/demo.gif",
+              "altText": "Animated walkthrough of FEM Workbench postprocessing, Gmsh Studio, and Split Compare inside VS Code"
+            }
+          },
+          {
+            "id": "gmshStudio",
+            "title": "3. Gmsh Desktop Studio (.geo / .py / .msh)",
+            "description": "Generate 1D/2D/3D meshes, switch 1st/2nd order, inspect `Quality_SICN` & `Quality_AspectRatio`, toggle CAD curves/points, and export `.med` or Legacy `.msh` v2.2.\n[Open Gmsh Pipe Flange Script (.py)](command:femWorkbench.openInGmshStudio?%5B%22examples%2Fgmsh_pipe_flange.py%22%5D)",
+            "media": {
+              "image": "media/screenshots/gmsh_studio.png",
+              "altText": "Gmsh Desktop Studio tab inside VS Code showing curved flange tetrahedral mesh and CAD surface tags"
+            }
+          },
+          {
+            "id": "codeAsterAndFenicsx",
+            "title": "4. Run Code_Aster (.export/.comm/.rmed) & FEniCSx MPI",
+            "description": "Edit Code_Aster `.export` studies graphically, author `.comm` with clean-room MIT IntelliSense & live catalog extraction, monitor `.mess` Newton convergence, inspect `ELGA` Gauss points in `.rmed`, and run serial or MPI FEniCSx jobs.\n[Open Code_Aster Demo Study (.export)](command:femWorkbench.openInViewer?%5B%22examples%2Fcode_aster_demo.export%22%5D)\n[Select Python / Conda Environment](command:femWorkbench.selectPythonEnvironment)",
+            "media": {
+              "image": "media/screenshots/code_aster_workbench.png",
+              "altText": "Code_Aster .export graphical form editor and .comm study inside VS Code"
+            }
+          },
+          {
+            "id": "abaqusAnsysAndModes",
+            "title": "5. Abaqus / ANSYS Pre-Check & Visualizer-Only Mode",
+            "description": "Inspect Abaqus `.inp` assemblies (3D `*BOUNDARY`/`*CLOAD` markers & `*ELSET`) and ANSYS `.cdb` decks directly via Python. Locked-down laptop without solvers? Switch to **Visualizer-Only Mode** anytime.\n[Open Abaqus Bracket Assembly (.inp)](command:femWorkbench.openInViewer?%5B%22examples%2Fabaqus_bracket.inp%22%5D)\n[Open Setup, Docker & Remote SSH Guide](command:femWorkbench.openSetupGuide)",
+            "media": {
+              "image": "media/screenshots/abaqus_precheck.png",
+              "altText": "Abaqus assembly mesh with boundary condition and nodal load markers in VS Code"
+            }
+          }
+        ]
       }
     ],
     "menus": {
@@ -424,6 +484,7 @@
     "test:py": "node -e \"const fs=require('node:fs'); const py=fs.existsSync('.venv/bin/python')?'.venv/bin/python':(fs.existsSync('.venv/Scripts/python.exe')?'.venv/Scripts/python.exe':(process.platform==='win32'?'python':'python3')); require('node:child_process').execFileSync(py, ['-m', 'pytest', 'python/tests', '-v'], { stdio: 'inherit', env: { ...process.env, PYTHONPATH: 'python' } })\"",
     "test:e2e": "node test/e2e/verifyWebviewChrome.mjs",
     "test:vscode": "node test/runExtensionHostTests.mjs",
+    "test:live-vscode": "node test/liveVsCodeAllButtons.mjs",
     "test": "npm run check-types && npm run test:ts && npm run test:py",
     "package": "npx @vscode/vsce package"
   },
