@@ -54,6 +54,12 @@ const CORE_COMM_COMMANDS: CommCommandDoc[] = [
     snippet: 'FIN()',
   },
   {
+    name: 'PRE_GMSH',
+    summary: 'Convert a Gmsh legacy .msh (v2.2) mesh file into Aster ASCII format on a logical unit.',
+    signature: 'PRE_GMSH(UNITE_GMSH=19, UNITE_MAILLAGE=20)',
+    snippet: 'PRE_GMSH(UNITE_GMSH=${1:19}, UNITE_MAILLAGE=${2:20})',
+  },
+  {
     name: 'LIRE_MAILLAGE',
     summary: 'Read a mesh from a logical unit (MED, Aster, GMSH, Gibi).',
     signature: "LIRE_MAILLAGE(FORMAT='MED', UNITE=20, INFO=1)",

@@ -11,9 +11,13 @@ function findVsCodeExecutable() {
   if (process.env.VSCODE_EXECUTABLE_PATH && fs.existsSync(process.env.VSCODE_EXECUTABLE_PATH)) {
     return process.env.VSCODE_EXECUTABLE_PATH;
   }
-  const macElectron = '/Applications/Visual Studio Code.app/Contents/MacOS/Electron';
-  if (process.platform === 'darwin' && fs.existsSync(macElectron)) {
-    return macElectron;
+  if (process.platform === 'darwin') {
+    for (const candidate of [
+      '/Applications/Visual Studio Code.app/Contents/MacOS/Code',
+      '/Applications/Visual Studio Code.app/Contents/MacOS/Electron',
+    ]) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
   }
   if (process.platform === 'win32') {
     const winCandidates = [

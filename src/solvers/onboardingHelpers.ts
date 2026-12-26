@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { EnvironmentProbe } from '../types/fem.js';
 
@@ -46,6 +47,48 @@ export function resolveDefaultDockerPlatform(
     return 'linux/amd64';
   }
   return '';
+}
+
+async function defaultPathExists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve bare MPI launcher commands (`mpirun` / `mpiexec`) from the selected Python environment directory first
+ * so Conda/venv FEniCSx MPI works in VS Code tasks even without shell activation.
+ */
+export async function resolveMpiExecutable(
+  pythonExecutable: string,
+  configuredMpiCmd = 'mpirun',
+  existsFn: (p: string) => Promise<boolean> = defaultPathExists,
+  platform: string = process.platform
+): Promise<string> {
+  const configured = configuredMpiCmd.trim() || 'mpirun';
+  if (
+    configured.includes('/') ||
+    configured.includes('\\') ||
+    (!pythonExecutable.includes('/') && !pythonExecutable.includes('\\'))
+  ) {
+    return configured;
+  }
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const pyDir = pathApi.dirname(pythonExecutable);
+  const altBase = configured === 'mpirun' ? 'mpiexec' : configured === 'mpiexec' ? 'mpirun' : null;
+  const baseNames = altBase ? [configured, altBase] : [configured];
+  const candidates =
+    platform === 'win32'
+      ? baseNames.flatMap((name) => [`${name}.exe`, `${name}.bat`, `${name}.cmd`, name])
+      : baseNames;
+  for (const name of candidates) {
+    const full = pathApi.join(pyDir, name);
+    if (await existsFn(full)) return full;
+  }
+  return configured;
 }
 
 export function buildCodeAsterExecutionCommand(

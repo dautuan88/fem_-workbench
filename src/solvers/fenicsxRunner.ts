@@ -5,6 +5,7 @@ import { PythonBridge } from '../backend/pythonBridge.js';
 import { FemViewerProvider } from '../editors/femViewerProvider.js';
 import { FemProjectManifest } from '../types/fem.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
+import { resolveMpiExecutable } from './onboardingHelpers.js';
 
 export class FenicsxRunner {
   constructor(
@@ -103,7 +104,8 @@ export class FenicsxRunner {
   ): Promise<void> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     let ranks = cfg.get<number>('fenicsx.mpiProcesses', 4);
-    const mpiCmd = cfg.get<string>('fenicsx.mpiCommand', 'mpirun');
+    const configuredMpi = cfg.get<string>('fenicsx.mpiCommand', 'mpirun');
+    const mpiCmd = useMpi ? await resolveMpiExecutable(py, configuredMpi) : configuredMpi;
 
     if (useMpi) {
       const entered = await vscode.window.showInputBox({

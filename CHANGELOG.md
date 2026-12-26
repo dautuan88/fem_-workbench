@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2] - 2026-12-26
+
+### Fixed (Post-v0.1.1 Live VS Code Verification)
+- **FEniCSx MPI Conda/Venv Sibling Launcher (`resolveMpiExecutable`)**: Resolved `mpirun` / `mpiexec` (`.exe` / `.bat` on Windows) directly inside the selected Python environment directory before falling back to `PATH`, enabling `Run FEniCSx Simulation (MPI)` inside VS Code desktop sessions without manual Conda shell activation.
+- **Code_Aster `.comm` IntelliSense & Test Harness macOS 1.151+ Parity**: Added `PRE_GMSH` completion/signature entry to `CORE_COMM_COMMANDS`, and updated macOS VS Code executable lookup to support both `MacOS/Code` (VS Code `>= 1.151`) and `MacOS/Electron`.
+
 ## [0.1.1] - 2026-12-26
 
 ### Fixed (Post-Release Field Verification / REX)

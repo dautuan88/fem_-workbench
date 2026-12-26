@@ -69,6 +69,7 @@ async function run() {
     );
     const labels = (compList?.items ?? []).map((i) => (typeof i.label === 'string' ? i.label : i.label.label));
     assert.ok(labels.includes('STAT_NON_LINE'), 'Expected STAT_NON_LINE in .comm completion items');
+    assert.ok(labels.includes('PRE_GMSH'), 'Expected PRE_GMSH in .comm completion items');
     assert.ok(labels.includes('POURSUITE'), 'Expected POURSUITE in .comm completion items');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

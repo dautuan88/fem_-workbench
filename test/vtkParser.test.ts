@@ -44,6 +44,7 @@ import {
   isGmshPythonSource,
   normalizeVtkRelativePath,
   resolveDefaultDockerPlatform,
+  resolveMpiExecutable,
   summarizeOperatingStatus,
 } from '../src/solvers/onboardingHelpers.js';
 import {
@@ -533,7 +534,7 @@ test('DOLFINx VTK_LAGRANGE_HEXAHEDRON (72) and .pvtu piece merge', () => {
   assert.equal(Math.min(...Array.from(depl.data)), -2);
 });
 
-test('Environment onboarding helpers: mode detection, venv paths, error classification, and Setup Guide', () => {
+test('Environment onboarding helpers: mode detection, venv paths, error classification, and Setup Guide', async () => {
   // 1. Cross-platform & workspace-less local .venv resolution
   const winPaths = getLocalVenvPaths(undefined, 'C:\\Users\\alice\\extStorage', 'win32');
   assert.equal(winPaths.targetKind, 'global-storage');
@@ -636,6 +637,50 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
   assert.equal(resolveDefaultDockerPlatform('darwin', 'arm64', ''), 'linux/amd64');
   assert.equal(resolveDefaultDockerPlatform('linux', 'x64', ''), '');
   assert.equal(resolveDefaultDockerPlatform('darwin', 'arm64', 'linux/arm64'), 'linux/arm64');
+
+  // Sibling MPI executable resolution (macOS/Linux Conda + Windows venv + custom path fallback)
+  assert.equal(
+    await resolveMpiExecutable(
+      '/opt/anaconda3/envs/fem-dolfinx/bin/python',
+      'mpirun',
+      async (p) => p === '/opt/anaconda3/envs/fem-dolfinx/bin/mpirun',
+      'darwin'
+    ),
+    '/opt/anaconda3/envs/fem-dolfinx/bin/mpirun'
+  );
+  assert.equal(
+    await resolveMpiExecutable(
+      'C:\\envs\\fem-dolfinx\\python.exe',
+      'mpirun',
+      async (p) => p === 'C:\\envs\\fem-dolfinx\\mpiexec.exe',
+      'win32'
+    ),
+    'C:\\envs\\fem-dolfinx\\mpiexec.exe'
+  );
+  assert.equal(
+    await resolveMpiExecutable('/usr/bin/python3', '/custom/bin/mpirun', async () => false, 'linux'),
+    '/custom/bin/mpirun'
+  );
+  assert.equal(
+    await resolveMpiExecutable('/usr/bin/python3', 'mpirun', async () => false, 'linux'),
+    'mpirun'
+  );
+  // Custom launchers (e.g. srun/orterun) must not be overridden by sibling mpirun, and bare python3 skips '.' CWD probe
+  assert.equal(
+    await resolveMpiExecutable(
+      '/opt/anaconda3/envs/fem-dolfinx/bin/python',
+      'srun',
+      async (p) => p === '/opt/anaconda3/envs/fem-dolfinx/bin/mpirun',
+      'linux'
+    ),
+    'srun'
+  );
+  assert.equal(
+    await resolveMpiExecutable('python3', 'mpirun', async () => {
+      throw new Error('Should not probe CWD for bare python executable');
+    }, 'linux'),
+    'mpirun'
+  );
 
   const dockerExec = buildCodeAsterExecutionCommand(
     {
