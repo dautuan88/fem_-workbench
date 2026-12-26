@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { isFemPythonSource } from '../solvers/onboardingHelpers.js';
 import { FemProjectManifest } from '../types/fem.js';
 
 type NodeKind = 'category' | 'file' | 'info';
@@ -222,8 +223,8 @@ export class FemProjectExplorer implements vscode.TreeDataProvider<FemTreeItem> 
       if (key === 'studies' && uri.fsPath.endsWith('.py')) {
         // Prioritize FEniCSx / FEM Python scripts when listing studies
         try {
-          const head = (await fs.readFile(uri.fsPath, 'utf8')).slice(0, 2000);
-          if (!/(dolfinx|fenics|ufl|petsc4py|gmsh|fem_workbench_core|meshio|pyvista)/i.test(head)) {
+          const head = (await fs.readFile(uri.fsPath, 'utf8')).slice(0, 4000);
+          if (!isFemPythonSource(head)) {
             continue;
           }
         } catch {

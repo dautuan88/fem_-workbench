@@ -9,7 +9,49 @@ export interface CodeAsterRunnerAvailability {
   available: boolean;
   cmd: string;
   extraArgs: string[];
-  source: 'configured' | 'path' | 'missing';
+  source: 'configured' | 'path' | 'docker' | 'missing' | 'missing-docker-image';
+  dockerImage?: string;
+  dockerPlatform?: string;
+}
+
+export const FEM_PYTHON_SOURCE_REGEX =
+  /(dolfinx|fenics|ufl|petsc4py|gmsh|fem_workbench_core|meshio|pyvista)/i;
+
+export function isFemPythonSource(sourceText: string): boolean {
+  return FEM_PYTHON_SOURCE_REGEX.test(sourceText.slice(0, 4000));
+}
+
+export function resolveDefaultDockerPlatform(
+  platform: string = process.platform,
+  arch: string = process.arch,
+  configuredPlatform = ''
+): string {
+  const trimmed = configuredPlatform.trim();
+  if (trimmed) return trimmed;
+  if (platform === 'darwin' && arch === 'arm64') {
+    return 'linux/amd64';
+  }
+  return '';
+}
+
+export function buildCodeAsterExecutionCommand(
+  avail: CodeAsterRunnerAvailability,
+  exportFileName: string,
+  cwd: string,
+  defaultDockerImage = 'local/code-aster:latest',
+  defaultDockerPlatform = ''
+): { cmd: string; args: string[] } {
+  if (avail.source === 'docker') {
+    const image = avail.dockerImage || defaultDockerImage;
+    const plat = avail.dockerPlatform ?? defaultDockerPlatform;
+    const args = ['run', '--rm'];
+    if (plat) {
+      args.push('--platform', plat);
+    }
+    args.push('-v', `${cwd}:/workspace`, '-w', '/workspace', image, 'run_aster', `/workspace/${exportFileName}`);
+    return { cmd: 'docker', args };
+  }
+  return { cmd: avail.cmd, args: [...avail.extraArgs, exportFileName] };
 }
 
 export interface OperatingStatusSummary {
@@ -172,7 +214,7 @@ export function summarizeOperatingStatus(
     `Python Core (MED/RMED/INP/CDB/XDMF/Slice): ${yesNo(pythonCoreReady)}`,
     `Gmsh Mesher (.geo/.py): ${yesNo(gmshReady, probe?.packages?.gmsh?.version ?? undefined)}`,
     `FEniCSx (DOLFINx): ${yesNo(fenicsxReady, probe?.packages?.dolfinx?.version ?? undefined)}`,
-    `Code_Aster: ${yesNo(codeAsterReady, asterAvailability?.cmd ?? undefined)}`,
+    `Code_Aster: ${yesNo(codeAsterReady, asterAvailability?.source === 'docker' ? `docker:${asterAvailability.dockerImage}` : (asterAvailability?.cmd ?? undefined))}`,
     'Click to switch mode, link existing Conda/venv/Docker runner, or open setup guide.',
   ];
 

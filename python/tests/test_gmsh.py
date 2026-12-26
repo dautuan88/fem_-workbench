@@ -173,3 +173,20 @@ Mesh.MeshSizeMax = 0.3;
     surf_entities = [e for e in ds.metadata["gmshEntities"] if e["dim"] == 2]
     assert len(surf_entities) == 6
     assert all("center" in e and len(e["center"]) == 3 for e in surf_entities)
+
+    # Verify MED >=5 Code_Aster mismatch warning & MSH v2.2 export for PRE_GMSH
+    import h5py
+
+    out_med = tmp_path / "check_med.med"
+    ds_med = run_gmsh_workflow(geo, mesh_dim=3, export_path=out_med)
+    assert out_med.exists()
+    with h5py.File(str(out_med), "r") as hf:
+        maj = int(hf["INFOS_GENERALES"].attrs.get("MAJ", 0)) if "INFOS_GENERALES" in hf else 0
+    if maj >= 5:
+        assert any("MED 4.2" in w and "PRE_GMSH" in w for w in ds_med.warnings)
+
+    out_msh2 = tmp_path / "check_v2.msh"
+    run_gmsh_workflow(geo, mesh_dim=3, export_path=out_msh2, msh_version_2=True)
+    msh_head = out_msh2.read_text(encoding="utf-8", errors="replace").splitlines()[:3]
+    assert msh_head[0].strip() == "$MeshFormat"
+    assert msh_head[1].startswith("2.2")

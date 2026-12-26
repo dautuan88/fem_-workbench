@@ -49,6 +49,9 @@
   "activationEvents": [
     "onView:femWorkbench.explorer"
   ],
+  "extensionKind": [
+    "workspace"
+  ],
   "main": "./dist/extension.js",
   "contributes": {
     "languages": [
@@ -296,12 +299,12 @@
       "editor/title": [
         {
           "command": "femWorkbench.openInGmshStudio",
-          "when": "resourceExtname =~ /\\.(geo|py)$/i",
+          "when": "resourceExtname == .geo || (resourceExtname == .py && femWorkbench.activePyIsFem)",
           "group": "navigation"
         },
         {
           "command": "femWorkbench.runFenicsx",
-          "when": "resourceExtname == .py",
+          "when": "resourceExtname == .py && femWorkbench.activePyIsFem",
           "group": "navigation"
         },
         {
@@ -397,7 +400,17 @@
         "femWorkbench.codeAster.runner": {
           "type": "string",
           "default": "auto",
-          "description": "Code_Aster runner command: 'auto' (detects run_aster, as_run, or cave), 'run_aster', 'as_run', 'cave', or custom path."
+          "description": "Code_Aster runner: 'auto' (prefers run_aster, as_run, cave, then configured Docker image), 'docker', 'run_aster', 'as_run', 'cave', or custom executable/script path."
+        },
+        "femWorkbench.codeAster.dockerImage": {
+          "type": "string",
+          "default": "local/code-aster:latest",
+          "description": "Docker image tag used when femWorkbench.codeAster.runner runs Code_Aster in a container (e.g. built from conda-forge code-aster)."
+        },
+        "femWorkbench.codeAster.dockerPlatform": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Docker --platform override for Code_Aster containers (empty = auto, which uses linux/amd64 on Apple Silicon macOS)."
         },
         "femWorkbench.autoOpenResults": {
           "type": "boolean",

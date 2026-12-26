@@ -106,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gmsh.add_argument("--optimize", default=None)
     p_gmsh.add_argument("--compress", choices=["never", "auto", "always"], default="never", help="Wire payload compression mode")
     p_gmsh.add_argument("--export", default=None)
+    p_gmsh.add_argument("--msh-v2", action="store_true", help="Write legacy MSH v2.2 when exporting .msh (for Code_Aster PRE_GMSH)")
 
     sub.add_parser("probe-env", help="Probe Python/FEniCSx/Gmsh/MPI/Code_Aster capabilities")
 
@@ -160,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
                 curvature_adapt=args.curvature,
                 optimize_method=args.optimize,
                 export_path=args.export,
+                msh_version_2=args.msh_v2,
             )
             out_path = export_fwb_payload(ds, args.out, compress=args.compress)
             print(json.dumps({"ok": True, "payloadPath": str(out_path), "summary": ds.summary()}, ensure_ascii=False))

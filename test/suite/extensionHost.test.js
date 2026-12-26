@@ -131,6 +131,15 @@ async function run() {
     await fs.rm(tmpPvtuDir, { recursive: true, force: true }).catch(() => {});
   }
 
+  // 5. Verify extensionKind, Docker settings schema, and opening FEM .py script in editor
+  assert.deepEqual(ext.packageJSON.extensionKind, ['workspace']);
+  const inspectImg = cfg.inspect('codeAster.dockerImage');
+  assert.equal(inspectImg?.defaultValue, 'local/code-aster:latest');
+
+  const fenicsUri = vscode.Uri.file(path.join(repoRoot, 'examples', 'fenicsx_demo.py'));
+  const fenicsDoc = await vscode.workspace.openTextDocument(fenicsUri);
+  await vscode.window.showTextDocument(fenicsDoc);
+
   // Give custom editor webviews a brief moment to initialize and ensure no activation error occurred
   await new Promise((r) => setTimeout(r, 800));
   console.log('✔ VS Code Extension Host integration suite passed (activation, LSP SignatureHelp, CustomEditors).');

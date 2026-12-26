@@ -325,6 +325,7 @@ export class PythonBridge {
         args.push('--optimize', options.optimizeMethod);
       }
       if (options.exportPath) args.push('--export', options.exportPath);
+      if (options.mshVersion2) args.push('--msh-v2');
 
       const stdout = await this.runCoreCli(args, token);
       const parsed = JSON.parse(stdout) as { summary: Record<string, unknown> };

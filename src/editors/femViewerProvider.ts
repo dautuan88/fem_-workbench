@@ -613,8 +613,37 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       );
       await this.streamPayloadBytes(panel, res.bytes, path.basename(uri.fsPath), 'dataset', token);
       await this.postMsg(panel, { type: 'gmshExportDone', outputPath: saveUri.fsPath });
+      const exportWarnings = Array.isArray(res.summary?.warnings) ? (res.summary.warnings as string[]) : [];
+      const medMismatchWarn = exportWarnings.find((w) => w.includes('MED') && w.includes('4.2'));
       const canOpenInViewer = !saveUri.fsPath.toLowerCase().endsWith('.stl');
-      if (canOpenInViewer) {
+      if (medMismatchWarn) {
+        const medChoice = await vscode.window.showWarningMessage(
+          `Exported ${path.basename(saveUri.fsPath)}, but ${medMismatchWarn}`,
+          'Export .msh v2.2 (Code_Aster)',
+          'Open Exported File'
+        );
+        if (medChoice === 'Export .msh v2.2 (Code_Aster)') {
+          const mshV2Path = saveUri.fsPath.replace(/\.med$/i, '') + '.v2.msh';
+          await this.pythonBridge.runGmshPayload(
+            uri.fsPath,
+            { ...options, exportPath: mshV2Path, mshVersion2: true },
+            token
+          );
+          const openMsh = await vscode.window.showInformationMessage(
+            `Exported Legacy MSH v2.2 for Code_Aster PRE_GMSH: ${path.basename(mshV2Path)}`,
+            'Open Exported File'
+          );
+          if (openMsh === 'Open Exported File') {
+            await vscode.commands.executeCommand(
+              'vscode.openWith',
+              vscode.Uri.file(mshV2Path),
+              FemViewerProvider.viewType
+            );
+          }
+        } else if (medChoice === 'Open Exported File') {
+          await vscode.commands.executeCommand('vscode.openWith', saveUri, FemViewerProvider.viewType);
+        }
+      } else if (canOpenInViewer) {
         const openChoice = await vscode.window.showInformationMessage(
           `Exported mesh to ${path.basename(saveUri.fsPath)}`,
           'Open Exported File'

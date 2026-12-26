@@ -179,10 +179,10 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
         action: () => this.setupLocalVenvInteractive(),
       },
       {
-        label: '$(beaker) Link Code_Aster Executable / Docker Script',
+        label: '$(beaker) Configure Code_Aster Runner (Native / Docker / Script)',
         description: vscode.workspace.getConfiguration('femWorkbench').get<string>('codeAster.runner', 'auto'),
-        detail: 'Select local run_aster / as_run / cave or Docker wrapper script',
-        action: () => this.browseCodeAsterRunnerInteractive(),
+        detail: 'Choose auto-detect, built-in Docker container runner, or browse custom executable/script',
+        action: () => this.configureCodeAsterRunnerInteractive(),
       },
       {
         label:
@@ -209,6 +209,53 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
     if (picked) {
       await picked.action();
     }
+  }
+
+  public async configureCodeAsterRunnerInteractive(): Promise<string | undefined> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest');
+    const picked = await vscode.window.showQuickPick(
+      [
+        {
+          label: '$(search) Auto-Detect (Native run_aster/as_run/cave -> Docker fallback)',
+          description: 'Recommended cross-platform default',
+          choice: 'auto',
+        },
+        {
+          label: `$(vm) Use Built-In Docker Container Runner (${dockerImage})`,
+          description: 'Runs Code_Aster cleanly inside Docker on macOS, Windows, and Linux',
+          choice: 'docker',
+        },
+        {
+          label: '$(folder-opened) Browse Custom Executable / Wrapper Script...',
+          description: 'Pick run_aster, as_run, cave, .sh, or .bat script',
+          choice: 'browse',
+        },
+      ],
+      { placeHolder: 'Configure how FEM Workbench executes Code_Aster studies' }
+    );
+    if (!picked) return undefined;
+    if (picked.choice === 'browse') {
+      return this.browseCodeAsterRunnerInteractive();
+    }
+    const target =
+      vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+        ? vscode.ConfigurationTarget.Workspace
+        : vscode.ConfigurationTarget.Global;
+    await cfg.update('codeAster.runner', picked.choice, target);
+    if (picked.choice === 'docker') {
+      const enteredImg = await vscode.window.showInputBox({
+        prompt: 'Docker image tag for Code_Aster',
+        value: dockerImage,
+        validateInput: (v) => (v.trim() ? null : 'Docker image tag cannot be empty'),
+      });
+      if (enteredImg && enteredImg.trim() !== dockerImage) {
+        await cfg.update('codeAster.dockerImage', enteredImg.trim(), target);
+      }
+    }
+    await this.refreshStatusBar(true);
+    void vscode.window.showInformationMessage(`FEM Workbench Code_Aster runner set to '${picked.choice}'.`);
+    return picked.choice;
   }
 
   public async browseCodeAsterRunnerInteractive(): Promise<string | undefined> {
@@ -509,11 +556,11 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           ? `FEM Workbench is in Visualizer-Only Mode (Code_Aster runner missing for '${contextLabel}'). Link run_aster/as_run or open over Remote SSH.`
           : `Code_Aster runner (run_aster / as_run / cave) was not found for '${contextLabel}'. Link your local binary/Docker script or use Remote SSH.`;
       const buttons = opts.onRunAnyway
-        ? ['Browse Runner / Script', 'Docker & SSH Guide', 'Run Anyway', modeSwitchBtn]
-        : ['Browse Runner / Script', 'Docker & SSH Guide', modeSwitchBtn];
+        ? ['Configure Runner / Docker', 'Docker & SSH Guide', 'Run Anyway', modeSwitchBtn]
+        : ['Configure Runner / Docker', 'Docker & SSH Guide', modeSwitchBtn];
       const action = await vscode.window.showWarningMessage(msg, ...buttons);
-      if (action === 'Browse Runner / Script') {
-        const picked = await this.browseCodeAsterRunnerInteractive();
+      if (action === 'Configure Runner / Docker') {
+        const picked = await this.configureCodeAsterRunnerInteractive();
         if (picked && opts.onConfiguredRetry) {
           await opts.onConfiguredRetry();
         }

@@ -29,19 +29,26 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e "./python[dev]" gmsh
 
-      - name: Build & verify all tests and E2E gates
+      - name: Typecheck & build VS Code extension + Webview
+        run: npm run check-types && npm run build
+
+      - name: Run TypeScript unit tests
+        run: npm run test:ts
+
+      - name: Run Python backend pytest suite
+        run: npm run test:py
+
+      - name: Run Chrome WebGL E2E, Capability Matrix & Benchmark Smoke
         run: |
-          npm run check-types
-          npm run build
-          npm run test:ts
-          PYTHONPATH=python python -m pytest python/tests -v
           npm run test:e2e
           python scripts/verify_capability_matrix.py
+          python scripts/benchmark_large_mesh.py --smoke
 
-      - name: Package VSIX
+      - name: Package & verify clean VSIX
         run: |
-          rm -f fem-workbench-*.vsix
+          node -e "const fs=require('node:fs'); for (const f of fs.readdirSync('.')) if (/^fem-workbench.*\.vsix$/.test(f)) fs.unlinkSync(f);"
           npx @vscode/vsce package --out fem-workbench.vsix
+          python -c "import zipfile; names=zipfile.ZipFile('fem-workbench.vsix').namelist(); bad=[n for n in names if '__pycache__' in n or '/._' in n or n.startswith('._') or '.venv' in n or '.pytest_cache' in n or n.endswith('.pyc') or 'node_modules/' in n]; assert not bad, f'Polluted VSIX: {bad}'; print(f'Clean VSIX: fem-workbench.vsix ({len(names)} files)')"
 
       - name: Attach VSIX to GitHub Release
         uses: softprops/action-gh-release@v2

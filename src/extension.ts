@@ -7,6 +7,7 @@ import { FemViewerProvider } from './editors/femViewerProvider.js';
 import { CodeAsterRunner } from './solvers/codeAsterRunner.js';
 import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
 import { EnvironmentOnboardingManager } from './solvers/environmentOnboarding.js';
+import { isFemPythonSource } from './solvers/onboardingHelpers.js';
 import { FenicsxRunner } from './solvers/fenicsxRunner.js';
 import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
 import { FemProjectExplorer } from './views/femProjectExplorer.js';
@@ -36,11 +37,32 @@ export function activate(context: vscode.ExtensionContext): void {
   // Trigger non-blocking initial probe so Status Bar displays Visualizer Mode vs Solver Ready cleanly
   void onboarding.refreshStatusBar(false);
 
+  const syncActivePyContext = (editor: vscode.TextEditor | undefined) => {
+    if (!editor || path.extname(editor.document.uri.fsPath).toLowerCase() !== '.py') {
+      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFem', false);
+      return;
+    }
+    const sample = editor.document.getText().slice(0, 4000);
+    void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFem', isFemPythonSource(sample));
+  };
+  syncActivePyContext(vscode.window.activeTextEditor);
+
   context.subscriptions.push(
     onboarding,
     ...FemViewerProvider.register(context, pythonBridge, viewerProvider),
     ExportFormEditorProvider.register(context),
     vscode.window.registerTreeDataProvider('femWorkbench.explorer', explorer),
+
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      syncActivePyContext(editor);
+    }),
+
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      const active = vscode.window.activeTextEditor;
+      if (active && e.document.uri.toString() === active.document.uri.toString()) {
+        syncActivePyContext(active);
+      }
+    }),
 
     vscode.workspace.onDidSaveTextDocument((doc) => {
       FemViewerProvider.triggerAutoRemeshForUri(doc.uri);

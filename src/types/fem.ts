@@ -155,6 +155,7 @@ export interface GmshRemeshOptions {
   curvatureAdapt?: boolean;
   optimizeMethod?: string;
   exportPath?: string;
+  mshVersion2?: boolean;
 }
 
 export type HostToWebviewMessage =

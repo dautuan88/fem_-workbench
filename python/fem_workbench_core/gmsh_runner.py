@@ -34,6 +34,7 @@ def run_gmsh_workflow(
     curvature_adapt: bool = False,
     optimize_method: str | None = None,
     export_path: str | Path | None = None,
+    msh_version_2: bool = False,
 ) -> FemDataset:
     """Load a .geo/.brep/.step or execute a Python gmsh script, extract CAD + Mesh + Quality into FemDataset."""
     try:
@@ -109,6 +110,7 @@ def run_gmsh_workflow(
         if optimize_method and optimize_method != "none":
             gmsh.model.mesh.optimize(str(optimize_method))
 
+        export_warnings: list[str] = []
         if export_path is not None:
             exp_p = Path(export_path)
             exp_p.parent.mkdir(parents=True, exist_ok=True)
@@ -119,13 +121,39 @@ def run_gmsh_workflow(
 
                 exp_p.write_text(_timestep_to_vtu_xml(ds_tmp.timesteps[0]), encoding="utf-8")
             elif exp_ext in (".msh", ".med", ".inp", ".stl", ".vtk"):
+                if exp_ext == ".msh" and msh_version_2:
+                    gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
                 gmsh.write(str(exp_p))
+                if exp_ext == ".med":
+                    med_ver_tuple: tuple[int, int, int] | None = None
+                    try:
+                        import h5py  # type: ignore
+
+                        with h5py.File(str(exp_p), "r") as hf:
+                            if "INFOS_GENERALES" in hf:
+                                ig = hf["INFOS_GENERALES"].attrs
+                                med_ver_tuple = (
+                                    int(ig.get("MAJ", 0)),
+                                    int(ig.get("MIN", 0)),
+                                    int(ig.get("REL", 0)),
+                                )
+                    except Exception:
+                        med_ver_tuple = None
+                    if med_ver_tuple and med_ver_tuple[0] >= 5:
+                        export_warnings.append(
+                            f"Exported MED file version {med_ver_tuple[0]}.{med_ver_tuple[1]}.{med_ver_tuple[2]} "
+                            f"(Gmsh {getattr(gmsh, 'GMSH_API_VERSION', '5.x')}); Code_Aster <=18.2 links MED 4.2 and rejects MED >=5. "
+                            "For Code_Aster, export Legacy .msh (v2.2) and load via PRE_GMSH."
+                        )
             else:
                 raise ValueError(
                     f"Unsupported Gmsh export format '{exp_ext}'. Supported: .msh, .med, .vtu, .inp, .stl, .vtk"
                 )
 
-        return _extract_active_gmsh_dataset(gmsh, p)
+        ds_out = _extract_active_gmsh_dataset(gmsh, p)
+        if export_warnings:
+            ds_out.warnings = list(dict.fromkeys([*ds_out.warnings, *export_warnings]))
+        return ds_out
     finally:
         sys.argv = orig_argv
         gmsh.finalize = orig_finalize  # type: ignore[method-assign]

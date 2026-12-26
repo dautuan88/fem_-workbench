@@ -271,6 +271,11 @@ def slice_volumetric_dataset(
     vol_conn = np.asarray(ts.volume_connectivity, dtype=np.int64)
     vol_types = np.asarray(ts.volume_cell_types, dtype=np.int32)
     vol_offsets = ts.volume_offsets
+    slice_warnings = list(dataset.warnings)
+    if len(vol_types) > 2_000_000:
+        slice_warnings.append(
+            f"Volumetric slicing {len(vol_types):,} cells on CPU; very large models (>5M cells) may require significant RAM."
+        )
 
     cells_nodes: list[tuple[int, list[int]]] = []
     if vol_offsets is not None:
@@ -409,7 +414,7 @@ def slice_volumetric_dataset(
         format_name=dataset.format_name,
         solver_hint=dataset.solver_hint,
         groups=dataset.groups,
-        warnings=dataset.warnings,
+        warnings=list(dict.fromkeys(slice_warnings)),
         timesteps=[sliced_ts],
     )
 

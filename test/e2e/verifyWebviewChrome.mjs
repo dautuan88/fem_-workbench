@@ -78,17 +78,33 @@ const root = path.resolve(import.meta.dirname, '..', '..');
 const distDir = path.join(root, 'dist');
 const pyBin = fs.existsSync(path.join(root, '.venv', 'bin', 'python'))
   ? path.join(root, '.venv', 'bin', 'python')
-  : 'python3';
+  : fs.existsSync(path.join(root, '.venv', 'Scripts', 'python.exe'))
+    ? path.join(root, '.venv', 'Scripts', 'python.exe')
+    : process.platform === 'win32'
+      ? 'python'
+      : 'python3';
 
 function findChrome() {
+  if (process.env.E2E_CHROME_PATH && fs.existsSync(process.env.E2E_CHROME_PATH)) {
+    return process.env.E2E_CHROME_PATH;
+  }
   const candidates = [
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
   ];
+  if (process.platform === 'win32') {
+    candidates.push(
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+    );
+  }
   for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+    if (c && fs.existsSync(c)) return c;
   }
   return null;
 }

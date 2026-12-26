@@ -12,7 +12,11 @@ import {
   validateCodeAsterExport,
 } from '../parsers/exportParser.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
-import { CodeAsterRunnerAvailability } from './onboardingHelpers.js';
+import {
+  buildCodeAsterExecutionCommand,
+  CodeAsterRunnerAvailability,
+  resolveDefaultDockerPlatform,
+} from './onboardingHelpers.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -31,12 +35,43 @@ export class CodeAsterRunner {
     this.onboarding = onboarding;
   }
 
+  private async checkDockerImageAvailable(dockerImage: string, dockerPlatform: string): Promise<CodeAsterRunnerAvailability> {
+    try {
+      await execFileAsync('docker', ['image', 'inspect', dockerImage], { timeout: 2500 });
+      return {
+        available: true,
+        cmd: 'docker',
+        extraArgs: [],
+        source: 'docker',
+        dockerImage,
+        dockerPlatform,
+      };
+    } catch {
+      return {
+        available: false,
+        cmd: 'docker',
+        extraArgs: [],
+        source: 'missing-docker-image',
+        dockerImage,
+        dockerPlatform,
+      };
+    }
+  }
+
   public async inspectRunnerAvailability(): Promise<CodeAsterRunnerAvailability> {
-    const configured = vscode.workspace
-      .getConfiguration('femWorkbench')
-      .get<string>('codeAster.runner', 'auto')
-      .trim();
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    const configured = cfg.get<string>('codeAster.runner', 'auto').trim();
+    const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest').trim() || 'local/code-aster:latest';
+    const dockerPlatform = resolveDefaultDockerPlatform(
+      process.platform,
+      process.arch,
+      cfg.get<string>('codeAster.dockerPlatform', '')
+    );
     const whichCmd = process.platform === 'win32' ? 'where' : 'which';
+
+    if (configured === 'docker') {
+      return this.checkDockerImageAvailable(dockerImage, dockerPlatform);
+    }
 
     if (configured && configured !== 'auto') {
       const extraArgs = path.basename(configured) === 'cave' ? ['run'] : [];
@@ -69,6 +104,13 @@ export class CodeAsterRunner {
         // Try next runner
       }
     }
+
+    // Fallback to configured local Code_Aster Docker image if Docker daemon + image exist
+    const dockerCheck = await this.checkDockerImageAvailable(dockerImage, dockerPlatform);
+    if (dockerCheck.available) {
+      return dockerCheck;
+    }
+
     return { available: false, cmd: 'run_aster', extraArgs: [], source: 'missing' };
   }
 
@@ -108,8 +150,15 @@ export class CodeAsterRunner {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const cwd = path.dirname(exportUri.fsPath);
     const fileName = path.basename(exportUri.fsPath);
+    const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest').trim() || 'local/code-aster:latest';
+    const dockerPlatform = resolveDefaultDockerPlatform(
+      process.platform,
+      process.arch,
+      cfg.get<string>('codeAster.dockerPlatform', '')
+    );
+    const execSpec = buildCodeAsterExecutionCommand(avail, fileName, cwd, dockerImage, dockerPlatform);
 
-    const exec = new vscode.ShellExecution(avail.cmd, [...avail.extraArgs, fileName], { cwd });
+    const exec = new vscode.ShellExecution(execSpec.cmd, execSpec.args, { cwd });
     const task = new vscode.Task(
       { type: 'femWorkbench', solver: 'code_aster', exportFile: exportUri.fsPath },
       vscode.TaskScope.Workspace,

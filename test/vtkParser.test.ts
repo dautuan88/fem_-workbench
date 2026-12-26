@@ -31,12 +31,15 @@ import {
   serializeViewBookmark,
 } from '../src/webview/caeHelpers.js';
 import {
+  buildCodeAsterExecutionCommand,
   detectMissingCapabilityKind,
   formatSetupGuideMarkdown,
   getCondaEnvPythonPath,
   getCondaSearchBaseDirs,
   getLocalVenvPaths,
+  isFemPythonSource,
   normalizeVtkRelativePath,
+  resolveDefaultDockerPlatform,
   summarizeOperatingStatus,
 } from '../src/solvers/onboardingHelpers.js';
 import {
@@ -575,4 +578,48 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
   const posixBases = getCondaSearchBaseDirs('/Users/alice', 'darwin', {});
   assert.ok(posixBases.includes('/opt/anaconda3/envs'));
   assert.equal(normalizeVtkRelativePath('results\\step_001.vtu '), 'results/step_001.vtu');
+
+  // 6. FEM Python detection & Docker Code_Aster command builder
+  assert.equal(isFemPythonSource('import dolfinx\nfrom mpi4py import MPI'), true);
+  assert.equal(isFemPythonSource('import gmsh\ngmsh.initialize()'), true);
+  assert.equal(isFemPythonSource('def add(a, b):\n    return a + b\n'), false);
+
+  assert.equal(resolveDefaultDockerPlatform('darwin', 'arm64', ''), 'linux/amd64');
+  assert.equal(resolveDefaultDockerPlatform('linux', 'x64', ''), '');
+  assert.equal(resolveDefaultDockerPlatform('darwin', 'arm64', 'linux/arm64'), 'linux/arm64');
+
+  const dockerExec = buildCodeAsterExecutionCommand(
+    {
+      available: true,
+      cmd: 'docker',
+      extraArgs: [],
+      source: 'docker',
+      dockerImage: 'local/code-aster:latest',
+      dockerPlatform: 'linux/amd64',
+    },
+    'demo.export',
+    '/tmp/study'
+  );
+  assert.equal(dockerExec.cmd, 'docker');
+  assert.deepEqual(dockerExec.args, [
+    'run',
+    '--rm',
+    '--platform',
+    'linux/amd64',
+    '-v',
+    '/tmp/study:/workspace',
+    '-w',
+    '/workspace',
+    'local/code-aster:latest',
+    'run_aster',
+    '/workspace/demo.export',
+  ]);
+
+  const caveExec = buildCodeAsterExecutionCommand(
+    { available: true, cmd: 'cave', extraArgs: ['run'], source: 'path' },
+    'study.export',
+    '/tmp/study'
+  );
+  assert.equal(caveExec.cmd, 'cave');
+  assert.deepEqual(caveExec.args, ['run', 'study.export']);
 });
