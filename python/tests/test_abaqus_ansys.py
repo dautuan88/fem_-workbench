@@ -206,3 +206,73 @@ def test_abaqus_and_ansys_bc_load_markers() -> None:
     assert len(bcs_cdb) == 4
     assert len(loads_cdb) == 2
     assert all(np.isclose(m["vector"][1], -5000.0) for m in loads_cdb)
+
+
+def test_abaqus_include_and_vectorized_quality(tmp_path: Path) -> None:
+    inc_mesh = tmp_path / "mesh_part.inp"
+    inc_mesh.write_text(
+        """*NODE
+1, 0.0, 0.0, 0.0
+2, 1.0, 0.0, 0.0
+3, 1.0, 1.0, 0.0
+4, 0.0, 1.0, 0.0
+5, 0.0, 0.0, 1.0
+6, 1.0, 0.0, 1.0
+7, 1.0, 1.0, 1.0
+8, 0.0, 1.0, 1.0
+9, 2.0, 0.5, 0.5
+*ELEMENT, TYPE=C3D8, ELSET=HEX_BODY
+1, 1, 2, 3, 4, 5, 6, 7, 8
+*ELEMENT, TYPE=C3D4, ELSET=TET_CAP
+2, 2, 3, 7, 9
+*NSET, NSET=FIX_N
+1, 4, 5, 8
+""",
+        encoding="utf-8",
+    )
+    job = tmp_path / "job_main.inp"
+    job.write_text(
+        """*HEADING
+Include test
+*INCLUDE, INPUT=mesh_part.inp
+*MATERIAL, NAME=STEEL
+*ELASTIC
+210000.0, 0.3
+*BOUNDARY
+FIX_N, 1, 3, 0.0
+""",
+        encoding="utf-8",
+    )
+
+    ds = load_fem_dataset(job)
+    ts = ds.timesteps[0]
+    assert ts.num_points == 9
+    assert ts.num_volume_cells == 2
+    assert ds.metadata["materials"] == [{"name": "STEEL", "E": 210000.0, "nu": 0.3}]
+    assert len(ds.metadata["bcMarkers"]) == 4
+    q_stats = ds.metadata["qualityStats"]
+    assert q_stats["invertedCount"] == 0
+    assert 0.5 < q_stats["sicnMin"] <= 1.0
+    assert q_stats["aspectRatioMax"] >= 1.0
+
+    # Verify non-cyclic diamond *INCLUDE expands both branches without false cycle warnings
+    shared = tmp_path / "shared_mat.inp"
+    shared.write_text("*ELASTIC\n210000.0, 0.3\n", encoding="utf-8")
+    a_inc = tmp_path / "mat_a.inp"
+    a_inc.write_text("*MATERIAL, NAME=MAT_A\n*INCLUDE, INPUT=shared_mat.inp\n", encoding="utf-8")
+    b_inc = tmp_path / "mat_b.inp"
+    b_inc.write_text("*MATERIAL, NAME=MAT_B\n*INCLUDE, INPUT=shared_mat.inp\n", encoding="utf-8")
+    diamond = tmp_path / "diamond.inp"
+    diamond.write_text("*INCLUDE, INPUT=mat_a.inp\n*INCLUDE, INPUT=mat_b.inp\n", encoding="utf-8")
+    ds_diamond = load_fem_dataset(diamond)
+    assert ds_diamond.warnings == []
+    assert len(ds_diamond.metadata["materials"]) == 2
+    assert all(m["E"] == 210000.0 and m["nu"] == 0.3 for m in ds_diamond.metadata["materials"])
+
+    # Verify true cycle (cyc_a -> cyc_b -> cyc_a) is rejected with cycle warning
+    cyc_a = tmp_path / "cyc_a.inp"
+    cyc_b = tmp_path / "cyc_b.inp"
+    cyc_a.write_text("*INCLUDE, INPUT=cyc_b.inp\n", encoding="utf-8")
+    cyc_b.write_text("*INCLUDE, INPUT=cyc_a.inp\n", encoding="utf-8")
+    ds_cyc = load_fem_dataset(cyc_a)
+    assert any("Cyclic *INCLUDE" in w for w in ds_cyc.warnings)

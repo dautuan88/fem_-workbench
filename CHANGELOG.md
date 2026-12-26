@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.1] - 2026-12-26
+
+### Fixed (Post-Release Field Verification / REX)
+- **Code_Aster MED/RMED 2D/3D Boundary Skin Deduplication**: Eliminated duplicate polygon extraction when explicit 2D boundary elements (`TR6`, `QU8`, `TR3`, `QU4`) coexist with 3D volume cells (`H20`, `P15`, `TE4`) across Python `surface.py` and Pure-TS `vtkParser.ts`, dropping non-manifold skin artifacts to zero while inheriting 3D `ELGA`/`ELNO` fields onto coincident 2D boundary faces (`med_reader.py`) without `NaN` gaps.
+- **Physical Default Component & Field Selection**: Compound criteria fields whose primary component is Von Mises (`SIEQ_NOEU` `[VMIS, ...]`) now default to `'0'` (`VMIS`) instead of vector magnitude across mixed components (`chooseDefaultComponent`), and physical fields are prioritized ahead of internal metadata (`vtkOriginalPointIds`, `MED_ElementFamily`).
+- **Abaqus `*INCLUDE` & 14.5x Faster Mesh Quality**: Expanded recursive relative `*INCLUDE, INPUT=...` decks with branch-scoped cycle detection (`inp_reader.py`) and fully vectorized NumPy element quality calculation (`quality.py`), cutting 172k-node Abaqus deck load time from `14.98s` to `~1.0s`.
+- **Code_Aster Study Generator & `commValidator`**: Switched Code_Aster templates and `examples/code_aster_demo.*` to Gmsh Legacy `.msh` v2.2 + `PRE_GMSH` with `<= 8`-character group names (`FACE_L`, `FACE_R`), auto-meshing both `.msh` and `.med` in `CodeAsterRunner`, and updating `validateCommText` for `PRE_GMSH(UNITE_GMSH, UNITE_MAILLAGE)` and LHS `MODELE = AFFE_MODELE(...)`.
+- **Webview Split-Pane UX & PVTU Cell/Point Sync**: Fixed topbar stats wrapping/overlap and colorbar/ViewCube clearance at `800x450`, hid empty quality metrics on non-quality datasets, prioritized clickable `ELEME:` filter chips ahead of node badges, fixed `.pvtu` Point/Cell same-name array merging, and surfaced missing sub-file names in `.pvd` errors.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

@@ -799,17 +799,21 @@ async function main() {
     const measureCardText = await cdp.evalJs(`document.getElementById('measure-card')?.textContent || ''`);
     assert.ok(measureCardText.includes('d ='), `Measure card should compute distance d =, got: ${measureCardText}`);
 
-    // Turn Measure off and verify Picked A->B Plot Over Line via two CDP clicks
-    await cdp.evalJs(`(() => {
+    // Turn Measure off and verify Picked A->B Plot Over Line via two CDP clicks on the post-drawer viewport rect
+    const pickedRect = await cdp.evalJs(`(async () => {
       document.getElementById('btn-measure')?.click();
       document.getElementById('btn-plot-line')?.click();
       const selAxis = document.getElementById('sel-plot-axis');
       selAxis.value = 'picked';
       selAxis.dispatchEvent(new Event('change'));
+      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const r = document.querySelector('#viewport canvas').getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
     })()`);
     for (const fracX of [0.46, 0.56]) {
-      const mx = Math.round(vtuRect.left + vtuRect.width * fracX);
-      const my = Math.round(vtuRect.top + vtuRect.height * 0.5);
+      const mx = Math.round(pickedRect.left + pickedRect.width * fracX);
+      const my = Math.round(pickedRect.top + pickedRect.height * 0.5);
       await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, button: 'none' });
       await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: mx, y: my, button: 'left', clickCount: 1 });
       await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: mx, y: my, button: 'left', clickCount: 1 });
@@ -1008,6 +1012,27 @@ async function main() {
     const bigPx = samplePngDistinctColors(bigShot.data, bigRect);
     assert.ok(bigPx.distinctColors >= 8, `135k VTU WebGL render failed: ${JSON.stringify(bigPx)}`);
     console.log(`✔ Chrome WebGL rendered 135k-cell binary VTU: ${bigRect.stats} (${bigPx.distinctColors}+ colors)`);
+
+    // Verify REX compact split-pane layout (800x450): zero topbar stats overlap, zero ViewCube/Colorbar overlap, hidden empty quality box
+    await cdp.call('Emulation.setDeviceMetricsOverride', { width: 800, height: 450, deviceScaleFactor: 1, mobile: false });
+    await cdp.evalJs('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    const rexLayout = await cdp.evalJs(`(() => {
+      const statsR = document.getElementById('lbl-stats').getBoundingClientRect();
+      const actR = document.querySelector('.fw-actions').getBoundingClientRect();
+      const vcR = document.getElementById('viewcube').getBoundingClientRect();
+      const cb = document.getElementById('colorbar');
+      const cbR = cb.getBoundingClientRect();
+      const qWrapStyle = getComputedStyle(document.getElementById('quality-metrics-wrap')).display;
+      const statsOverlapsActions = !(statsR.right <= actR.left + 1 || statsR.bottom <= actR.top + 1 || actR.right <= statsR.left + 1 || actR.bottom <= statsR.top + 1);
+      const cbHidden = cb.classList.contains('hidden') || cbR.height === 0;
+      const cbOverlapsViewcube = !cbHidden && !(cbR.top >= vcR.bottom - 1 || cbR.bottom <= vcR.top + 1 || cbR.right <= vcR.left + 1 || cbR.left >= vcR.right - 1);
+      return { statsOverlapsActions, cbOverlapsViewcube, qWrapStyle, statsR, actR, vcR, cbR };
+    })()`);
+    assert.equal(rexLayout.statsOverlapsActions, false, `Stats overlaps topbar actions at 800x450: ${JSON.stringify(rexLayout)}`);
+    assert.equal(rexLayout.cbOverlapsViewcube, false, `Colorbar overlaps ViewCube at 800x450: ${JSON.stringify(rexLayout)}`);
+    assert.equal(rexLayout.qWrapStyle, 'none', `Expected empty quality metrics wrap hidden on VTU, got display=${rexLayout.qWrapStyle}`);
+    console.log('✔ Chrome 800x450 compact layout verified: 0 topbar/colorbar overlaps and hidden empty quality pane.');
+    await cdp.call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
     // Verify lazy PVD 3-step streaming on demand
     await cdp.evalJs(`(() => {

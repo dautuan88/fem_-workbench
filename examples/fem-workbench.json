@@ -17,13 +17,13 @@
   "boundaryConditions": [
     {
       "name": "Clamped_Root",
-      "group": "FACE_LEFT",
+      "group": "FACE_L",
       "type": "Dirichlet",
       "value": [0.0, 0.0, 0.0]
     },
     {
       "name": "Tip_Shear_Load",
-      "group": "FACE_RIGHT",
+      "group": "FACE_R",
       "type": "Neumann",
       "value": [0.0, -500000.0, 0.0]
     }

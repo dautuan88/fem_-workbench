@@ -329,3 +329,61 @@ def test_real_aster_profile_layout_and_gmsh_ilc0_med(tmp_path: Path) -> None:
                 sys.modules.pop(k, None)
             else:
                 sys.modules[k] = v
+
+
+def test_rmed_dedup_2d_skin_and_elga_fallback(tmp_path: Path) -> None:
+    rmed = tmp_path / "skin_dedup.rmed"
+    with h5py.File(str(rmed), "w") as f:
+        mesh = f.create_group("ENS_MAA").create_group("MESH")
+        mesh.attrs["ESP"] = 3
+        noe = mesh.create_group("NOE")
+        pts = np.array(
+            [
+                [0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1],
+            ],
+            dtype=np.float64,
+        )
+        coo = noe.create_dataset("COO", data=pts.T.reshape(-1))
+        coo.attrs["NBR"] = 8
+
+        mai = mesh.create_group("MAI")
+        # 1 HE8 volume cell + 2 explicit QU4 boundary faces on opposite sides of the same hex
+        he8 = mai.create_group("HE8")
+        he8_nod = he8.create_dataset("NOD", data=np.array([1, 2, 3, 4, 5, 6, 7, 8], dtype=np.int64))
+        he8_nod.attrs["NBR"] = 1
+        he8.create_dataset("FAM", data=np.array([-3], dtype=np.int32))
+
+        qu4 = mai.create_group("QU4")
+        qu4_nod = qu4.create_dataset("NOD", data=np.array([1, 5, 2, 6, 4, 8, 3, 7], dtype=np.int64))
+        qu4_nod.attrs["NBR"] = 2
+        qu4.create_dataset("FAM", data=np.array([-1, -2], dtype=np.int32))
+
+        ele = mesh.create_group("FAS").create_group("ELEME")
+        for gname, fid in (("BODY_3D", -3), ("FACE_L", -1), ("FACE_R", -2)):
+            g = ele.create_group(gname)
+            g.attrs["NUM"] = fid
+
+        cha = f.create_group("CHA")
+        sief = cha.create_group("RESU____SIEF_ELGA")
+        sief.attrs["NCO"] = 6
+        sief.attrs["NOM"] = b"SIXX            SIYY            SIZZ            SIXY            SIXZ            SIYZ            "
+        step = sief.create_group("0000000000000000000100000000000000000001")
+        step.attrs["NDT"] = 1
+        step.attrs["PDT"] = 1.0
+        sh8 = step.create_group("MAI.HE8")
+        sh8.attrs["NBR"] = 1
+        sh8.attrs["NGA"] = 1
+        vals = np.zeros(6, dtype=np.float64)
+        vals[0] = 42.0
+        sh8.create_dataset("CO", data=vals)
+
+    ds = load_fem_dataset(rmed)
+    ts = ds.timesteps[0]
+    assert ts.num_volume_cells == 1
+    assert ts.num_surface_cells == 6
+    fam = ts.fields["MED_ElementFamily"].data
+    assert set(np.unique(fam).tolist()) == {-3.0, -2.0, -1.0}
+    sief_surf = ts.fields["RESU____SIEF_ELGA"].data
+    assert not np.any(np.isnan(sief_surf))
+    assert np.allclose(sief_surf[:, 0], 42.0)

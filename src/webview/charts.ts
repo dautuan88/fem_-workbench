@@ -134,21 +134,23 @@ export function buildWebviewShellHtml(): string {
             </div>
 
             <div id="quality-section" class="fw-section" data-cat="model" style="display:none">
-              <div class="fw-section-title">Mesh Quality &amp; Topology</div>
-              <div class="fw-triple-grid">
-                <button id="btn-gmsh-q-sicn" class="fw-btn">SICN</button>
-                <button id="btn-gmsh-q-gamma" class="fw-btn">Gamma</button>
-                <button id="btn-gmsh-q-ar" class="fw-btn">AR</button>
-              </div>
-              <div class="fw-row">
-                <button id="btn-isolate-bad-q" class="fw-btn" style="width:100%">Isolate Bad (SICN &lt; 0.2)</button>
+              <div id="quality-section-title" class="fw-section-title">Mesh Quality &amp; Topology</div>
+              <div id="quality-metrics-wrap" class="fw-stack">
+                <div class="fw-triple-grid">
+                  <button id="btn-gmsh-q-sicn" class="fw-btn">SICN</button>
+                  <button id="btn-gmsh-q-gamma" class="fw-btn">Gamma</button>
+                  <button id="btn-gmsh-q-ar" class="fw-btn">AR</button>
+                </div>
+                <div class="fw-row">
+                  <button id="btn-isolate-bad-q" class="fw-btn" style="width:100%">Isolate Bad (SICN &lt; 0.2)</button>
+                </div>
+                <svg id="quality-histogram" class="fw-quality-hist" viewBox="0 0 220 54"></svg>
+                <div id="gmsh-quality-summary" class="fw-quality-summary"></div>
               </div>
               <div class="fw-row">
                 <button id="btn-free-edges" class="fw-btn" title="Highlight open free boundary and non-manifold edges">Free Edges</button>
                 <span id="lbl-topo-status" class="fw-status-badge">—</span>
               </div>
-              <svg id="quality-histogram" class="fw-quality-hist" viewBox="0 0 220 54"></svg>
-              <div id="gmsh-quality-summary" class="fw-quality-summary"></div>
             </div>
 
             <div id="groups-section" class="fw-section" data-cat="model" style="display:none">

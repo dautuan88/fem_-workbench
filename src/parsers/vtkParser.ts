@@ -145,6 +145,28 @@ function nextPow2(minCap: number): number {
   return cap;
 }
 
+function sortQuadTuple(
+  v0: number,
+  v1: number,
+  v2: number,
+  v3: number
+): [number, number, number, number, number] {
+  let a = v0;
+  let b = v1;
+  let c = v2;
+  let d = v3;
+  if (a > b) { const tmp = a; a = b; b = tmp; }
+  if (c > d) { const tmp = c; c = d; d = tmp; }
+  if (a > c) { const tmp = a; a = c; c = tmp; }
+  if (b > d) { const tmp = b; b = d; d = tmp; }
+  if (b > c) { const tmp = b; b = c; c = tmp; }
+  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b);
+  h = Math.imul((h ^ b) >>> 0, 0xc2b2ae35);
+  h = Math.imul((h ^ c) >>> 0, 0x27d4eb2f);
+  h = (h ^ d ^ (h >>> 15)) >>> 0;
+  return [a, b, c, d, h];
+}
+
 export function extractSurfaceAndWireframeFlat(
   conn: IndexArray,
   offsets: IndexArray,
@@ -327,20 +349,7 @@ export function extractSurfaceAndWireframeFlat(
           const v2 = Number(conn[start + lf[2]]) >>> 0;
           const v3 = k === 4 ? (Number(conn[start + lf[3]]) >>> 0) : UINT32_SENTINEL;
 
-          let a = v0;
-          let b = v1;
-          let c = v2;
-          let d = v3;
-          if (a > b) { const tmp = a; a = b; b = tmp; }
-          if (c > d) { const tmp = c; c = d; d = tmp; }
-          if (a > c) { const tmp = a; a = c; c = tmp; }
-          if (b > d) { const tmp = b; b = d; d = tmp; }
-          if (b > c) { const tmp = b; b = c; c = tmp; }
-
-          let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b);
-          h = Math.imul((h ^ b) >>> 0, 0xc2b2ae35);
-          h = Math.imul((h ^ c) >>> 0, 0x27d4eb2f);
-          h = (h ^ d ^ (h >>> 15)) >>> 0;
+          const [a, b, c, d, h] = sortQuadTuple(v0, v1, v2, v3);
           let slot = h & faceMask;
 
           while (true) {
@@ -381,6 +390,69 @@ export function extractSurfaceAndWireframeFlat(
       }
     }
     start = end;
+  }
+
+  // Suppress exposed 3D volume boundary faces that duplicate explicit direct 2D polygons
+  if (directIdx > 0 && activeVolFaceCount > 0) {
+    const dCap = Math.max(1, directIdx);
+    const d0 = new Uint32Array(dCap);
+    const d1 = new Uint32Array(dCap);
+    const d2 = new Uint32Array(dCap);
+    const d3 = new Uint32Array(dCap);
+    const dMask = nextPow2(Math.max(16, Math.ceil(dCap * 2))) - 1;
+    const dTable = new Int32Array(dMask + 1);
+    dTable.fill(-1);
+    let dCount = 0;
+    let dp = 0;
+    while (dp < directPos) {
+      const k = directPolys[dp];
+      if (k === 3 || k === 4) {
+        const v3 = k === 4 ? directPolys[dp + 4] : UINT32_SENTINEL;
+        const [a, b, c, d, h] = sortQuadTuple(
+          directPolys[dp + 1],
+          directPolys[dp + 2],
+          directPolys[dp + 3],
+          v3
+        );
+        let sl = h & dMask;
+        while (dTable[sl] !== -1) {
+          const cur = dTable[sl];
+          if (d0[cur] === a && d1[cur] === b && d2[cur] === c && d3[cur] === d) break;
+          sl = (sl + 1) & dMask;
+        }
+        if (dTable[sl] === -1) {
+          d0[dCount] = a;
+          d1[dCount] = b;
+          d2[dCount] = c;
+          d3[dCount] = d;
+          dTable[sl] = dCount;
+          dCount++;
+        }
+      }
+      dp += 1 + k;
+    }
+    if (dCount > 0) {
+      for (let i = 0; i < faceCount; i++) {
+        if (fActive[i] === 0) continue;
+        const [, , , , h] = sortQuadTuple(fSort0[i], fSort1[i], fSort2[i], fSort3[i]);
+        let sl = h & dMask;
+        while (dTable[sl] !== -1) {
+          const cur = dTable[sl];
+          if (
+            d0[cur] === fSort0[i] &&
+            d1[cur] === fSort1[i] &&
+            d2[cur] === fSort2[i] &&
+            d3[cur] === fSort3[i]
+          ) {
+            fActive[i] = 0;
+            activeVolFaceCount--;
+            activeVolPolysLen -= fOrig3[i] === UINT32_SENTINEL ? 4 : 5;
+            break;
+          }
+          sl = (sl + 1) & dMask;
+        }
+      }
+    }
   }
 
   const totalSurfaceCells = directIdx + activeVolFaceCount;
@@ -1489,12 +1561,14 @@ export function mergeParsedTimesteps(parts: ParsedTimestepInput[]): ParsedTimest
     lineCursor += p.lines.length;
   }
 
-  const commonNames = parts[0].fields
-    .map((f) => f.name)
-    .filter((name) => parts.every((p) => p.fields.some((f) => f.name === name)));
+  const commonSpecs = parts[0].fields
+    .map((f) => ({ name: f.name, association: f.association }))
+    .filter((spec) =>
+      parts.every((p) => p.fields.some((f) => f.name === spec.name && f.association === spec.association))
+    );
 
-  const mergedFields: ParsedFieldInput[] = commonNames.map((name) => {
-    const refs = parts.map((p) => p.fields.find((f) => f.name === name)!);
+  const mergedFields: ParsedFieldInput[] = commonSpecs.map((spec) => {
+    const refs = parts.map((p) => p.fields.find((f) => f.name === spec.name && f.association === spec.association)!);
     const totalLen = refs.reduce((acc, r) => acc + r.data.length, 0);
     const data = new Float32Array(totalLen);
     let cursor = 0;

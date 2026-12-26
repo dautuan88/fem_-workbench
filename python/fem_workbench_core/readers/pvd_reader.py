@@ -56,7 +56,10 @@ def read_pvd(path: str | Path, include_volume: bool = True) -> FemDataset:
         warnings.extend(sub.warnings)
 
     if not timesteps:
-        raise FileNotFoundError(f"None of the dataset files referenced by {p} could be loaded")
+        missing = "; ".join(warnings[:3]) if warnings else "no loadable sub-files"
+        raise FileNotFoundError(
+            f"None of the dataset files referenced by {p.name} could be loaded ({missing})"
+        )
 
     return FemDataset(
         source_path=str(p),

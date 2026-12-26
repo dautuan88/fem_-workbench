@@ -68,14 +68,42 @@ export function validateCommText(
     for (const c of options.preloadedConcepts) definedConcepts.add(c);
   }
 
+  // Track internal mesh units generated in-script by PRE_GMSH(UNITE_GMSH=..., UNITE_MAILLAGE=...)
+  const commentFreeText = lines.map((l) => (l.trim().startsWith('#') ? '' : l)).join('\n');
+  const runtimeProducedUnits = new Map<number, number>();
+  const preGmshRe = /\bPRE_GMSH\s*\(([\s\S]*?)\)/g;
+  let pgMatch: RegExpExecArray | null;
+  while ((pgMatch = preGmshRe.exec(commentFreeText)) !== null) {
+    const startLine = commentFreeText.slice(0, pgMatch.index).split('\n').length - 1;
+    const body = pgMatch[1];
+    const umMatch = /\bUNITE_MAILLAGE\s*=\s*(\d+)/.exec(body);
+    const uMail = umMatch ? parseInt(umMatch[1], 10) : 20;
+    if (uMail > 0 && !runtimeProducedUnits.has(uMail)) {
+      runtimeProducedUnits.set(uMail, startLine);
+    }
+    if (exportUnits) {
+      const ugMatch = /\bUNITE_GMSH\s*=\s*(\d+)/.exec(body);
+      const uGmsh = ugMatch ? parseInt(ugMatch[1], 10) : 19;
+      if (!exportUnits.has(uGmsh)) {
+        issues.push({
+          severity: 'error',
+          message: `Logical UNITE_GMSH=${uGmsh} used by PRE_GMSH() is not declared in the .export file.`,
+          line: startLine,
+        });
+      }
+    }
+  }
+
   const refKeywords = ['MAILLAGE', 'MODELE', 'CHAM_MATER', 'RESULTAT'];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.trim().startsWith('#')) continue;
+    // Strip top-level LHS concept assignment (`MODELE = AFFE_MODELE(...)`) so LHS name isn't mistreated as kwarg
+    const rhsExpr = line.replace(/^\s*[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?=[A-Z][A-Z0-9_]{2,}\s*\()/, '');
     for (const kw of refKeywords) {
       const refRe = new RegExp(`\\b${kw}\\s*=\\s*([A-Za-z_][A-Za-z0-9_]*)`, 'g');
       let rm: RegExpExecArray | null;
-      while ((rm = refRe.exec(line)) !== null) {
+      while ((rm = refRe.exec(rhsExpr)) !== null) {
         const concept = rm[1];
         if (!definedConcepts.has(concept)) {
           issues.push({
@@ -92,7 +120,8 @@ export function validateCommText(
       let um: RegExpExecArray | null;
       while ((um = unitRe.exec(line)) !== null) {
         const u = parseInt(um[1], 10);
-        if (!exportUnits.has(u)) {
+        const producedAt = runtimeProducedUnits.get(u);
+        if (!exportUnits.has(u) && (producedAt === undefined || i < producedAt)) {
           issues.push({
             severity: 'error',
             message: `Logical UNITE=${u} is used in .comm but not declared in the .export file.`,

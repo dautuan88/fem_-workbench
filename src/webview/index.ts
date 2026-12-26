@@ -43,6 +43,7 @@ import {
 } from '../types/fem.js';
 import {
   buildShrunkPolysAndPoints,
+  chooseDefaultComponent,
   ColorScaleMode,
   computeFieldDifference,
   computeHistogramBins,
@@ -53,6 +54,7 @@ import {
   extractTopKTuples,
   ExtremeTupleRow,
   getDiagnosticGuide,
+  isInternalMetadataField,
   MousePreset,
   normalizeVec3,
   parseViewBookmark,
@@ -307,6 +309,8 @@ class FemWebviewApp {
   private elWarnings!: HTMLElement;
   private elGmshSection!: HTMLElement;
   private elQualitySection!: HTMLElement;
+  private elQualitySectionTitle!: HTMLElement;
+  private elQualityMetricsWrap!: HTMLElement;
   private elQualityHist!: SVGSVGElement;
   private elBtnIsolateBadQ!: HTMLButtonElement;
   private elAutoRemesh!: HTMLInputElement;
@@ -435,6 +439,8 @@ class FemWebviewApp {
     this.elWarnings = root.querySelector('#warnings-box')!;
     this.elGmshSection = root.querySelector('#gmsh-section')!;
     this.elQualitySection = root.querySelector('#quality-section')!;
+    this.elQualitySectionTitle = root.querySelector('#quality-section-title')!;
+    this.elQualityMetricsWrap = root.querySelector('#quality-metrics-wrap')!;
     this.elQualityHist = root.querySelector('#quality-histogram')!;
     this.elBtnIsolateBadQ = root.querySelector('#btn-isolate-bad-q')!;
     this.elAutoRemesh = root.querySelector('#chk-gmsh-autoremesh')!;
@@ -1816,6 +1822,8 @@ class FemWebviewApp {
 
     const qStats = (h.metadata as { qualityStats?: Record<string, number> } | undefined)?.qualityStats;
     const ts0Check = h.timesteps[0];
+    this.elQualityMetricsWrap.style.display = qStats ? '' : 'none';
+    this.elQualitySectionTitle.textContent = qStats ? 'Mesh Quality & Topology' : 'Mesh Topology';
     if (qStats && ts0Check && this.payload) {
       const gammaStr =
         typeof qStats.gammaMin === 'number' ? ` | Gamma min=${qStats.gammaMin.toFixed(3)}` : '';
@@ -1985,6 +1993,8 @@ class FemWebviewApp {
         'MED_ElementFamily',
       ];
       const tsNow = this.resolveStepData(this.activeStep)?.ts ?? h.timesteps[0];
+      const clickableChips: HTMLElement[] = [];
+      const infoBadges: HTMLElement[] = [];
       for (const g of h.groups) {
         const gLabel = g.groupNames?.join(', ') || g.name;
         const label = `${g.category ?? 'GRP'}: ${gLabel}`;
@@ -2009,7 +2019,7 @@ class FemWebviewApp {
           badge.className = 'fw-chip info';
           badge.textContent = label;
           badge.title = 'Informational node/metadata set (not directly filterable as cell scalar)';
-          this.elGroupChips.appendChild(badge);
+          infoBadges.push(badge);
           continue;
         }
 
@@ -2035,8 +2045,10 @@ class FemWebviewApp {
             vscode.postMessage({ type: 'revealGroupInSource', category: g.category, name: gLabel });
           }
         });
-        this.elGroupChips.appendChild(chip);
+        clickableChips.push(chip);
       }
+      for (const el of clickableChips) this.elGroupChips.appendChild(el);
+      for (const el of infoBadges) this.elGroupChips.appendChild(el);
     } else {
       this.elGroupsSection.style.display = 'none';
     }
@@ -2110,6 +2122,7 @@ class FemWebviewApp {
       allFields.find((f) => f.name.toLowerCase().includes('mises') || f.name.toLowerCase().includes('sieq')) ??
       allFields.find((f) => f.name.toLowerCase().includes('sigm') || f.name.toLowerCase().includes('stress')) ??
       allFields.find((f) => f.name.toLowerCase().includes('depl') || f.name.toLowerCase() === 'u') ??
+      allFields.find((f) => !isInternalMetadataField(f.name)) ??
       allFields[0];
 
     if (!allFields.some((f) => f.name === this.activeFieldName)) {
@@ -2179,7 +2192,7 @@ class FemWebviewApp {
       opt.textContent = field.componentNames[i] ?? `C${i}`;
       this.elCompSelect.appendChild(opt);
     }
-    this.activeComponent = '__magnitude__';
+    this.activeComponent = chooseDefaultComponent(field);
     this.elCompSelect.value = this.activeComponent;
   }
 

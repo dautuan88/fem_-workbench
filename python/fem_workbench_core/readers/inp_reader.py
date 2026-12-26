@@ -69,10 +69,48 @@ def _apply_instance_transform(
     return out
 
 
+def _expand_inp_lines(
+    path: Path,
+    visited: frozenset[Path],
+    depth: int,
+    warnings: list[str],
+    max_depth: int = 8,
+) -> list[str]:
+    """Read Abaqus .inp lines with branch-scoped cycle-guarded *INCLUDE expansion."""
+    resolved = path.resolve()
+    if resolved in visited:
+        warnings.append(f"Cyclic *INCLUDE '{path.name}' ignored.")
+        return []
+    branch_visited = visited | {resolved}
+    raw_lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+    out: list[str] = []
+    for raw in raw_lines:
+        stripped = raw.strip()
+        if stripped.startswith("*"):
+            kw, params = _parse_keyword_line(stripped)
+            if kw == "INCLUDE":
+                inc_raw = params.get("INPUT", "").strip().strip('"').strip("'")
+                if not inc_raw:
+                    warnings.append("Encountered *INCLUDE without INPUT filename; skipped.")
+                    continue
+                target = (resolved.parent / inc_raw.replace("\\", "/")).resolve()
+                if not target.exists():
+                    warnings.append(f"External *INCLUDE '{inc_raw}' not found at '{target}'; skipped.")
+                    continue
+                if depth >= max_depth:
+                    warnings.append(f"*INCLUDE nesting limit ({max_depth}) exceeded for '{inc_raw}'; skipped.")
+                    continue
+                out.extend(_expand_inp_lines(target, branch_visited, depth + 1, warnings, max_depth=max_depth))
+                continue
+        out.append(raw)
+    return out
+
+
 def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Read an Abaqus .inp input deck (nodes, elements, parts/instances, sets, material/BC metadata)."""
     p = Path(path)
-    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    warnings: list[str] = []
+    lines = _expand_inp_lines(p, visited=frozenset(), depth=0, warnings=warnings)
 
     # Support flat model or *PART / *INSTANCE / *ASSEMBLY hierarchy
     parts: dict[str, dict[str, Any]] = {}
@@ -88,7 +126,6 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
     materials: list[dict[str, Any]] = []
     raw_boundaries: list[tuple[str, str]] = []
     raw_cloads: list[tuple[str, int, float]] = []
-    warnings: list[str] = []
     unsupported_kws: set[str] = set()
     in_assembly = False
     active_instance: dict[str, Any] | None = None
@@ -236,10 +273,6 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                 if len(vals) >= 2:
                     materials[-1]["E"] = vals[0]
                     materials[-1]["nu"] = vals[1]
-            continue
-        if kw == "INCLUDE":
-            inc = params.get("INPUT", "")
-            warnings.append(f"External *INCLUDE '{inc}' referenced (not recursively expanded if absent).")
             continue
         if kw == "BOUNDARY":
             while i < n_lines and not lines[i].strip().startswith("*"):

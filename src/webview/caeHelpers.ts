@@ -732,3 +732,33 @@ export function extractTopKTuples(
   heap.sort((a, b) => b.absValue - a.absValue);
   return heap;
 }
+
+const INTERNAL_METADATA_FIELD_RE = /^(?:vtk|med_elementfamily|med_nodefamily|gmsh_|abaqus_|ansys_)/i;
+
+export function isInternalMetadataField(fieldName: string): boolean {
+  return INTERNAL_METADATA_FIELD_RE.test(fieldName);
+}
+
+/**
+ * Pick a physically meaningful default component key for multi-component fields:
+ * - Scalars (<=1): '0'
+ * - Vectors (2..3): '__magnitude__'
+ * - Stress tensors (6/9): '__von_mises__'
+ * - Compound equivalent/internal criteria (e.g. Code_Aster SIEQ_NOEU [VMIS, TRESCA, ...], VARI_NOEU): primary scalar ('0' / VMIS)
+ */
+export function chooseDefaultComponent(field: {
+  name: string;
+  numComponents: number;
+  componentNames: string[];
+}): string {
+  if (field.numComponents <= 1) return '0';
+  if (field.numComponents <= 3) return '__magnitude__';
+  if (
+    (field.numComponents === 6 || field.numComponents === 9) &&
+    /sigm|sief|stress|sigma|cauchy/i.test(field.name)
+  ) {
+    return '__von_mises__';
+  }
+  const vmisIdx = field.componentNames.findIndex((c) => /^(?:vmis|mises|von_?mises|seqv|eqv)$/i.test(c.trim()));
+  return vmisIdx >= 0 ? String(vmisIdx) : '0';
+}

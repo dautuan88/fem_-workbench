@@ -135,17 +135,17 @@ export class CodeAsterRunner {
     const operatingMode = vscode.workspace.getConfiguration('femWorkbench').get<string>('operatingMode', 'auto');
     if (this.pythonBridge && operatingMode !== 'visualizer-only') {
       for (const entry of manifest.files) {
-        if (entry.direction.toUpperCase() !== 'D' || !/\.med$/i.test(entry.path)) continue;
-        const medPath = path.resolve(cwd, entry.path);
-        const geoCand = medPath.replace(/\.med$/i, '.geo');
-        let hasMed = false;
+        if (entry.direction.toUpperCase() !== 'D' || !/\.(med|msh)$/i.test(entry.path)) continue;
+        const meshPath = path.resolve(cwd, entry.path);
+        const geoCand = meshPath.replace(/\.(med|msh)$/i, '.geo');
+        let hasMesh = false;
         try {
-          await fs.access(medPath);
-          hasMed = true;
+          await fs.access(meshPath);
+          hasMesh = true;
         } catch {
-          hasMed = false;
+          hasMesh = false;
         }
-        if (hasMed) continue;
+        if (hasMesh) continue;
 
         let hasSiblingGeo = false;
         try {
@@ -157,7 +157,11 @@ export class CodeAsterRunner {
         if (!hasSiblingGeo) continue;
 
         try {
-          await this.pythonBridge.runGmshPayload(geoCand, { meshDim: 3, exportPath: medPath });
+          await this.pythonBridge.runGmshPayload(geoCand, {
+            meshDim: 3,
+            exportPath: meshPath,
+            mshVersion2: /\.msh$/i.test(meshPath),
+          });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const choice = await vscode.window.showWarningMessage(

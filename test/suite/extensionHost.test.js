@@ -77,6 +77,12 @@ async function run() {
   // 2. Verify Custom Editors open real FEM & Export files without throwing
   const exportUri = vscode.Uri.file(path.join(repoRoot, 'examples', 'code_aster_demo.export'));
   await vscode.commands.executeCommand('femWorkbench.validateCodeAsterStudy', exportUri);
+  const demoDiags = vscode.languages.getDiagnostics(commDoc.uri);
+  assert.deepEqual(
+    demoDiags,
+    [],
+    `Expected zero diagnostics on bundled demo study, got: ${demoDiags.map((d) => d.message).join('; ')}`
+  );
   await vscode.commands.executeCommand('vscode.openWith', exportUri, 'femWorkbench.exportForm');
 
   const vtuUri = vscode.Uri.file(path.join(repoRoot, 'examples', 'cantilever_beam.vtu'));

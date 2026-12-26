@@ -77,7 +77,7 @@ export async function generateSimulationStudyInteractive(
     const commPath = path.join(dir, `${base}.comm`);
     const expPath = path.join(dir, `${base}.export`);
     const geoPath = path.join(dir, 'mesh.geo');
-    const medPath = path.join(dir, 'mesh.med');
+    const mshPath = path.join(dir, 'mesh.msh');
     await fs.writeFile(commPath, buildCodeAsterCommTemplate(scenarioPick.id, matPick), 'utf8');
     await fs.writeFile(geoPath, buildCodeAsterCantileverGeo(), 'utf8');
     await fs.writeFile(
@@ -90,7 +90,7 @@ export async function generateSimulationStudyInteractive(
         'P memjeveux 1024.0',
         'P tpsjob 15',
         `F comm ${base}.comm D 1`,
-        'F mmed mesh.med D 20',
+        'F dat mesh.msh D 19',
         `F rmed ${base}.rmed R 80`,
         `F mess ${base}.mess R 6`,
         '',
@@ -101,10 +101,10 @@ export async function generateSimulationStudyInteractive(
     let meshGenerated = false;
     if (pythonBridge) {
       try {
-        await pythonBridge.runGmshPayload(geoPath, { meshDim: 3, exportPath: medPath });
+        await pythonBridge.runGmshPayload(geoPath, { meshDim: 3, exportPath: mshPath, mshVersion2: true });
         meshGenerated = true;
       } catch {
-        // Optional Gmsh Python package absent; CodeAsterRunner / Gmsh Studio can still build mesh.med later
+        // Optional Gmsh Python package absent; CodeAsterRunner / Gmsh Studio can still build mesh.msh later
       }
     }
 
@@ -114,8 +114,8 @@ export async function generateSimulationStudyInteractive(
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(expPath), 'femWorkbench.exportForm');
     vscode.window.showInformationMessage(
       meshGenerated
-        ? `Generated runnable Code_Aster study '${base}.comm' + '${base}.export' + 'mesh.med'.`
-        : `Generated Code_Aster study '${base}.comm' + '${base}.export' + 'mesh.geo' (mesh.med will be generated with Gmsh before running).`
+        ? `Generated runnable Code_Aster study '${base}.comm' + '${base}.export' + 'mesh.msh'.`
+        : `Generated Code_Aster study '${base}.comm' + '${base}.export' + 'mesh.geo' (mesh.msh will be generated with Gmsh before running).`
     );
   }
 }
@@ -136,9 +136,9 @@ async function upsertManifest(
     const manifest = {
       name,
       solver,
-      mesh: solver === 'code_aster' ? ['mesh.med'] : ['domain_box'],
+      mesh: solver === 'code_aster' ? ['mesh.msh'] : ['domain_box'],
       materials: [{ name: mat.name, E: mat.E, nu: mat.nu, rho: mat.rho }],
-      boundaryConditions: [{ name: 'Clamp_X0', group: 'FACE_LEFT', type: 'Dirichlet', value: [0, 0, 0] }],
+      boundaryConditions: [{ name: 'Clamp_X0', group: 'FACE_L', type: 'Dirichlet', value: [0, 0, 0] }],
       solverConfig: solver === 'fenicsx' ? { fenicsxScript: entryFile, mpiProcesses: 4 } : { codeAsterExport: entryFile },
       results: [resultFile],
     };
@@ -228,13 +228,14 @@ function buildCodeAsterCommTemplate(scenario: string, mat: MaterialPreset): stri
   if (scenario === 'thermal') {
     return `DEBUT(LANG='FR')
 
-MAIL = LIRE_MAILLAGE(FORMAT='MED', UNITE=20)
+PRE_GMSH(UNITE_GMSH=19, UNITE_MAILLAGE=20)
+MAIL = LIRE_MAILLAGE(FORMAT='ASTER', UNITE=20)
 MODELE = AFFE_MODELE(MAILLAGE=MAIL, AFFE=_F(TOUT='OUI', PHENOMENE='THERMIQUE', MODELISATION='3D'))
 MAT = DEFI_MATERIAU(THER=_F(LAMBDA=${mat.k}, RHO_CP=${mat.rho * 500}))
 CHMAT = AFFE_MATERIAU(MAILLAGE=MAIL, AFFE=_F(TOUT='OUI', MATER=MAT))
 CHARGE = AFFE_CHAR_THER(
     MODELE=MODELE,
-    TEMP_IMPO=_F(GROUP_MA='FACE_LEFT', TEMP=300.0),
+    TEMP_IMPO=_F(GROUP_MA='FACE_L', TEMP=300.0),
     SOURCE=_F(TOUT='OUI', SOUR=5000.0),
 )
 RESU = THER_LINEAIRE(MODELE=MODELE, CHAM_MATER=CHMAT, EXCIT=_F(CHARGE=CHARGE))
@@ -247,11 +248,12 @@ FIN()
   if (scenario === 'modal') {
     return `DEBUT(LANG='FR')
 
-MAIL = LIRE_MAILLAGE(FORMAT='MED', UNITE=20)
+PRE_GMSH(UNITE_GMSH=19, UNITE_MAILLAGE=20)
+MAIL = LIRE_MAILLAGE(FORMAT='ASTER', UNITE=20)
 MODELE = AFFE_MODELE(MAILLAGE=MAIL, AFFE=_F(TOUT='OUI', PHENOMENE='MECANIQUE', MODELISATION='3D'))
 MAT = DEFI_MATERIAU(ELAS=_F(E=${mat.E}, NU=${mat.nu}, RHO=${mat.rho}))
 CHMAT = AFFE_MATERIAU(MAILLAGE=MAIL, AFFE=_F(TOUT='OUI', MATER=MAT))
-CL = AFFE_CHAR_MECA(MODELE=MODELE, DDL_IMPO=_F(GROUP_MA='FACE_LEFT', DX=0.0, DY=0.0, DZ=0.0))
+CL = AFFE_CHAR_MECA(MODELE=MODELE, DDL_IMPO=_F(GROUP_MA='FACE_L', DX=0.0, DY=0.0, DZ=0.0))
 
 ASSEMBLAGE(
     MODELE=MODELE,
@@ -277,14 +279,15 @@ FIN()
 
   return `DEBUT(LANG='FR')
 
-MAIL = LIRE_MAILLAGE(FORMAT='MED', UNITE=20)
+PRE_GMSH(UNITE_GMSH=19, UNITE_MAILLAGE=20)
+MAIL = LIRE_MAILLAGE(FORMAT='ASTER', UNITE=20)
 MODELE = AFFE_MODELE(MAILLAGE=MAIL, AFFE=_F(TOUT='OUI', PHENOMENE='MECANIQUE', MODELISATION='3D'))
 MAT = DEFI_MATERIAU(ELAS=_F(E=${mat.E}, NU=${mat.nu}, RHO=${mat.rho}))
 CHMAT = AFFE_MATERIAU(MAILLAGE=MAIL, AFFE=_F(TOUT='OUI', MATER=MAT))
 CHARGE = AFFE_CHAR_MECA(
     MODELE=MODELE,
-    DDL_IMPO=_F(GROUP_MA='FACE_LEFT', DX=0.0, DY=0.0, DZ=0.0),
-    FORCE_FACE=_F(GROUP_MA='FACE_RIGHT', FY=-5.0e5),
+    DDL_IMPO=_F(GROUP_MA='FACE_L', DX=0.0, DY=0.0, DZ=0.0),
+    FORCE_FACE=_F(GROUP_MA='FACE_R', FY=-5.0e5),
 )
 RESU = MECA_STATIQUE(MODELE=MODELE, CHAM_MATER=CHMAT, EXCIT=_F(CHARGE=CHARGE))
 RESU = CALC_CHAMP(reuse=RESU, RESULTAT=RESU, CONTRAINTE=('SIGM_ELNO', 'SIGM_NOEU'), CRITERES=('SIEQ_NOEU',))

@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 from ..derived import append_derived_von_mises, compute_von_mises
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import extract_surface_and_wireframe
+from ..surface import extract_surface_and_wireframe_with_partners
 
 # MED element type name -> VTK cell type ID
 _MED_TO_VTK: dict[str, int] = {
@@ -281,7 +281,9 @@ def read_med_rmed(path: str | Path, include_volume: bool = True) -> FemDataset:
             f["ENS_MAA"][mesh_name],
             root_fas_grp=root_fas_grp,
         )
-        polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
+        polys, lines, surf_to_cell, summary, num_vol, num_surf, surf_vol_partners = (
+            extract_surface_and_wireframe_with_partners(all_cells)
+        )
         n_points = pts.shape[0]
         n_total_cells = len(all_cells)
         if include_volume and all_cells:
@@ -415,7 +417,15 @@ def read_med_rmed(path: str | Path, include_volume: bool = True) -> FemDataset:
                         raw_bucket[field_name] = (
                             cell_full.reshape(-1) if n_comp == 1 else cell_full
                         ).astype(np.float32)
-                        mapped = cell_full[surf_to_cell] if len(surf_to_cell) > 0 else cell_full
+                        if len(surf_to_cell) > 0:
+                            mapped = cell_full[surf_to_cell].copy()
+                            # Inherit parent 3D element field values on coincident 2D boundary faces when Code_Aster writes ELGA/ELNO only on 3D cells
+                            if len(surf_vol_partners) == len(mapped):
+                                fill_mask = np.any(np.isnan(mapped), axis=1) & (surf_vol_partners >= 0)
+                                if np.any(fill_mask):
+                                    mapped[fill_mask] = cell_full[surf_vol_partners[fill_mask]]
+                        else:
+                            mapped = cell_full
                         if n_comp == 1:
                             mapped = mapped.reshape(-1)
                         if elga_or_elno_kind == "gauss":

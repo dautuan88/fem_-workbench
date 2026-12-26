@@ -41,9 +41,11 @@ body,
 
 .fw-topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 4px;
   padding: 6px 12px;
   background: var(--fw-panel);
   border-bottom: 1px solid var(--fw-border);
@@ -56,7 +58,9 @@ body,
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 240px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .fw-filename {
@@ -125,12 +129,23 @@ body,
   color: var(--fw-muted);
   font-size: 11px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .fw-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+}
+
+.fw-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
 .fw-btn {
@@ -365,8 +380,9 @@ body,
 
 .fw-colorbar {
   position: absolute;
-  right: 16px;
-  bottom: 58px;
+  right: 14px;
+  bottom: 16px;
+  max-height: calc(100% - 140px);
   background: var(--fw-panel);
   border: 1px solid var(--fw-border);
   border-radius: 8px;
@@ -377,6 +393,10 @@ body,
   gap: 4px;
   min-width: 120px;
   backdrop-filter: blur(8px);
+}
+
+#cb-canvas {
+  max-height: 28vh;
 }
 
 .fw-colorbar.hidden {

@@ -19,6 +19,7 @@ import {
 } from '../src/parsers/vtkParser.js';
 import {
   buildShrunkPolysAndPoints,
+  chooseDefaultComponent,
   computeFieldDifference,
   computeHistogramBins,
   computeMinMaxLocations,
@@ -26,6 +27,7 @@ import {
   computeSurfaceTopologyDiagnostics,
   extractTopKTuples,
   getDiagnosticGuide,
+  isInternalMetadataField,
   parseViewBookmark,
   serializeViewBookmark,
 } from '../src/webview/caeHelpers.js';
@@ -457,8 +459,8 @@ test('P1/P2: Gmsh vs FEniCSx detection, Code_Aster cantilever .geo, and lazy PVD
   assert.equal(isGmshPythonSource('from dolfinx import mesh\nimport ufl'), false);
 
   const geo = buildCodeAsterCantileverGeo();
-  assert.ok(geo.includes('Physical Surface("FACE_LEFT"'));
-  assert.ok(geo.includes('Physical Surface("FACE_RIGHT"'));
+  assert.ok(geo.includes('Physical Surface("FACE_L"'));
+  assert.ok(geo.includes('Physical Surface("FACE_R"'));
   assert.ok(geo.includes('Physical Volume("SOLID"'));
 
   const pts0 = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
@@ -804,4 +806,90 @@ test('P0 scaling: binary VTU with 150,000 hexes parses without stack overflow, c
   assert.equal(top25[0].value, -9999);
   assert.equal(top25[1].id, 77777);
   assert.equal(top25[1].value, 5000);
+});
+
+test('REX regression: 2D/3D skin dedup, PVTU Point+Cell same-name fields, and SIEQ/metadata defaults', () => {
+  const deduped = extractSurfaceAndWireframe([
+    { type: 12, nodes: [0, 1, 2, 3, 4, 5, 6, 7] },
+    { type: 9, nodes: [0, 1, 2, 3] },
+  ]);
+  assert.equal(deduped.numVolumeCells, 1);
+  assert.equal(deduped.numSurfaceCells, 6);
+
+  const mkPart = (ptOffset: number) => ({
+    index: 0,
+    timeValue: 0,
+    label: 'p',
+    points: new Float32Array([ptOffset, 0, 0, ptOffset + 1, 0, 0, ptOffset, 1, 0]),
+    polys: new Uint32Array([3, 0, 1, 2]),
+    lines: new Uint32Array(0),
+    numVolumeCells: 0,
+    numSurfaceCells: 1,
+    cellTypesSummary: { VTK_TRIANGLE: 1 },
+    fields: [
+      {
+        name: 'vtkGhostType',
+        association: 'point' as const,
+        numComponents: 1,
+        componentNames: ['C0'],
+        unit: '',
+        provenance: 'raw' as const,
+        data: new Float32Array([0, 0, 0]),
+      },
+      {
+        name: 'vtkGhostType',
+        association: 'cell' as const,
+        numComponents: 1,
+        componentNames: ['C0'],
+        unit: '',
+        provenance: 'raw' as const,
+        data: new Float32Array([1]),
+      },
+    ],
+  });
+  const merged = mergeParsedTimesteps([mkPart(0), mkPart(2)]);
+  assert.equal(merged.fields.filter((f) => f.name === 'vtkGhostType' && f.association === 'point').length, 1);
+  assert.equal(merged.fields.filter((f) => f.name === 'vtkGhostType' && f.association === 'cell').length, 1);
+  assert.deepEqual(
+    Array.from(merged.fields.find((f) => f.association === 'cell')!.data),
+    [1, 1]
+  );
+
+  assert.equal(
+    chooseDefaultComponent({ name: 'r_ep2___SIEQ_NOEU', numComponents: 17, componentNames: ['VMIS', 'TRESCA', 'PRIN_1'] }),
+    '0'
+  );
+  assert.equal(
+    chooseDefaultComponent({ name: 'RESU____SIGM_NOEU', numComponents: 6, componentNames: ['SIXX', 'SIYY', 'SIZZ', 'SIXY', 'SIXZ', 'SIYZ'] }),
+    '__von_mises__'
+  );
+  assert.equal(
+    chooseDefaultComponent({ name: 'DEPL', numComponents: 3, componentNames: ['DX', 'DY', 'DZ'] }),
+    '__magnitude__'
+  );
+  assert.equal(isInternalMetadataField('vtkOriginalPointIds'), true);
+  assert.equal(isInternalMetadataField('MED_ElementFamily'), true);
+  assert.equal(isInternalMetadataField('Temperature_K'), false);
+
+  // PRE_GMSH(UNITE_GMSH=19, UNITE_MAILLAGE=20) + MODELE = AFFE_MODELE(...) must validate cleanly with 0 issues
+  const exportManifest = parseCodeAsterExport(
+    'F comm code_aster_demo.comm D 1\nF dat mesh.msh D 19\nF rmed resultats.rmed R 80\nF mess code_aster_demo.mess R 6\n'
+  );
+  const expUnits = new Set(exportManifest.files.map((f) => f.unit));
+  const preGmshComm = [
+    "DEBUT(LANG='FR')",
+    'PRE_GMSH(UNITE_GMSH=19, UNITE_MAILLAGE=20)',
+    "MAIL = LIRE_MAILLAGE(FORMAT='ASTER', UNITE=20)",
+    "MODELE = AFFE_MODELE(MAILLAGE=MAIL, AFFE=_F(TOUT='OUI', PHENOMENE='MECANIQUE', MODELISATION='3D'))",
+    "IMPR_RESU(FORMAT='MED', UNITE=80, RESU=_F(MAILLAGE=MAIL))",
+    'FIN()',
+  ].join('\n');
+  assert.deepEqual(validateCommText(preGmshComm, expUnits), []);
+
+  // Missing UNITE_GMSH (not in .export) or LIRE_MAILLAGE before PRE_GMSH must still report error
+  const badGmshIssues = validateCommText(
+    "DEBUT()\nPRE_GMSH(UNITE_GMSH=99, UNITE_MAILLAGE=20)\nMAIL = LIRE_MAILLAGE(FORMAT='ASTER', UNITE=20)\nFIN()\n",
+    expUnits
+  );
+  assert.ok(badGmshIssues.some((iss) => iss.severity === 'error' && iss.message.includes('UNITE_GMSH=99')));
 });
