@@ -205,5 +205,6 @@ export type WebviewToHostMessage =
   | { type: 'saveViewBookmark'; json: string }
   | { type: 'loadViewBookmark' }
   | { type: 'saveScreenshotPng'; suggestedName: string; pngBase64: string }
+  | { type: 'saveCsvExport'; suggestedName: string; csvContent: string }
   | { type: 'runHostCommand'; command: string }
   | { type: 'logError'; message: string };

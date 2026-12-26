@@ -67,37 +67,62 @@ def run_gmsh_workflow(
 
     try:
         gmsh.option.setNumber("General.Terminal", 1)
-        if ext == ".py":
-            sys.argv = [str(p)]
-            runpy.run_path(str(p), run_name="__main__")
-        else:
-            gmsh.open(str(p))
 
-        # Apply interactive Gmsh Desktop-like meshing options when requested
-        if curvature_adapt:
-            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 20)
-        if smooth_steps > 0:
-            gmsh.option.setNumber("Mesh.Smoothing", int(smooth_steps))
-        if size_factor is not None:
-            gmsh.option.setNumber("Mesh.MeshSizeFactor", float(size_factor))
-        if algo_2d is not None:
-            gmsh.option.setNumber("Mesh.Algorithm", int(algo_2d))
-        if algo_3d is not None:
-            gmsh.option.setNumber("Mesh.Algorithm3D", int(algo_3d))
-        if recombine:
-            gmsh.option.setNumber("Mesh.RecombineAll", 1)
-            gmsh.model.mesh.recombine()
+        def _load_gmsh_source() -> None:
+            if ext == ".py":
+                sys.argv = [str(p)]
+                runpy.run_path(str(p), run_name="__main__")
+            else:
+                gmsh.open(str(p))
 
-        if mesh_dim is not None and mesh_dim >= 0:
-            gmsh.model.mesh.generate(int(mesh_dim))
-        else:
-            # Auto-mesh if model has geometry entities but zero elements yet
-            _etypes, etags, _ = gmsh.model.mesh.getElements()
-            if sum(len(t) for t in etags) == 0:
-                entities = gmsh.model.getEntities()
-                max_cad_dim = max((e[0] for e in entities), default=0)
-                if max_cad_dim > 0:
-                    gmsh.model.mesh.generate(max_cad_dim)
+        def _apply_mesh_options(recombine_all: bool, subdiv_algo: int) -> None:
+            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 20 if curvature_adapt else 0)
+            gmsh.option.setNumber("Mesh.Smoothing", int(smooth_steps) if smooth_steps > 0 else 1)
+            gmsh.option.setNumber("Mesh.MeshSizeFactor", float(size_factor) if size_factor is not None else 1.0)
+            if algo_2d is not None:
+                gmsh.option.setNumber("Mesh.Algorithm", int(algo_2d))
+            if algo_3d is not None:
+                gmsh.option.setNumber("Mesh.Algorithm3D", int(algo_3d))
+            gmsh.option.setNumber("Mesh.RecombineAll", 1 if recombine_all else 0)
+            gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", subdiv_algo)
+
+        _load_gmsh_source()
+
+        # Track whether interactive meshing options were requested so an already-meshed .py script re-meshes cleanly
+        has_custom_remesh = (
+            mesh_dim is not None
+            or recombine
+            or curvature_adapt
+            or smooth_steps > 0
+            or (size_factor is not None and abs(float(size_factor) - 1.0) > 1e-9)
+            or algo_2d is not None
+            or algo_3d is not None
+        )
+
+        entities = gmsh.model.getEntities()
+        max_cad_dim = max((e[0] for e in entities), default=0)
+        target_dim = int(mesh_dim) if (mesh_dim is not None and mesh_dim >= 0) else max_cad_dim
+        _etypes, etags, _ = gmsh.model.mesh.getElements()
+        existing_elems = sum(len(t) for t in etags)
+
+        export_warnings: list[str] = []
+        if target_dim > 0 and (has_custom_remesh or existing_elems == 0):
+            if has_custom_remesh:
+                gmsh.model.mesh.clear()
+            if recombine and target_dim >= 3:
+                # Generate valid 3D tetrahedral mesh first, then subdivide cleanly into conformal all-hexahedra (SubdivisionAlgorithm=2)
+                # avoiding C++ Delaunay/TetGen PLC intersections caused by unstructured recombined quads.
+                _apply_mesh_options(False, 0)
+                gmsh.model.mesh.generate(target_dim)
+                gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 2)
+                gmsh.model.mesh.refine()
+                gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 0)
+                export_warnings.append(
+                    "Generated conformal all-hexahedra 3D mesh via Gmsh SubdivisionAlgorithm=2."
+                )
+            else:
+                _apply_mesh_options(recombine and target_dim < 3, 0)
+                gmsh.model.mesh.generate(target_dim)
 
         if smooth_steps > 0:
             gmsh.model.mesh.optimize("Laplace2D")
@@ -111,7 +136,6 @@ def run_gmsh_workflow(
         if optimize_method and optimize_method != "none":
             gmsh.model.mesh.optimize(str(optimize_method))
 
-        export_warnings: list[str] = []
         if export_path is not None:
             exp_p = Path(export_path)
             exp_p.parent.mkdir(parents=True, exist_ok=True)

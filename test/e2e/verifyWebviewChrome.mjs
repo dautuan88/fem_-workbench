@@ -714,6 +714,13 @@ async function main() {
       const drawerHiddenOn = document.getElementById('chart-drawer')?.classList.contains('hidden');
       const polyPts = document.querySelector('#chart-svg polyline')?.getAttribute('points') || '';
 
+      window.__hostOutbound.length = 0;
+      document.getElementById('btn-export-csv')?.click();
+      document.getElementById('btn-table')?.click();
+      document.getElementById('btn-table-csv')?.click();
+      document.getElementById('btn-close-table')?.click();
+      const csvExports = window.__hostOutbound.filter((m) => m.type === 'saveCsvExport');
+
       // Toggle PlotOverLine off via Close button and verify #btn-plot-line .active sync
       document.getElementById('btn-close-chart')?.click();
       const plotBtnActiveAfterClose = document.getElementById('btn-plot-line')?.classList.contains('active');
@@ -725,6 +732,7 @@ async function main() {
         drawerHiddenOn,
         hasPolyline: polyPts.length > 5,
         plotBtnActiveAfterClose,
+        csvExports,
       };
     })()`);
     assert.equal(postProcCheck.calcErr, '', `Calculator error: ${postProcCheck.calcErr}`);
@@ -733,6 +741,9 @@ async function main() {
     assert.equal(postProcCheck.drawerHiddenOn, false, 'Chart drawer should open on Plot Line');
     assert.equal(postProcCheck.hasPolyline, true, 'PlotOverLine SVG should contain polyline points');
     assert.equal(postProcCheck.plotBtnActiveAfterClose, false, 'Closing chart drawer must sync btn-plot-line active class');
+    assert.equal(postProcCheck.csvExports.length, 2, `Expected 2 saveCsvExport host IPC messages, got: ${JSON.stringify(postProcCheck.csvExports)}`);
+    assert.ok(postProcCheck.csvExports[0].csvContent.startsWith('s,x,y,z,value'));
+    assert.ok(postProcCheck.csvExports[1].csvContent.startsWith('rank,'));
 
     // Verify Stage 1-3 UX upgrades on VTU: Tabs, Focus HUD, CAD shortcuts, ViewCube, Colorbar Bands/Log/Yield, Slice Gizmo, Min/Max Pins, Bookmark, Screenshot, Diagnostics
     const vtuRect = await cdp.evalJs(`(() => {

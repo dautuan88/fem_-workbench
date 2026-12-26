@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.7] - 2026-12-26
+
+### Fixed (Post-v0.1.6 Live VS Code UX Audit / REX)
+- **Gmsh Studio Interactive Options & 3D Recombine Quad/Hex (`gmsh_runner.py`)**:
+  - Reset and clear stale script meshes (`gmsh.model.mesh.clear()`) whenever interactive options (`Mesh Size`, `2D/3D Algo`, `Smooth`, `Curvature`, `Recombine`, `1D/2D/3D`) change on `.py`/`.geo` files so `sizeFactor` and dimension toggles take effect reliably instead of being ignored.
+  - Added automatic conformal all-hexahedra fallback (`Mesh.SubdivisionAlgorithm = 2` with diagnostic warning) when `Recombine Quad/Hex` (`mesh_dim=3`) encounters unstructured curved faces that fail Delaunay boundary recovery (`PLC Error`).
+- **Webview CSV Export in VS Code Sandbox (`index.ts`, `femViewerProvider.ts`, `fem.ts`)**: Routed `#btn-export-csv` (Plot Over Line/Time) and `#btn-table-csv` (Top-25 Extreme Table) through native `saveCsvExport` -> `vscode.window.showSaveDialog` instead of browser `<a download>` `blob:` links silently blocked in VS Code's sandboxed iframe.
+- **Expanded Live VS Code Kaizen Suite (`liveVsCodeSuite.js`)**: Locked automated live VS Code verification for `Volume Cross-Section (Python)`, `Yield Cap`, `Custom Range + Fit`, `Timebar Play/Bounce/Global Range`, `Gmsh 1D/2D/Recombine+3D/SizeFactor/Gamma/AR/Isolate Bad`, and `RMED Group Filter/Clear/Isolate Node Cells`.
+
 ## [0.1.6] - 2026-12-26
 
 ### Hardened (Non-Latest OS, Python Floor, VDI WebGL, UTF-8 & 150s Watchdog Reliability)

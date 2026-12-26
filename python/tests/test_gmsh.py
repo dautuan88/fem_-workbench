@@ -190,3 +190,27 @@ Mesh.MeshSizeMax = 0.3;
     msh_head = out_msh2.read_text(encoding="utf-8", errors="replace").splitlines()[:3]
     assert msh_head[0].strip() == "$MeshFormat"
     assert msh_head[1].startswith("2.2")
+
+
+def test_gmsh_python_script_clear_size_factor_and_recombine_3d_all_hex() -> None:
+    """REX regression (v0.1.7): SizeFactor=0.5 & Recombine Quad/Hex must clear stale script meshes and produce >0 3D hexes without PLC crash."""
+    pytest.importorskip("gmsh")
+    repo_root = Path(__file__).resolve().parents[2]
+    flange_py = repo_root / "examples" / "gmsh_pipe_flange.py"
+    assert flange_py.exists()
+
+    ds_default = run_gmsh_workflow(flange_py, mesh_dim=3, size_factor=1.0)
+    ds_fine = run_gmsh_workflow(flange_py, mesh_dim=3, size_factor=0.5)
+    assert ds_fine.timesteps[0].num_points > ds_default.timesteps[0].num_points * 2
+    assert ds_fine.timesteps[0].num_volume_cells > ds_default.timesteps[0].num_volume_cells * 2
+
+    ds_hex = run_gmsh_workflow(flange_py, mesh_dim=3, recombine=True, size_factor=1.0)
+    ts_hex = ds_hex.timesteps[0]
+    assert ts_hex.num_volume_cells > 0
+    assert "VTK_HEXAHEDRON" in ts_hex.cell_types_summary
+    assert any("SubdivisionAlgorithm=2" in w for w in ds_hex.warnings)
+
+    # Clicking Recombine Quad/Hex immediately on load (mesh_dim=None) must also produce all-hex volume cells
+    ds_hex_auto = run_gmsh_workflow(flange_py, mesh_dim=None, recombine=True)
+    assert ds_hex_auto.timesteps[0].num_volume_cells > 0
+    assert "VTK_HEXAHEDRON" in ds_hex_auto.timesteps[0].cell_types_summary

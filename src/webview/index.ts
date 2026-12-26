@@ -1115,13 +1115,7 @@ class FemWebviewApp {
         if (this.lastLineSamples.length === 0) return;
         rows = ['s,x,y,z,value', ...this.lastLineSamples.map((p) => `${p.s},${p.x},${p.y},${p.z},${p.value}`)];
       }
-      const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.click();
-      URL.revokeObjectURL(url);
+      this.exportCsvFile(fileName, rows.join('\n') + '\n');
     });
 
     const btnTable = document.getElementById('btn-table')!;
@@ -1139,13 +1133,7 @@ class FemWebviewApp {
     document.getElementById('btn-table-csv')?.addEventListener('click', () => {
       if (this.lastExtremeRows.length === 0) return;
       const csvText = extremeRowsToCsv(this.activeFieldName, this.lastExtremeRows);
-      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `extremes_${this.activeFieldName}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
+      this.exportCsvFile(`extremes_${this.activeFieldName}.csv`, csvText);
     });
 
     document.getElementById('btn-compare')?.addEventListener('click', () => {
@@ -1972,6 +1960,10 @@ class FemWebviewApp {
 
   private resizeViewport(): void {
     if (!this.webglFailed) this.grw?.resize();
+  }
+
+  private exportCsvFile(fileName: string, csvContent: string): void {
+    vscode.postMessage({ type: 'saveCsvExport', suggestedName: fileName, csvContent });
   }
 
   private escapeHtml(s: string): string {

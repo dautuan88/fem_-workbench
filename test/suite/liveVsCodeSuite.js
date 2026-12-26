@@ -458,11 +458,35 @@ exports.run = async () => {
     setVal('#inp-calc-expr', 'mag(DEPL) * 1000', 'input');
     click('#btn-calc-apply');
     const calcSelected = document.getElementById('sel-field').value;
+
+    // Yield Cap, Custom Range + Fit, Unit, Volume Slice (Python), PNG dropdown
+    setVal('#inp-color-unit', 'MPa');
+    click('#chk-yield-clamp');
+    const cbSubYield = document.getElementById('cb-sub')?.textContent || '';
+    click('#chk-yield-clamp');
+    click('#chk-autorange');
+    setVal('#inp-min', '1000');
+    setVal('#inp-max', '50000');
+    const customMaxTick = document.getElementById('cb-max')?.textContent || '';
+    click('#btn-reset-range');
+    const autoRestored = document.getElementById('chk-autorange').checked;
+    setVal('#sel-slice-axis', 'x');
+    setVal('#sel-slice-mode', 'volumeSlice');
+    await new Promise((r) => setTimeout(r, 900));
+    const volSliceStats = document.getElementById('lbl-stats')?.textContent || '';
+    setVal('#sel-slice-mode', 'off');
+    await new Promise((r) => setTimeout(r, 200));
+    click('#btn-screenshot');
+    const shotMenuOpen = !document.getElementById('screenshot-menu')?.classList.contains('hidden');
+    window.dispatchEvent(new MouseEvent('click'));
+
     click('#btn-reload');
     await new Promise((r) => setTimeout(r, 400));
-    return { collapsed, probeOn, measureOn, pins, plotOpen, tableRows, focus, topo, warpPlaying, calcSelected, rainbowMidRgb };
+    return { collapsed, probeOn, measureOn, pins, plotOpen, tableRows, focus, topo, warpPlaying, calcSelected, rainbowMidRgb, cbSubYield, customMaxTick, autoRestored, volSliceStats, shotMenuOpen };
   })()`);
   assert.equal(vtuRes.collapsed && vtuRes.probeOn && vtuRes.measureOn && vtuRes.pins && vtuRes.plotOpen && vtuRes.focus && vtuRes.warpPlaying, true);
+  assert.equal(vtuRes.autoRestored && vtuRes.shotMenuOpen, true);
+  assert.ok(vtuRes.cbSubYield.includes('(MPa)') && vtuRes.volSliceStats.includes('80 surf'));
   assert.equal(vtuRes.topo, 'Watertight Closed');
   assert.equal(vtuRes.calcSelected, 'DispMm');
   // Kaizen v0.1.4 lock: ParaView Blue to Red Rainbow midpoint MUST be green [0, 255, 0], never magenta
@@ -563,6 +587,14 @@ exports.run = async () => {
   );
   await waitForViewerReady(pvdCdp, 'series_test.pvd');
   const pvdRes = await pvdCdp.evalJs(`(async () => {
+    document.getElementById('chk-time-bounce')?.click();
+    document.getElementById('chk-global-range')?.click();
+    const playBtn = document.getElementById('btn-play');
+    playBtn.click();
+    await new Promise((r) => setTimeout(r, 550));
+    const playingLbl = playBtn.textContent;
+    playBtn.click();
+    document.getElementById('btn-prev-step').click();
     document.getElementById('btn-next-step').click();
     await new Promise((r) => setTimeout(r, 250));
     const lbl = document.getElementById('lbl-time').textContent;
@@ -570,17 +602,18 @@ exports.run = async () => {
     const ax = document.getElementById('sel-plot-axis');
     ax.value = 'overTime';
     ax.dispatchEvent(new Event('change'));
-    return lbl;
+    return { lbl, playingLbl };
   })()`);
   const pvdTimeReady = await waitUntil(
     () => pvdCdp.evalJs(`(document.getElementById('chart-title')?.textContent || '').includes('3 steps')`),
     10000
   );
-  assert.ok(pvdRes.includes('(2/3)'));
+  assert.equal(pvdRes.playingLbl, 'Pause');
+  assert.ok(pvdRes.lbl.includes('(2/3)'));
   assert.equal(pvdTimeReady, true, 'Point Over Time on lazy PVD must auto-prefetch and plot all 3 timesteps');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   pvdCdp.ws.close();
-  summary.stages.timebarPvd = { lbl: pvdRes, pvdTimeReady };
+  summary.stages.timebarPvd = { lbl: pvdRes.lbl, playingLbl: pvdRes.playingLbl, pvdTimeReady };
 
   // 6. Optional Python Core + Gmsh Studio stages
   if (hasNumpy) {
@@ -636,16 +669,54 @@ exports.run = async () => {
     );
     await waitForViewerReady(gmshCdp, 'gmsh_pipe_flange.py');
     const gmshRes = await gmshCdp.evalJs(`(async () => {
+      const waitRemesh = async (fn, pred) => {
+        const prev = document.getElementById('lbl-stats').textContent;
+        fn();
+        await new Promise((r) => setTimeout(r, 80));
+        const t0 = Date.now();
+        while (Date.now() - t0 < 15000) {
+          const ov = document.getElementById('status-overlay');
+          const cur = document.getElementById('lbl-stats').textContent;
+          if (ov?.classList.contains('hidden') && (pred ? pred(cur) : cur !== prev)) return cur;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        return document.getElementById('lbl-stats').textContent;
+      };
       document.getElementById('tab-btn-gmsh').click();
       document.querySelector('#gmsh-entities-list .fw-chip')?.click();
       const cadOpen = !document.getElementById('gmsh-cad-inspector').classList.contains('hidden');
+      const statsHexOnOpen = await waitRemesh(() => document.getElementById('chk-gmsh-recombine').click());
+      await waitRemesh(() => document.getElementById('chk-gmsh-recombine').click());
+      const stats1d = await waitRemesh(() => document.getElementById('btn-gmsh-1d').click(), (s) => s.includes('0 surf'));
+      const stats2d = await waitRemesh(() => document.getElementById('btn-gmsh-2d').click(), (s) => !s.includes('0 surf') && s.includes('0 vol'));
+      const recombChk = document.getElementById('chk-gmsh-recombine');
+      recombChk.checked = true;
+      const statsHex3d = await waitRemesh(() => document.getElementById('btn-gmsh-3d').click(), (s) => !s.includes('0 vol'));
+      recombChk.checked = false;
+      const sz = document.getElementById('inp-gmsh-size');
+      const statsFine = await waitRemesh(() => {
+        sz.value = '0.5';
+        sz.dispatchEvent(new Event('change'));
+      }, (s) => s.includes('1 ') || s.includes('1,') || parseInt(s.replace(/[^0-9]/g, ''), 10) > 1000);
+      await waitRemesh(() => {
+        sz.value = '1.0';
+        sz.dispatchEvent(new Event('change'));
+      });
+      document.getElementById('btn-gmsh-q-gamma').click();
+      document.getElementById('btn-gmsh-q-ar').click();
+      document.getElementById('btn-isolate-bad-q').click();
       document.getElementById('btn-gmsh-q-sicn').click();
-      document.getElementById('btn-gmsh-refine').click();
-      await new Promise((r) => setTimeout(r, 1200));
+      const stats = await waitRemesh(() => document.getElementById('btn-gmsh-refine').click());
       const ovHidden = document.getElementById('status-overlay').classList.contains('hidden');
-      return { cadOpen, ovHidden, stats: document.getElementById('lbl-stats').textContent };
+      const ovText = document.getElementById('status-overlay').textContent;
+      return { cadOpen, ovHidden, ovText, statsHexOnOpen, stats1d, stats2d, statsHex3d, statsFine, stats };
     })()`);
-    assert.equal(gmshRes.cadOpen && gmshRes.ovHidden, true);
+    assert.equal(gmshRes.cadOpen && gmshRes.ovHidden, true, `Gmsh Studio final overlay not hidden: ${JSON.stringify(gmshRes)}`);
+    assert.equal(/0 vol/.test(gmshRes.statsHexOnOpen), false, `REX v0.1.7: Direct Recombine click on open must produce >0 volume hexes, got: ${gmshRes.statsHexOnOpen}`);
+    assert.ok(!gmshRes.statsHexOnOpen.startsWith('343 pts'), `Direct Recombine click on open must remesh to all-hex, got: ${gmshRes.statsHexOnOpen}`);
+    assert.ok(gmshRes.stats1d.includes('0 surf') && gmshRes.stats2d.includes('0 vol'), `Expected 1D/2D dimension steps: ${JSON.stringify(gmshRes)}`);
+    assert.equal(/0 vol/.test(gmshRes.statsHex3d), false, `REX v0.1.7: Recombine Quad/Hex 3D must produce >0 volume hexes, got: ${gmshRes.statsHex3d}`);
+    assert.ok(!gmshRes.statsFine.startsWith('343 pts'), `REX v0.1.7: SizeFactor=0.5 must increase mesh density, got: ${gmshRes.statsFine}`);
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     gmshCdp.ws.close();
     summary.stages.gmshStudio = gmshRes;
@@ -669,6 +740,10 @@ exports.run = async () => {
     fs.writeFileSync(path.join(OUT_DIR, 'rmed_live_full_rainbow.png'), Buffer.from(rmFullShot.data, 'base64'));
     const rmedMultiRes = await rmCdp.evalJs(`(() => {
       const compVal = document.getElementById('sel-comp')?.value || '';
+      const grpFilter = document.getElementById('inp-group-filter');
+      if (grpFilter) { grpFilter.value = 'FISS'; grpFilter.dispatchEvent(new Event('input')); }
+      const fissCount = Array.from(document.querySelectorAll('#group-chips .fw-chip[data-group-key]')).filter(c => getComputedStyle(c).display !== 'none').length;
+      if (grpFilter) { grpFilter.value = ''; grpFilter.dispatchEvent(new Event('input')); }
       const chips = Array.from(document.querySelectorAll('#group-chips .fw-chip[data-group-key]'));
       const nodeChips = chips.filter(c => c.classList.contains('kind-node'));
       const elemChips = chips.filter(c => c.classList.contains('kind-element'));
@@ -679,8 +754,11 @@ exports.run = async () => {
       if (lineChips[0]) lineChips[0].click();
       const selectedCnt = chips.filter(c => c.classList.contains('active')).length;
       const summary = document.getElementById('lbl-groups-summary')?.textContent || '';
+      const clearBtnVis = !document.getElementById('btn-groups-clear')?.classList.contains('hidden');
       return {
         compVal,
+        fissCount,
+        clearBtnVis,
         nodeCount: nodeChips.length,
         elemCount: elemChips.length,
         lineCount: lineChips.length,
@@ -689,6 +767,7 @@ exports.run = async () => {
       };
     })()`);
     assert.equal(rmedMultiRes.compVal, '0');
+    assert.ok(rmedMultiRes.fissCount >= 2 && rmedMultiRes.clearBtnVis);
     assert.ok(rmedMultiRes.nodeCount >= 1 && rmedMultiRes.elemCount >= 2 && rmedMultiRes.selectedCnt >= 3,
       `Expected logical multi-select of ELEME + NOEUD + Line groups on RMED, got ${JSON.stringify(rmedMultiRes)}`);
     await new Promise((r) => setTimeout(r, 350));

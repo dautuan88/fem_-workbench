@@ -227,6 +227,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         await this.handleLoadBookmark(uri, webviewPanel);
       } else if (msg.type === 'saveScreenshotPng') {
         await this.handleSaveScreenshot(uri, msg.suggestedName, msg.pngBase64);
+      } else if (msg.type === 'saveCsvExport') {
+        await this.handleSaveCsvExport(uri, msg.suggestedName, msg.csvContent);
       } else if (msg.type === 'runHostCommand') {
         await vscode.commands.executeCommand(msg.command);
       } else if (msg.type === 'requestCompareFile') {
@@ -419,16 +421,37 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     }
   }
 
-  private async handleSaveBookmark(uri: vscode.Uri, json: string): Promise<void> {
-    const defaultPath = `${uri.fsPath}.fwb-view.json`;
+  private async saveDialogFile(
+    defaultPath: string,
+    filterName: string,
+    extensions: string[],
+    title: string,
+    content: string | Uint8Array,
+    doneLabel: string
+  ): Promise<void> {
     const saveUri = await vscode.window.showSaveDialog({
       defaultUri: vscode.Uri.file(defaultPath),
-      filters: { 'FEM Workbench View Bookmark': ['json'] },
-      title: 'Save FEM View Bookmark',
+      filters: { [filterName]: extensions },
+      title,
     });
     if (!saveUri) return;
-    await fs.writeFile(saveUri.fsPath, json, 'utf8');
-    vscode.window.showInformationMessage(`Saved view bookmark: ${path.basename(saveUri.fsPath)}`);
+    if (typeof content === 'string') {
+      await fs.writeFile(saveUri.fsPath, content, 'utf8');
+    } else {
+      await fs.writeFile(saveUri.fsPath, content);
+    }
+    vscode.window.showInformationMessage(`${doneLabel}: ${path.basename(saveUri.fsPath)}`);
+  }
+
+  private async handleSaveBookmark(uri: vscode.Uri, json: string): Promise<void> {
+    await this.saveDialogFile(
+      `${uri.fsPath}.fwb-view.json`,
+      'FEM Workbench View Bookmark',
+      ['json'],
+      'Save FEM View Bookmark',
+      json,
+      'Saved view bookmark'
+    );
   }
 
   private async handleLoadBookmark(uri: vscode.Uri, panel: vscode.WebviewPanel): Promise<void> {
@@ -448,16 +471,27 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
   }
 
   private async handleSaveScreenshot(uri: vscode.Uri, suggestedName: string, pngBase64: string): Promise<void> {
-    const defaultPath = path.join(path.dirname(uri.fsPath), suggestedName || 'fem_report.png');
-    const saveUri = await vscode.window.showSaveDialog({
-      defaultUri: vscode.Uri.file(defaultPath),
-      filters: { 'PNG Image': ['png'] },
-      title: 'Save FEM Report Screenshot',
-    });
-    if (!saveUri) return;
     const rawBase64 = pngBase64.replace(/^data:image\/png;base64,/, '');
-    await fs.writeFile(saveUri.fsPath, Buffer.from(rawBase64, 'base64'));
-    vscode.window.showInformationMessage(`Saved screenshot: ${path.basename(saveUri.fsPath)}`);
+    await this.saveDialogFile(
+      path.join(path.dirname(uri.fsPath), suggestedName || 'fem_report.png'),
+      'PNG Image',
+      ['png'],
+      'Save FEM Report Screenshot',
+      Buffer.from(rawBase64, 'base64'),
+      'Saved screenshot'
+    );
+  }
+
+  private async handleSaveCsvExport(uri: vscode.Uri, suggestedName: string, csvContent: string): Promise<void> {
+    const safeName = path.basename(suggestedName || 'fem_export.csv').replace(/[\\/:*?"<>|]+/g, '_');
+    await this.saveDialogFile(
+      path.join(path.dirname(uri.fsPath), safeName),
+      'CSV File',
+      ['csv'],
+      'Export FEM Data (CSV)',
+      csvContent,
+      'Exported CSV'
+    );
   }
 
   private postMsg(panel: vscode.WebviewPanel, msg: HostToWebviewMessage): Thenable<boolean> {
