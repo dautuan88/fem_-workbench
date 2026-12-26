@@ -1,0 +1,200 @@
+import * as path from 'node:path';
+import { EnvironmentProbe } from '../types/fem.js';
+
+export type OperatingMode = 'auto' | 'visualizer-only';
+
+export type MissingCapabilityKind = 'python' | 'h5py' | 'gmsh' | 'fenicsx' | 'code_aster';
+
+export interface CodeAsterRunnerAvailability {
+  available: boolean;
+  cmd: string;
+  extraArgs: string[];
+  source: 'configured' | 'path' | 'missing';
+}
+
+export interface OperatingStatusSummary {
+  mode: OperatingMode;
+  modeLabel: 'Visualizer Mode' | 'Visualizer + Core' | 'Solver Ready';
+  shortText: string;
+  icon: '$(eye)' | '$(layers)';
+  pythonCoreReady: boolean;
+  gmshReady: boolean;
+  fenicsxReady: boolean;
+  codeAsterReady: boolean;
+  tooltipLines: string[];
+}
+
+export interface LocalVenvPaths {
+  venvDir: string;
+  pythonExecutable: string;
+  targetKind: 'workspace' | 'global-storage';
+}
+
+export function getLocalVenvPaths(
+  workspaceRoot: string | undefined,
+  globalStoragePath: string,
+  platform: string = process.platform
+): LocalVenvPaths {
+  const targetKind: 'workspace' | 'global-storage' = workspaceRoot ? 'workspace' : 'global-storage';
+  const venvDir = workspaceRoot
+    ? path.join(workspaceRoot, '.venv')
+    : path.join(globalStoragePath, 'py-backend-venv');
+  const pythonExecutable =
+    platform === 'win32'
+      ? path.join(venvDir, 'Scripts', 'python.exe')
+      : path.join(venvDir, 'bin', 'python');
+  return { venvDir, pythonExecutable, targetKind };
+}
+
+export function detectMissingCapabilityKind(
+  errorMessage: string,
+  fileExt?: string
+): MissingCapabilityKind | null {
+  const lower = errorMessage.toLowerCase();
+  const ext = (fileExt ?? '').toLowerCase();
+
+  if (lower.includes('gmsh python api') || lower.includes("no module named 'gmsh'") || lower.includes('gmsh_runner')) {
+    return 'gmsh';
+  }
+  if (lower.includes("requires 'h5py'") || lower.includes("no module named 'h5py'")) {
+    return 'h5py';
+  }
+  if (lower.includes("no module named 'dolfinx'") || lower.includes('dolfinx was not detected')) {
+    return 'fenicsx';
+  }
+  if (lower.includes('run_aster') || lower.includes('as_run') || lower.includes('code_aster runner')) {
+    return 'code_aster';
+  }
+  if (
+    lower.includes('enoent') ||
+    lower.includes('python backend failed') ||
+    lower.includes("no module named 'numpy'") ||
+    lower.includes('python was not found')
+  ) {
+    if (ext === '.py' || ext === '.geo') {
+      return lower.includes('gmsh') ? 'gmsh' : 'python';
+    }
+    return 'python';
+  }
+  if (ext === '.geo' && lower.includes('gmsh')) {
+    return 'gmsh';
+  }
+  return null;
+}
+
+export function summarizeOperatingStatus(
+  probe: EnvironmentProbe | null,
+  operatingMode: OperatingMode,
+  asterAvailability?: CodeAsterRunnerAvailability
+): OperatingStatusSummary {
+  const numpyReady = Boolean(probe?.packages?.numpy?.installed);
+  const h5pyReady = Boolean(probe?.packages?.h5py?.installed);
+  const pythonCoreReady = Boolean(numpyReady && h5pyReady);
+  const gmshReady = Boolean(probe?.gmshReady);
+  const fenicsxReady = Boolean(probe?.fenicsxReady);
+  const codeAsterReady = Boolean(asterAvailability?.available ?? probe?.codeAsterReady);
+
+  const anyExternalTool = gmshReady || fenicsxReady || codeAsterReady;
+
+  let modeLabel: OperatingStatusSummary['modeLabel'];
+  let icon: OperatingStatusSummary['icon'];
+  if (operatingMode === 'visualizer-only') {
+    modeLabel = 'Visualizer Mode';
+    icon = '$(eye)';
+  } else if (anyExternalTool) {
+    modeLabel = 'Solver Ready';
+    icon = '$(layers)';
+  } else if (pythonCoreReady) {
+    modeLabel = 'Visualizer + Core';
+    icon = '$(layers)';
+  } else {
+    modeLabel = 'Visualizer Mode';
+    icon = '$(eye)';
+  }
+
+  const yesNo = (ok: boolean, note?: string) => (ok ? `Ready${note ? ` (${note})` : ''}` : 'Not configured');
+  const tooltipLines = [
+    `Mode: ${modeLabel}${operatingMode === 'visualizer-only' ? ' (locked by user setting)' : ''}`,
+    `Pure-TS Viewer (.vtu/.pvtu/.vtp/.vtk/.pvd): Ready (No Python needed)`,
+    probe
+      ? `Python: ${probe.pythonExecutable} (${probe.pythonVersion})`
+      : 'Python: Not probed or unavailable',
+    `Python Core (MED/RMED/INP/CDB/XDMF/Slice): ${yesNo(pythonCoreReady)}`,
+    `Gmsh Mesher (.geo/.py): ${yesNo(gmshReady, probe?.packages?.gmsh?.version ?? undefined)}`,
+    `FEniCSx (DOLFINx): ${yesNo(fenicsxReady, probe?.packages?.dolfinx?.version ?? undefined)}`,
+    `Code_Aster: ${yesNo(codeAsterReady, asterAvailability?.cmd ?? undefined)}`,
+    'Click to switch mode, link existing Conda/venv/Docker runner, or open setup guide.',
+  ];
+
+  return {
+    mode: operatingMode,
+    modeLabel,
+    shortText: `${icon} FEM: ${modeLabel}`,
+    icon,
+    pythonCoreReady,
+    gmshReady,
+    fenicsxReady,
+    codeAsterReady,
+    tooltipLines,
+  };
+}
+
+export function formatSetupGuideMarkdown(
+  probe: EnvironmentProbe | null,
+  operatingMode: OperatingMode,
+  asterAvailability?: CodeAsterRunnerAvailability
+): string {
+  const status = summarizeOperatingStatus(probe, operatingMode, asterAvailability);
+  const badge = (ok: boolean) => (ok ? '✅ Ready' : '⚪ Not detected');
+
+  return [
+    '# FEM Workbench — Environment, Solver & Offline Visualizer Guide',
+    '',
+    `Current Status: **${status.modeLabel}**`,
+    '',
+    '| Capability | Status | Works Without IT / Admin Rights? |',
+    '|---|---|---|',
+    '| **Pure-TS 3D Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.comm`/`.export` editors) | ✅ Ready | **Yes — built into extension (Zero Python)** |',
+    `| **Python Core Backend** (\`.med\`, \`.rmed\`, \`.inp\`, \`.cdb\`, \`.xdmf\`, \`.npz\`, solid slice) | ${badge(status.pythonCoreReady)} | Yes via local user \`.venv\` (\`numpy\`, \`h5py\`) |`,
+    `| **Gmsh Desktop Studio** (live \`.geo\`, Python \`gmsh\`, \`.step\`, 1D/2D/3D meshing) | ${badge(status.gmshReady)} | Yes via local user \`.venv\` (\`gmsh\` pip wheel) |`,
+    `| **FEniCSx (DOLFINx + MPI)** | ${badge(status.fenicsxReady)} | Conda / Docker / **Remote SSH** recommended |`,
+    `| **Code_Aster** (\`run_aster\` / \`as_run\` / \`cave\`) | ${badge(status.codeAsterReady)} | Native Linux / Docker wrapper / **Remote SSH** recommended |`,
+    '',
+    '---',
+    '',
+    '## 1. No Admin Rights / Viewer-Only Workstations',
+    '',
+    'If your company or university laptop restricts installing FEA solvers:',
+    '- Leave or set **`femWorkbench.operatingMode`** to **`visualizer-only`** via **FEM Workbench: Switch Operating Mode**.',
+    '- You still have full hardware-accelerated WebGL postprocessing for `.vtu`, `.pvtu`, `.vtp`, `.vtk`, and `.pvd`, plus `.comm`/`.export`/`.mess` Code_Aster authoring tools.',
+    '- Pre-generated `.msh`, `.inp`, `.cdb`, `.med`/`.rmed` files can be converted or opened whenever a read-only user Python environment with `numpy` + `h5py` is available.',
+    '',
+    '## 2. Optional Local Python Backend + Gmsh (`.venv`, No Root Needed)',
+    '',
+    'Run **FEM Workbench: Setup Local Python & Gmsh (.venv)** (opt-in — always asks confirmation first) or install manually inside any workspace virtual environment:',
+    '',
+    '```bash',
+    'python3 -m venv .venv',
+    './.venv/bin/pip install numpy h5py gmsh   # Windows: .venv\\Scripts\\pip install numpy h5py gmsh',
+    '```',
+    '',
+    'Then run **FEM Workbench: Select FEM Python Environment** if VS Code did not pick it up automatically.',
+    '',
+    '## 3. FEniCSx (DOLFINx) Installation or Linking',
+    '',
+    '- **Existing Conda / Mamba environment**: Click the **FEM status bar item** → **Select Existing Python / Conda Environment** and choose the Python binary containing `dolfinx`.',
+    '- **Official Conda install**:',
+    '  ```bash',
+    '  conda create -n fenicsx-env -c conda-forge fenics-dolfinx mpich pyvista h5py',
+    '  ```',
+    '- **Official download & Docker docs**: https://fenicsproject.org/download/',
+    '',
+    '## 4. Code_Aster Installation, Docker Wrapper, or Remote SSH',
+    '',
+    '- **Remote SSH (Recommended for Windows/macOS users)**: Install VS Code **Remote - SSH**, connect to your Ubuntu compute server where `run_aster` / `Salome-Meca` / `dolfinx` is installed, and open the study folder remotely. Geometry/solver execution runs on Linux while 3D WebGL renders locally.',
+    '- **Custom Runner / Docker Script**: Point setting **`femWorkbench.codeAster.runner`** to your `run_aster`, `as_run`, `cave`, or container wrapper script (e.g. a local script invoking `docker run --rm ... local/code-aster:latest run_aster "$1"`).',
+    '- **Official Code_Aster / Salome-Meca portal**: https://code-aster.org/',
+    '- **Official Gmsh site**: https://gmsh.info/',
+    '',
+  ].join('\n');
+}

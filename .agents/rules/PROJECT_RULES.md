@@ -1,0 +1,41 @@
+# FEM Workbench Project Rules (Mandatory Engineering & QA Law)
+
+Every contributor and AI coding agent working in `/Volumes/AnhTuanDAU/fem-workbench` MUST obey these non-negotiable engineering rules on every change.
+
+---
+
+## 1. Design Before Code (No Unplanned Code)
+
+- Read the affected modules, interfaces, call sites, and tests **before** editing code.
+- Explicitly analyze edge cases prior to implementation:
+  - Cross-platform path handling (`darwin`, `linux`, `win32` including `.exe` / `Scripts\\python.exe` vs `bin/python`).
+  - Workspace-less VS Code sessions (using `globalStorageUri` and `ConfigurationTarget.Global` safely when `workspaceFolders` is empty).
+  - Restricted corporate/IT workstations without admin privileges (`Visualizer Mode` must remain functional without Python or external solvers; never auto-install packages silently without explicit user confirmation).
+  - Security: use `execFile` / argument arrays (`ShellExecution(cmd, args)`) rather than interpolated shell strings when handling paths or user inputs.
+- Keep logic DRY: place pure decision/formatting helpers in testable, `vscode`-free modules where possible so unit tests cover all branches cleanly.
+
+---
+
+## 2. Full QA & E2E Verification Gate (No Shortcuts, No Skips)
+
+After the **final code edit**, ALL of the following checks MUST be executed and pass with exit code `0` and zero skipped/relaxed assertions before concluding work or pushing:
+
+1. TypeScript typecheck: `npm run check-types`
+2. Production bundle build: `npm run build`
+3. Pure-TypeScript / Node unit tests: `npm run test:ts`
+4. Python backend tests: `npm run test:py` (`PYTHONPATH=python pytest python/tests -v`)
+5. Real Headless Chrome WebGL E2E: `npm run test:e2e` (`0` console errors, `0` uncaught exceptions, non-blank renders)
+6. Real VS Code Electron Extension Host E2E: `npm run test:vscode` (activation, commands, LSP, CustomEditors, Webview/onboarding flows)
+7. Capability Matrix audit: `python scripts/verify_capability_matrix.py` (`"ok": true`)
+8. Large-mesh smoke benchmark: `python scripts/benchmark_large_mesh.py --smoke`
+9. Clean VSIX package & hygiene check: `npx @vscode/vsce package` producing a `.vsix` with `0` macOS `._*`, `0` `__pycache__`, `0` `.pyc`, `0` `.venv`, and `0` `node_modules` entries.
+
+New user-facing commands, workflows, or file formats added to the extension MUST include matching automated unit tests **and** Chrome E2E or VS Code Extension Host E2E coverage before being considered complete.
+
+---
+
+## 3. Zero Fabrication & Zero Silent Failures
+
+- **Never fabricate metrics, solver outputs, benchmarks, or test results.** Only state exact numbers, symbol names, file paths, and pass/fail counts directly observed in tool output after the final edit.
+- **Never swallow parse, conversion, or WebGL rendering errors silently** (`catch {}` returning fake empty success). Surface clear diagnostics or actionable remediation guidance instead.
+- **Maintain clean-room MIT boundaries**: never copy GPL source code (such as `vs-code-aster`); keep integrations strictly clean-room via schemas, CLI invocations, and public VS Code APIs.

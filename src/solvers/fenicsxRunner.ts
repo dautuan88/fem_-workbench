@@ -4,11 +4,13 @@ import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { FemViewerProvider } from '../editors/femViewerProvider.js';
 import { FemProjectManifest } from '../types/fem.js';
+import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
 
 export class FenicsxRunner {
   constructor(
     private readonly pythonBridge: PythonBridge,
-    private readonly viewerProvider: FemViewerProvider
+    private readonly viewerProvider: FemViewerProvider,
+    private readonly onboarding?: EnvironmentOnboardingManager
   ) {}
 
   public async selectEnvironmentInteractive(): Promise<string | undefined> {
@@ -40,6 +42,7 @@ export class FenicsxRunner {
     }
 
     await this.pythonBridge.setSelectedPython(chosen);
+    await this.onboarding?.refreshStatusBar(true);
     await this.inspectEnvironment(chosen);
     return chosen;
   }
@@ -67,10 +70,18 @@ export class FenicsxRunner {
   public async runSimulation(scriptUri: vscode.Uri, useMpi: boolean): Promise<void> {
     const py = await this.pythonBridge.resolvePythonPath();
     const probe = await this.pythonBridge.probeEnvironment(py).catch(() => null);
+    const scriptName = path.basename(scriptUri.fsPath);
 
-    if (probe && !probe.fenicsxReady) {
+    if (!probe || !probe.fenicsxReady) {
+      if (this.onboarding) {
+        await this.onboarding.promptMissingDependency('fenicsx', scriptName, {
+          onSelectPython: () => this.selectEnvironmentInteractive().then(() => undefined),
+          onRunAnyway: () => this.executeSimulationTask(scriptUri, py, useMpi),
+        });
+        return;
+      }
       const action = await vscode.window.showWarningMessage(
-        `DOLFINx was not detected in '${probe.pythonExecutable}'. Run anyway or select another environment?`,
+        `DOLFINx was not detected in '${probe?.pythonExecutable ?? py}'. Run anyway or select another environment?`,
         'Run Anyway',
         'Select Environment',
         'Cancel'
@@ -82,6 +93,14 @@ export class FenicsxRunner {
       if (action !== 'Run Anyway') return;
     }
 
+    await this.executeSimulationTask(scriptUri, py, useMpi);
+  }
+
+  private async executeSimulationTask(
+    scriptUri: vscode.Uri,
+    py: string,
+    useMpi: boolean
+  ): Promise<void> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     let ranks = cfg.get<number>('fenicsx.mpiProcesses', 4);
     const mpiCmd = cfg.get<string>('fenicsx.mpiCommand', 'mpirun');

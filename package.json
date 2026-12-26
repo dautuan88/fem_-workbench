@@ -155,6 +155,30 @@
         "icon": "$(pulse)"
       },
       {
+        "command": "femWorkbench.environmentHub",
+        "title": "Environment Hub & Solver Mode",
+        "category": "FEM Workbench",
+        "icon": "$(layers)"
+      },
+      {
+        "command": "femWorkbench.setupLocalPython",
+        "title": "Setup Local Python & Gmsh (.venv — Opt-In)",
+        "category": "FEM Workbench",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "femWorkbench.setOperatingMode",
+        "title": "Switch Operating Mode (Auto / Visualizer-Only)",
+        "category": "FEM Workbench",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "femWorkbench.openSetupGuide",
+        "title": "Open Solver, Docker & Remote SSH Setup Guide",
+        "category": "FEM Workbench",
+        "icon": "$(book)"
+      },
+      {
         "command": "femWorkbench.runFenicsx",
         "title": "Run FEniCSx Simulation",
         "category": "FEM Workbench",
@@ -313,6 +337,11 @@
           "group": "navigation"
         },
         {
+          "command": "femWorkbench.openSetupGuide",
+          "when": "view == femWorkbench.explorer",
+          "group": "navigation"
+        },
+        {
           "command": "femWorkbench.createProjectManifest",
           "when": "view == femWorkbench.explorer",
           "group": "navigation"
@@ -322,6 +351,12 @@
     "configuration": {
       "title": "FEM Workbench",
       "properties": {
+        "femWorkbench.operatingMode": {
+          "type": "string",
+          "enum": ["auto", "visualizer-only"],
+          "default": "auto",
+          "description": "auto: use Pure-TS viewer plus Python / Gmsh / FEniCSx / Code_Aster when installed; visualizer-only: suppress missing-solver prompts on restricted workstations while keeping VTK/PVD/VTU/PVTU/VTP & editors active."
+        },
         "femWorkbench.pythonPath": {
           "type": "string",
           "default": "",

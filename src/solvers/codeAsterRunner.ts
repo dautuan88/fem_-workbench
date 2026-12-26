@@ -11,35 +11,65 @@ import {
   parseCodeAsterMessDiagnostics,
   validateCodeAsterExport,
 } from '../parsers/exportParser.js';
+import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
+import { CodeAsterRunnerAvailability } from './onboardingHelpers.js';
 
 const execFileAsync = promisify(execFile);
 
 export class CodeAsterRunner {
   private readonly diagnosticCollection: vscode.DiagnosticCollection;
 
-  constructor(context: vscode.ExtensionContext) {
+  constructor(
+    context: vscode.ExtensionContext,
+    private onboarding?: EnvironmentOnboardingManager
+  ) {
     this.diagnosticCollection = vscode.languages.createDiagnosticCollection('femWorkbenchCodeAster');
     context.subscriptions.push(this.diagnosticCollection);
   }
 
-  private async resolveRunner(configured: string): Promise<{ cmd: string; extraArgs: string[] }> {
-    const trimmed = configured.trim();
-    if (trimmed && trimmed !== 'auto') {
-      return { cmd: trimmed, extraArgs: [] };
-    }
+  public setOnboarding(onboarding: EnvironmentOnboardingManager): void {
+    this.onboarding = onboarding;
+  }
+
+  public async inspectRunnerAvailability(): Promise<CodeAsterRunnerAvailability> {
+    const configured = vscode.workspace
+      .getConfiguration('femWorkbench')
+      .get<string>('codeAster.runner', 'auto')
+      .trim();
     const whichCmd = process.platform === 'win32' ? 'where' : 'which';
+
+    if (configured && configured !== 'auto') {
+      const extraArgs = path.basename(configured) === 'cave' ? ['run'] : [];
+      if (configured.includes('/') || configured.includes('\\')) {
+        try {
+          await fs.access(configured);
+          return { available: true, cmd: configured, extraArgs, source: 'configured' };
+        } catch {
+          return { available: false, cmd: configured, extraArgs, source: 'missing' };
+        }
+      }
+      try {
+        await execFileAsync(whichCmd, [configured], { timeout: 2000 });
+        return { available: true, cmd: configured, extraArgs, source: 'configured' };
+      } catch {
+        return { available: false, cmd: configured, extraArgs, source: 'missing' };
+      }
+    }
+
     for (const candidate of ['run_aster', 'as_run', 'cave']) {
       try {
         await execFileAsync(whichCmd, [candidate], { timeout: 2000 });
-        if (candidate === 'cave') {
-          return { cmd: 'cave', extraArgs: ['run'] };
-        }
-        return { cmd: candidate, extraArgs: [] };
+        return {
+          available: true,
+          cmd: candidate,
+          extraArgs: candidate === 'cave' ? ['run'] : [],
+          source: 'path',
+        };
       } catch {
         // Try next runner
       }
     }
-    return { cmd: 'run_aster', extraArgs: [] };
+    return { available: false, cmd: 'run_aster', extraArgs: [], source: 'missing' };
   }
 
   public async runStudy(exportUri: vscode.Uri): Promise<void> {
@@ -57,13 +87,29 @@ export class CodeAsterRunner {
       if (choice !== 'Run Anyway') return;
     }
 
+    const avail = await this.inspectRunnerAvailability();
+    const fileName = path.basename(exportUri.fsPath);
+    if (!avail.available && this.onboarding) {
+      await this.onboarding.promptMissingDependency('code_aster', fileName, {
+        onRunAnyway: () => this.executeStudyTask(exportUri, avail, manifest),
+        onConfiguredRetry: () => this.runStudy(exportUri),
+      });
+      return;
+    }
+
+    await this.executeStudyTask(exportUri, avail, manifest);
+  }
+
+  private async executeStudyTask(
+    exportUri: vscode.Uri,
+    avail: CodeAsterRunnerAvailability,
+    manifest: ReturnType<typeof parseCodeAsterExport>
+  ): Promise<void> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
-    const configuredRunner = cfg.get<string>('codeAster.runner', 'auto');
-    const { cmd, extraArgs } = await this.resolveRunner(configuredRunner);
     const cwd = path.dirname(exportUri.fsPath);
     const fileName = path.basename(exportUri.fsPath);
 
-    const exec = new vscode.ShellExecution(cmd, [...extraArgs, fileName], { cwd });
+    const exec = new vscode.ShellExecution(avail.cmd, [...avail.extraArgs, fileName], { cwd });
     const task = new vscode.Task(
       { type: 'femWorkbench', solver: 'code_aster', exportFile: exportUri.fsPath },
       vscode.TaskScope.Workspace,

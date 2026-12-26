@@ -19,6 +19,10 @@ async function run() {
     'femWorkbench.openMessConvergence',
     'femWorkbench.convertToVtu',
     'femWorkbench.createProjectManifest',
+    'femWorkbench.environmentHub',
+    'femWorkbench.setupLocalPython',
+    'femWorkbench.setOperatingMode',
+    'femWorkbench.openSetupGuide',
   ]) {
     assert.ok(cmds.includes(expectedCmd), `Missing command registration: ${expectedCmd}`);
   }
@@ -90,6 +94,41 @@ async function run() {
     await vscode.commands.executeCommand('femWorkbench.openMessConvergence', vscode.Uri.file(messFile));
   } finally {
     await fs.rm(tmpMessDir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  // 4. Verify Onboarding Setup Guide, Operating Mode setting, and Pure-TS .pvtu CustomEditor
+  await vscode.commands.executeCommand('femWorkbench.openSetupGuide');
+  const activeText = vscode.window.activeTextEditor?.document.getText() ?? '';
+  assert.ok(
+    activeText.includes('FEM Workbench — Environment, Solver & Offline Visualizer Guide'),
+    'Expected Setup Guide Markdown tab to open'
+  );
+  assert.ok(activeText.includes('Pure-TS 3D Viewer'), 'Expected Zero-Python viewer documentation in guide');
+
+  const cfg = vscode.workspace.getConfiguration('femWorkbench');
+  const prevMode = cfg.get('operatingMode', 'auto');
+  try {
+    await cfg.update('operatingMode', 'visualizer-only', vscode.ConfigurationTarget.Global);
+    assert.equal(vscode.workspace.getConfiguration('femWorkbench').get('operatingMode'), 'visualizer-only');
+    await cfg.update('operatingMode', prevMode === 'visualizer-only' ? 'visualizer-only' : 'auto', vscode.ConfigurationTarget.Global);
+  } finally {
+    await cfg.update('operatingMode', prevMode, vscode.ConfigurationTarget.Global).catch(() => {});
+  }
+
+  const tmpPvtuDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fwb-pvtu-host-'));
+  try {
+    const pieceVtu = `<VTKFile type="UnstructuredGrid" version="2.2"><UnstructuredGrid><Piece NumberOfPoints="4" NumberOfCells="1"><PointData><DataArray type="Float64" Name="DEPL" NumberOfComponents="3" format="ascii">0 0 0 0 0 0 0 0 0 0 0 -1</DataArray></PointData><Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 0 1 0 0 0 1</DataArray></Points><Cells><DataArray type="Int64" Name="connectivity" format="ascii">0 1 2 3</DataArray><DataArray type="Int64" Name="offsets" format="ascii">4</DataArray><DataArray type="Int8" Name="types" format="ascii">71</DataArray></Cells></Piece></UnstructuredGrid></VTKFile>`;
+    await fs.writeFile(path.join(tmpPvtuDir, 'piece0.vtu'), pieceVtu, 'utf8');
+    const pvtuFile = path.join(tmpPvtuDir, 'parallel_test.pvtu');
+    await fs.writeFile(
+      pvtuFile,
+      '<VTKFile type="PUnstructuredGrid" version="1.0"><PUnstructuredGrid><Piece Source="piece0.vtu"/></PUnstructuredGrid></VTKFile>',
+      'utf8'
+    );
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(pvtuFile), 'femWorkbench.viewer');
+    await new Promise((r) => setTimeout(r, 400));
+  } finally {
+    await fs.rm(tmpPvtuDir, { recursive: true, force: true }).catch(() => {});
   }
 
   // Give custom editor webviews a brief moment to initialize and ensure no activation error occurred

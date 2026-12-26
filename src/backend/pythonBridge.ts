@@ -18,7 +18,9 @@ export class PythonBridge {
   private selectedPythonPath: string | undefined;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.selectedPythonPath = context.workspaceState.get<string>('femWorkbench.selectedPython');
+    this.selectedPythonPath =
+      context.workspaceState.get<string>('femWorkbench.selectedPython') ??
+      context.globalState.get<string>('femWorkbench.selectedPython');
   }
 
   public getBundledPythonRoot(): string {
@@ -27,7 +29,21 @@ export class PythonBridge {
 
   public async setSelectedPython(pythonPath: string): Promise<void> {
     this.selectedPythonPath = pythonPath;
-    await this.context.workspaceState.update('femWorkbench.selectedPython', pythonPath);
+    if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
+      await this.context.workspaceState.update('femWorkbench.selectedPython', pythonPath);
+    }
+    await this.context.globalState.update('femWorkbench.selectedPython', pythonPath);
+
+    // If user previously pinned a different femWorkbench.pythonPath setting, update it so the new selection takes effect
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    const pinned = cfg.get<string>('pythonPath', '').trim();
+    if (pinned && pinned !== pythonPath) {
+      const target =
+        vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+          ? vscode.ConfigurationTarget.Workspace
+          : vscode.ConfigurationTarget.Global;
+      await cfg.update('pythonPath', pythonPath, target);
+    }
   }
 
   public async resolvePythonPath(): Promise<string> {
@@ -83,6 +99,13 @@ export class PythonBridge {
         await add(path.join(root, rel), `Workspace ${rel}`, 'workspace');
       }
     }
+
+    // Extension globalStorage managed .venv (for workspace-less sessions)
+    const managedPy =
+      process.platform === 'win32'
+        ? path.join(this.context.globalStorageUri.fsPath, 'py-backend-venv', 'Scripts', 'python.exe')
+        : path.join(this.context.globalStorageUri.fsPath, 'py-backend-venv', 'bin', 'python');
+    await add(managedPy, 'FEM Workbench Global .venv', 'workspace');
 
     // Active conda prefix
     if (process.env.CONDA_PREFIX) {

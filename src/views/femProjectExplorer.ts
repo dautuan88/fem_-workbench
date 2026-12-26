@@ -19,7 +19,7 @@ export class FemTreeItem extends vscode.TreeItem {
     if (kind === 'file' && resourceUri) {
       const ext = path.extname(resourceUri.fsPath).toLowerCase();
       if (
-        ['.vtu', '.vtp', '.vtk', '.pvd', '.med', '.rmed', '.xdmf', '.xmf', '.msh', '.inp', '.cdb'].includes(
+        ['.vtu', '.pvtu', '.vtp', '.vtk', '.pvd', '.med', '.rmed', '.xdmf', '.xmf', '.msh', '.inp', '.cdb'].includes(
           ext
         )
       ) {

@@ -6,6 +6,7 @@ import { ExportFormEditorProvider } from './editors/exportFormEditor.js';
 import { FemViewerProvider } from './editors/femViewerProvider.js';
 import { CodeAsterRunner } from './solvers/codeAsterRunner.js';
 import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
+import { EnvironmentOnboardingManager } from './solvers/environmentOnboarding.js';
 import { FenicsxRunner } from './solvers/fenicsxRunner.js';
 import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
 import { FemProjectExplorer } from './views/femProjectExplorer.js';
@@ -21,22 +22,23 @@ function resolveTargetUri(arg?: unknown): vscode.Uri | undefined {
 
 export function activate(context: vscode.ExtensionContext): void {
   const pythonBridge = new PythonBridge(context);
-  const viewerProvider = new FemViewerProvider(context, pythonBridge);
-  const fenicsxRunner = new FenicsxRunner(pythonBridge, viewerProvider);
   const codeAsterRunner = new CodeAsterRunner(context);
+  const onboarding = new EnvironmentOnboardingManager(context, pythonBridge, () =>
+    codeAsterRunner.inspectRunnerAvailability()
+  );
+  codeAsterRunner.setOnboarding(onboarding);
+
+  const viewerProvider = new FemViewerProvider(context, pythonBridge, onboarding);
+  const fenicsxRunner = new FenicsxRunner(pythonBridge, viewerProvider, onboarding);
   const commSupport = new CodeAsterLanguageSupport(context);
   const explorer = new FemProjectExplorer(context.extensionUri);
 
-  // Status bar indicator for FEM Workbench environment
-  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  statusBar.text = '$(layers) FEM Workbench';
-  statusBar.tooltip = 'Click to inspect or switch FEM Python / Solver environments';
-  statusBar.command = 'femWorkbench.selectPythonEnvironment';
-  statusBar.show();
+  // Trigger non-blocking initial probe so Status Bar displays Visualizer Mode vs Solver Ready cleanly
+  void onboarding.refreshStatusBar(false);
 
   context.subscriptions.push(
-    statusBar,
-    ...FemViewerProvider.register(context, pythonBridge),
+    onboarding,
+    ...FemViewerProvider.register(context, pythonBridge, viewerProvider),
     ExportFormEditorProvider.register(context),
     vscode.window.registerTreeDataProvider('femWorkbench.explorer', explorer),
 
@@ -75,6 +77,7 @@ export function activate(context: vscode.ExtensionContext): void {
           filters: {
             'FEM Meshes & Results': [
               'vtu',
+              'pvtu',
               'vtp',
               'vtk',
               'pvd',
@@ -133,6 +136,25 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand('femWorkbench.checkEnvironments', async () => {
       await fenicsxRunner.inspectEnvironment();
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.environmentHub', async () => {
+      await onboarding.openEnvironmentHub(
+        () => fenicsxRunner.selectEnvironmentInteractive().then(() => undefined),
+        () => fenicsxRunner.inspectEnvironment()
+      );
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.setupLocalPython', async () => {
+      await onboarding.setupLocalVenvInteractive();
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.setOperatingMode', async () => {
+      await onboarding.selectOperatingModeInteractive();
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.openSetupGuide', async () => {
+      await onboarding.openSetupGuide();
     }),
 
     vscode.commands.registerCommand('femWorkbench.runFenicsx', async (arg?: unknown) => {

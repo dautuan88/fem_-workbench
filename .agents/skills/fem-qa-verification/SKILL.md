@@ -29,10 +29,12 @@ Run all of the following from `/Volumes/AnhTuanDAU/fem-workbench` after the fina
 npm run check-types
 npm run build
 npm run test:ts
-.venv/bin/python -m pytest python/tests -v
-node test/e2e/verifyWebviewChrome.mjs
+npm run test:py
+npm run test:e2e
+npm run test:vscode
 .venv/bin/python scripts/verify_capability_matrix.py
+.venv/bin/python scripts/benchmark_large_mesh.py --smoke
 npx @vscode/vsce package
 ```
 
-All commands must exit with code `0` and zero skipped assertions.
+Also enforce `.agents/rules/PROJECT_RULES.md`: all commands must exit with code `0` after the final edit with zero skipped assertions and clean VSIX packaging.

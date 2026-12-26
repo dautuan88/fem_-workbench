@@ -121,9 +121,12 @@ Open the folder in VS Code and press **F5** (configured in `.vscode/launch.json`
 - `examples/pressure_vessel.vtp` (cylindrical shell with `Temperature_K`)
 - `examples/modal_plate.vtk` (plate vibration mode shape)
 
-### 2. Optional Python Backend Setup (for `.med`, `.rmed`, `.xdmf`, `.npz`, `.bp`)
+### 2. Environment Hub, Visualizer-Only Mode & Optional Python Setup
 
-The extension bundles `python/fem_workbench_core` automatically via `PYTHONPATH` — you only need a Python environment containing `numpy` and `h5py` (or a FEniCSx Conda/Docker/venv environment). You can also install the library standalone (for example, to reuse in **MegaPipe** or scripts):
+FEM Workbench never requires solvers on your local laptop and **never installs packages automatically without your consent**:
+
+- **Status Bar Environment Hub** (bottom-right **`FEM: Visualizer Mode` / `FEM: Visualizer + Core` / `FEM: Solver Ready`**): Click at any time to switch between **`auto`** and **`visualizer-only`** (for locked corporate workstations without admin rights), point to an existing Conda/venv Python or Code_Aster/Docker wrapper script (`femWorkbench.codeAster.runner`), run **FEM Workbench: Setup Local Python & Gmsh (.venv — Opt-In)**, or open the built-in **Setup, Docker & Remote SSH Guide**.
+- Standalone Python backend setup (also reusable in **MegaPipe** or scripts):
 
 ```bash
 pip install -e "./python[dev]"

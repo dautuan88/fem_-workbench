@@ -6,6 +6,7 @@ import { PythonBridge } from '../backend/pythonBridge.js';
 import { encodeFwb1 } from '../parsers/fwbCodec.js';
 import { parsePvdEntries, parsePvtuPieces } from '../parsers/pvdParser.js';
 import { mergeParsedTimesteps, parseVtkFileBuffer } from '../parsers/vtkParser.js';
+import { EnvironmentOnboardingManager } from '../solvers/environmentOnboarding.js';
 import {
   GmshRemeshOptions,
   HostToWebviewMessage,
@@ -58,14 +59,16 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
 
   constructor(
     private readonly context: vscode.ExtensionContext,
-    private readonly pythonBridge: PythonBridge
+    private readonly pythonBridge: PythonBridge,
+    private readonly onboarding?: EnvironmentOnboardingManager
   ) {}
 
   public static register(
     context: vscode.ExtensionContext,
-    pythonBridge: PythonBridge
+    pythonBridge: PythonBridge,
+    existingProvider?: FemViewerProvider
   ): vscode.Disposable[] {
-    const provider = new FemViewerProvider(context, pythonBridge);
+    const provider = existingProvider ?? new FemViewerProvider(context, pythonBridge);
     return [
       vscode.window.registerCustomEditorProvider(FemViewerProvider.viewType, provider, {
         webviewOptions: { retainContextWhenHidden: true },
@@ -546,6 +549,9 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       if (token?.isCancellationRequested) return;
       const message = err instanceof Error ? err.message : String(err);
       await this.postMsg(panel, { type: 'sliceError', requestId, message });
+      void this.onboarding?.handleBackendError(message, path.extname(uri.fsPath), path.basename(uri.fsPath), async () => {
+        await vscode.commands.executeCommand('femWorkbench.selectPythonEnvironment');
+      });
     }
   }
 
@@ -571,6 +577,9 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         type: 'error',
         message: `Gmsh meshing failed for ${fileName}`,
         details: message,
+      });
+      void this.onboarding?.handleBackendError(message, path.extname(uri.fsPath), fileName, async () => {
+        await vscode.commands.executeCommand('femWorkbench.selectPythonEnvironment');
       });
     }
   }
@@ -625,6 +634,9 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         message: `Gmsh export failed`,
         details: message,
       });
+      void this.onboarding?.handleBackendError(message, path.extname(uri.fsPath), path.basename(uri.fsPath), async () => {
+        await vscode.commands.executeCommand('femWorkbench.selectPythonEnvironment');
+      });
     }
   }
 
@@ -645,6 +657,9 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         type: 'error',
         message: `Failed to load ${fileName}`,
         details: message,
+      });
+      void this.onboarding?.handleBackendError(message, path.extname(uri.fsPath), fileName, async () => {
+        await vscode.commands.executeCommand('femWorkbench.selectPythonEnvironment');
       });
     }
   }

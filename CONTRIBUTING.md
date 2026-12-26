@@ -31,7 +31,16 @@ PYTHONPATH=python python3 -m pytest python/tests -v
 2. Press **F5** to launch the Extension Development Host with the `./examples` folder pre-opened.
 3. Click `examples/cantilever_beam.vtu`, `examples/pressure_vessel.vtp`, or `examples/modal_plate.vtk` to test the 3D WebGL viewer.
 
-## Pull Requests
+## Pull Requests & Mandatory Project Rules
 
-- Keep functions small and add unit tests in `test/` (TypeScript) and/or `python/tests/` (Python).
-- Ensure `npm run check-types`, `npm run build`, `npm run test:ts`, and `pytest python/tests` all pass before submitting.
+All contributions MUST follow the repository engineering and QA law defined in [PROJECT_RULES.md](.agents/rules/PROJECT_RULES.md) and [SKILL.md](.agents/skills/fem-qa-verification/SKILL.md):
+
+- Think through edge cases (cross-platform, workspace-less mode, Remote SSH, non-admin workstations) before writing code.
+- Keep functions modular and add both unit tests in `test/` / `python/tests/` and E2E checks (`test/suite/extensionHost.test.js` or `test/e2e/verifyWebviewChrome.mjs`) for new user-facing workflows.
+- Never fabricate results or swallow parse/render errors silently.
+- Run the **complete** post-edit verification sequence before submitting:
+  1. `npm run check-types && npm run build`
+  2. `npm run test:ts && npm run test:py`
+  3. `npm run test:e2e && npm run test:vscode`
+  4. `python3 scripts/verify_capability_matrix.py && python3 scripts/benchmark_large_mesh.py --smoke`
+  5. `npx @vscode/vsce package` (verify zero `._*`, `__pycache__`, `.venv`, `node_modules`)

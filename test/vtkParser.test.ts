@@ -31,6 +31,12 @@ import {
   serializeViewBookmark,
 } from '../src/webview/caeHelpers.js';
 import {
+  detectMissingCapabilityKind,
+  formatSetupGuideMarkdown,
+  getLocalVenvPaths,
+  summarizeOperatingStatus,
+} from '../src/solvers/onboardingHelpers.js';
+import {
   evaluateCalculatorExpression,
   FieldLookupEntry,
   filterPolysByThreshold,
@@ -474,4 +480,82 @@ test('DOLFINx VTK_LAGRANGE_HEXAHEDRON (72) and .pvtu piece merge', () => {
   assert.ok(depl);
   assert.equal(depl.data.length, 48);
   assert.equal(Math.min(...Array.from(depl.data)), -2);
+});
+
+test('Environment onboarding helpers: mode detection, venv paths, error classification, and Setup Guide', () => {
+  // 1. Cross-platform & workspace-less local .venv resolution
+  const winPaths = getLocalVenvPaths(undefined, 'C:\\Users\\alice\\extStorage', 'win32');
+  assert.equal(winPaths.targetKind, 'global-storage');
+  assert.ok(winPaths.pythonExecutable.endsWith('Scripts/python.exe') || winPaths.pythonExecutable.endsWith('Scripts\\python.exe'));
+
+  const posixPaths = getLocalVenvPaths('/tmp/fem-project', '/home/alice/.vscode/storage', 'linux');
+  assert.equal(posixPaths.targetKind, 'workspace');
+  assert.ok(posixPaths.pythonExecutable.endsWith('/tmp/fem-project/.venv/bin/python'));
+
+  // 2. Missing dependency classification
+  assert.equal(detectMissingCapabilityKind("Gmsh Python API ('gmsh') is not installed", '.geo'), 'gmsh');
+  assert.equal(detectMissingCapabilityKind("Reading .med/.rmed files requires 'h5py'", '.rmed'), 'h5py');
+  assert.equal(detectMissingCapabilityKind("No module named 'dolfinx'", '.py'), 'fenicsx');
+  assert.equal(detectMissingCapabilityKind('Code_Aster runner run_aster not found', '.export'), 'code_aster');
+  assert.equal(detectMissingCapabilityKind('spawn python3 ENOENT', '.inp'), 'python');
+
+  // 3. Operating status summary across restricted / visualizer / solver states
+  const offlineSummary = summarizeOperatingStatus(null, 'auto');
+  assert.equal(offlineSummary.modeLabel, 'Visualizer Mode');
+  assert.equal(offlineSummary.icon, '$(eye)');
+  assert.equal(offlineSummary.pythonCoreReady, false);
+
+  const lockedVisualizer = summarizeOperatingStatus(
+    {
+      pythonExecutable: '/usr/bin/python3',
+      pythonVersion: '3.12.0',
+      packages: { numpy: { installed: true, version: '2.0.0' }, h5py: { installed: true, version: '3.11.0' } },
+      executables: {},
+      fenicsxReady: true,
+      mpiReady: true,
+      gmshReady: true,
+    },
+    'visualizer-only'
+  );
+  assert.equal(lockedVisualizer.modeLabel, 'Visualizer Mode');
+  assert.ok(lockedVisualizer.tooltipLines.some((l) => l.includes('locked by user setting')));
+
+  const coreOnly = summarizeOperatingStatus(
+    {
+      pythonExecutable: '/tmp/venv/bin/python',
+      pythonVersion: '3.12.0',
+      packages: { numpy: { installed: true, version: '2.0.0' }, h5py: { installed: true, version: '3.11.0' } },
+      executables: {},
+      fenicsxReady: false,
+      mpiReady: false,
+      gmshReady: false,
+    },
+    'auto'
+  );
+  assert.equal(coreOnly.modeLabel, 'Visualizer + Core');
+
+  const fullSolver = summarizeOperatingStatus(
+    {
+      pythonExecutable: '/opt/conda/envs/fenicsx/bin/python',
+      pythonVersion: '3.12.0',
+      packages: { numpy: { installed: true, version: '2.0.0' }, h5py: { installed: false, version: null } },
+      executables: { mpirun: '/usr/bin/mpirun' },
+      fenicsxReady: true,
+      mpiReady: true,
+      gmshReady: false,
+    },
+    'auto',
+    { available: true, cmd: 'run_aster', extraArgs: [], source: 'path' }
+  );
+  assert.equal(fullSolver.modeLabel, 'Solver Ready');
+  assert.equal(fullSolver.codeAsterReady, true);
+
+  // 4. Honest Setup Guide Markdown generation
+  const guide = formatSetupGuideMarkdown(null, 'visualizer-only');
+  assert.ok(guide.includes('FEM Workbench — Environment, Solver & Offline Visualizer Guide'));
+  assert.ok(guide.includes('Works Without IT / Admin Rights'));
+  assert.ok(guide.includes('https://fenicsproject.org/download/'));
+  assert.ok(guide.includes('https://code-aster.org/'));
+  assert.ok(guide.includes('https://gmsh.info/'));
+  assert.ok(guide.includes('Remote - SSH'));
 });
