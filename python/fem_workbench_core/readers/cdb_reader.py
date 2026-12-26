@@ -10,7 +10,10 @@ import numpy as np
 
 from ..quality import compute_element_qualities
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import extract_surface_and_wireframe
+from ..surface import (
+    extract_cell_group_extras,
+    extract_surface_and_wireframe_with_partners,
+)
 
 # Map ANSYS element type routine numbers (e.g. 185 = SOLID185) or node counts -> VTK cell type
 _ANSYS_ROUTINE_TO_VTK: dict[int, int] = {
@@ -94,7 +97,7 @@ def read_ansys_cdb(path: str | Path, include_volume: bool = True) -> FemDataset:
     elements: list[tuple[int, int, int, int, list[int]]] = []  # (eid, mat, etype, vtype, [nids])
     et_map: dict[int, int] = {}
     components: list[dict[str, Any]] = []
-    elem_comp_map: dict[int, int] = {}
+    elem_comp_map: dict[int, list[int]] = {}
     node_comp_map: dict[str, list[int]] = {}
     raw_d_bcs: list[tuple[str, str]] = []
     raw_f_loads: list[tuple[str, int, float]] = []
@@ -275,7 +278,7 @@ def read_ansys_cdb(path: str | Path, include_volume: bool = True) -> FemDataset:
                     }
                 )
                 for eid in expanded:
-                    elem_comp_map[eid] = comp_id
+                    elem_comp_map.setdefault(eid, []).append(comp_id)
             else:
                 components.append({"category": ckind, "name": cname, "fieldName": None})
                 if ckind == "NODE":
@@ -340,19 +343,37 @@ def read_ansys_cdb(path: str | Path, include_volume: bool = True) -> FemDataset:
             }
         )
 
+    for comp in components:
+        if str(comp.get("category") or "") == "NODE":
+            nlist = [nid_to_idx[n] for n in node_comp_map.get(comp["name"].upper(), []) if n in nid_to_idx]
+            comp["kind"] = "node"
+            comp["nodeIndices"] = sorted(set(nlist))
+            comp["count"] = len(comp["nodeIndices"])
+
     all_cells: list[tuple[int, np.ndarray]] = []
     mat_ids: list[int] = []
     et_ids: list[int] = []
     comp_ids: list[int] = []
+    elem_comp_cells: dict[int, set[int]] = {}
     for eid, mat_id, et_id, vtype, nids in elements:
         if not all(nid in nid_to_idx for nid in nids):
             continue
+        cell_idx = len(all_cells)
         all_cells.append((vtype, np.array([nid_to_idx[nid] for nid in nids], dtype=np.int64)))
         mat_ids.append(mat_id)
         et_ids.append(et_id)
-        comp_ids.append(elem_comp_map.get(eid, 0))
+        cids = elem_comp_map.get(eid, ())
+        comp_ids.append(cids[-1] if cids else 0)
+        for cid in cids:
+            elem_comp_cells.setdefault(cid, set()).add(cell_idx)
 
-    polys, lines_arr, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
+    polys, lines_arr, surf_to_cell, summary, num_vol, num_surf, surf_vol_partners = (
+        extract_surface_and_wireframe_with_partners(all_cells)
+    )
+    for comp in components:
+        if str(comp.get("category") or "") == "ELEM" and isinstance(comp.get("familyId"), int):
+            cset = elem_comp_cells.get(int(comp["familyId"]), set())
+            comp.update(extract_cell_group_extras(all_cells, surf_to_cell, surf_vol_partners, cset))
     q_res = compute_element_qualities(pts, all_cells)
     sicn_raw = np.asarray(q_res["sicn"], dtype=np.float32)
     ar_raw = np.asarray(q_res["aspect_ratio"], dtype=np.float32)

@@ -851,3 +851,66 @@ def slice_surface_or_volume_plane(
     if not out_pts:
         return np.zeros((0, 3), dtype=np.float32), np.zeros((0,), dtype=np.uint32)
     return np.asarray(out_pts, dtype=np.float32), np.asarray(out_lines, dtype=np.uint32)
+
+
+_LINE_VTK_TYPES = frozenset((3, 4, 21, 68, 75))
+
+
+def extract_cell_group_extras(
+    all_cells: list[tuple[int, np.ndarray]],
+    surf_to_cell: np.ndarray,
+    surf_vol_partners: np.ndarray | None,
+    matched_cell_indices: set[int] | np.ndarray,
+) -> dict[str, Any]:
+    """Compute exact surface cell indices, 1D line segments, and fallback node indices for an element group."""
+    if isinstance(matched_cell_indices, np.ndarray):
+        matched_arr = np.asarray(matched_cell_indices, dtype=np.int64).ravel()
+        matched_set = set(int(x) for x in matched_arr.tolist())
+    else:
+        matched_set = set(int(x) for x in matched_cell_indices)
+        matched_arr = np.fromiter(matched_set, dtype=np.int64, count=len(matched_set))
+
+    if len(matched_set) == 0:
+        return {"kind": "element", "surfaceCellIndices": [], "count": 0}
+
+    surf_indices: list[int] = []
+    if len(surf_to_cell) > 0:
+        in_direct = np.isin(surf_to_cell, matched_arr)
+        if surf_vol_partners is not None and len(surf_vol_partners) == len(surf_to_cell):
+            safe_p = np.where(surf_vol_partners >= 0, surf_vol_partners, -1)
+            in_partner = (safe_p >= 0) & np.isin(safe_p, matched_arr)
+            mask = in_direct | in_partner
+        else:
+            mask = in_direct
+        surf_indices = np.flatnonzero(mask).astype(int).tolist()
+
+    line_segs: list[int] = []
+    node_set: set[int] = set()
+    has_1d = False
+    for ci in matched_arr.tolist():
+        if ci < 0 or ci >= len(all_cells):
+            continue
+        vtype, nodes = all_cells[ci]
+        if vtype in _LINE_VTK_TYPES and len(nodes) >= 2:
+            has_1d = True
+            line_segs.extend((2, int(nodes[0]), int(nodes[1])))
+            node_set.update(int(v) for v in nodes[:2])
+        elif not surf_indices:
+            node_set.update(int(v) for v in nodes.tolist() if int(v) >= 0)
+
+    if has_1d and not surf_indices:
+        return {
+            "kind": "line",
+            "lineSegments": line_segs,
+            "nodeIndices": sorted(node_set),
+            "count": len(line_segs) // 3,
+        }
+    out: dict[str, Any] = {
+        "kind": "element",
+        "surfaceCellIndices": surf_indices,
+        "count": len(surf_indices) if surf_indices else len(matched_set),
+    }
+    if not surf_indices and node_set:
+        out["nodeIndices"] = sorted(node_set)
+    return out
+

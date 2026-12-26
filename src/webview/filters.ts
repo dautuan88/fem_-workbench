@@ -305,16 +305,21 @@ export function evaluateCalculatorExpression(
   return { values: toVec(result), association: assoc };
 }
 
+export interface ScalarThresholdSpec {
+  scalars: Float32Array;
+  association: FieldAssociation;
+  minVal: number;
+  maxVal: number;
+}
+
 /**
- * Filter surface polygons keeping only cells whose active scalar (cell or point-averaged)
- * falls inside [minVal, maxVal].
+ * Single-pass polygon filter supporting both explicit surface-cell isolation (multi-select
+ * Physical Groups / Sets) and independent Scalar Threshold bounds.
  */
-export function filterPolysByThreshold(
+export function filterPolys(
   polys: Uint32Array,
-  scalars: Float32Array,
-  association: FieldAssociation,
-  minVal: number,
-  maxVal: number
+  allowedCellMask?: Uint8Array | Set<number> | null,
+  threshold?: ScalarThresholdSpec | null
 ): { filteredPolys: Uint32Array; keptCellIndices: Uint32Array } {
   const outPolys: number[] = [];
   const keptCells: number[] = [];
@@ -327,23 +332,31 @@ export function filterPolysByThreshold(
     const end = start + n;
     ptr = end;
 
-    let val = NaN;
-    if (association === 'point') {
-      let sum = 0;
-      let cnt = 0;
-      for (let k = start; k < end; k++) {
-        const s = scalars[polys[k]];
-        if (Number.isFinite(s)) {
-          sum += s;
-          cnt++;
-        }
-      }
-      val = cnt > 0 ? sum / cnt : NaN;
-    } else {
-      val = cellIdx < scalars.length ? scalars[cellIdx] : NaN;
+    let keep = true;
+    if (allowedCellMask) {
+      keep = allowedCellMask instanceof Set ? allowedCellMask.has(cellIdx) : allowedCellMask[cellIdx] === 1;
     }
 
-    if (Number.isFinite(val) && val >= minVal && val <= maxVal) {
+    if (keep && threshold) {
+      let val = NaN;
+      if (threshold.association === 'point') {
+        let sum = 0;
+        let cnt = 0;
+        for (let k = start; k < end; k++) {
+          const s = threshold.scalars[polys[k]];
+          if (Number.isFinite(s)) {
+            sum += s;
+            cnt++;
+          }
+        }
+        val = cnt > 0 ? sum / cnt : NaN;
+      } else {
+        val = cellIdx < threshold.scalars.length ? threshold.scalars[cellIdx] : NaN;
+      }
+      keep = Number.isFinite(val) && val >= threshold.minVal && val <= threshold.maxVal;
+    }
+
+    if (keep) {
       outPolys.push(n);
       for (let k = start; k < end; k++) outPolys.push(polys[k]);
       keptCells.push(cellIdx);
@@ -355,6 +368,48 @@ export function filterPolysByThreshold(
     filteredPolys: Uint32Array.from(outPolys),
     keptCellIndices: Uint32Array.from(keptCells),
   };
+}
+
+/**
+ * Find all surface cell indices whose vertices include at least one point in nodeIndices.
+ */
+export function findSurfaceCellsTouchingNodes(
+  polys: Uint32Array,
+  nodeIndices: Iterable<number>
+): Set<number> {
+  const nodeSet = nodeIndices instanceof Set ? nodeIndices : new Set(nodeIndices);
+  const kept = new Set<number>();
+  if (nodeSet.size === 0 || polys.length === 0) return kept;
+  let ptr = 0;
+  let cellIdx = 0;
+  while (ptr < polys.length) {
+    const n = polys[ptr];
+    const start = ptr + 1;
+    const end = start + n;
+    ptr = end;
+    for (let k = start; k < end; k++) {
+      if (nodeSet.has(polys[k])) {
+        kept.add(cellIdx);
+        break;
+      }
+    }
+    cellIdx++;
+  }
+  return kept;
+}
+
+/**
+ * Filter surface polygons keeping only cells whose active scalar (cell or point-averaged)
+ * falls inside [minVal, maxVal].
+ */
+export function filterPolysByThreshold(
+  polys: Uint32Array,
+  scalars: Float32Array,
+  association: FieldAssociation,
+  minVal: number,
+  maxVal: number
+): { filteredPolys: Uint32Array; keptCellIndices: Uint32Array } {
+  return filterPolys(polys, null, { scalars, association, minVal, maxVal });
 }
 
 export interface LineSample {

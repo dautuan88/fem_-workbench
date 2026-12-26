@@ -523,6 +523,10 @@ async function main() {
           const pickCadActive = document.getElementById('btn-gmsh-pick-cad')?.classList.contains('active');
           if (pickCadActive) document.getElementById('btn-gmsh-pick-cad')?.click();
 
+          document.getElementById('btn-isolate-bad-q')?.click();
+          const worstThreshOn = Boolean(document.getElementById('chk-thresh')?.checked);
+          if (worstThreshOn) document.getElementById('chk-thresh')?.click();
+
           const groupBtn = document.querySelector('#group-chips button.fw-chip[data-group-name]');
           groupBtn?.click();
           const groupName = groupBtn?.getAttribute('data-group-name') || '';
@@ -532,6 +536,7 @@ async function main() {
           return {
             histBars,
             badBtnText,
+            worstThreshOn,
             summaryText,
             topoText,
             selectedAfterGamma,
@@ -546,6 +551,7 @@ async function main() {
           gmshStageCheck.badBtnText.includes('SICN'),
           `Isolate bad button should report SICN status, got: ${gmshStageCheck.badBtnText}`
         );
+        assert.equal(gmshStageCheck.worstThreshOn, true, 'Isolate Bad / Worst 15% SICN button must activate Threshold');
         assert.ok(
           gmshStageCheck.summaryText.includes('Gamma min='),
           `Quality summary should report Gamma min, got: ${gmshStageCheck.summaryText}`
@@ -592,13 +598,17 @@ async function main() {
           const btns = Array.from(document.querySelectorAll('#group-chips button.fw-chip'));
           const infoBadges = Array.from(document.querySelectorAll('#group-chips span.fw-chip.info'));
           if (btns.length < 2) return { ok: false, reason: 'expected >= 2 buttons', btns: btns.length };
-          const groupBtn = btns.find((b) => !b.textContent.startsWith('All'));
+          const groupBtns = btns.filter((b) => b.dataset.groupKey);
+          const groupBtn = groupBtns[0];
+          const secondBtn = groupBtns[1];
           if (!groupBtn) return { ok: false, reason: 'no group button found' };
           groupBtn.click();
-          const threshAfterClick = document.getElementById('chk-thresh')?.checked;
+          if (secondBtn) secondBtn.click();
+          const selectedCount = btns.filter((b) => b.dataset.groupKey && b.classList.contains('active')).length;
+          const topoDuringGroup = document.getElementById('lbl-topo-status')?.textContent || '';
           const activeAfterClick = groupBtn.classList.contains('active');
           btns[0].click(); // All (Show Full Mesh)
-          const threshAfterReset = document.getElementById('chk-thresh')?.checked;
+          const selectedAfterReset = btns.filter((b) => b.dataset.groupKey && b.classList.contains('active')).length;
           let instancedMatch = false;
           if (document.getElementById('lbl-solver')?.textContent?.includes('ABAQUS')) {
             window.postMessage({ type: 'highlightGroup', name: 'WEB_SECTION' }, '*');
@@ -606,10 +616,11 @@ async function main() {
           }
           return {
             ok: true,
-            infoCount: infoBadges.length,
-            threshAfterClick,
+            nodeBtnCount: document.querySelectorAll('#group-chips button.fw-chip.kind-node').length,
+            selectedCount,
+            topoDuringGroup,
             activeAfterClick,
-            threshAfterReset,
+            selectedAfterReset,
             instancedMatch,
           };
         })()`);
@@ -623,11 +634,11 @@ async function main() {
           assert.ok(inpActive.endsWith('WEB_SECTION'), `Expected unprefixed WEB_SECTION highlight to activate instanced chip, got: ${inpActive}`);
         }
         assert.ok(groupCheck.ok, `Group chip check failed for ${key}: ${JSON.stringify(groupCheck)}`);
-        assert.equal(groupCheck.threshAfterClick, true, `${key} group chip click should activate threshold filter`);
+        assert.ok(groupCheck.selectedCount >= 1, `${key} multi-select group chips should activate 1+ groups, got ${groupCheck.selectedCount}`);
         assert.equal(groupCheck.activeAfterClick, true, `${key} group chip click should set active class`);
-        assert.equal(groupCheck.threshAfterReset, false, `${key} reset chip should clear threshold filter`);
+        assert.equal(groupCheck.selectedAfterReset, 0, `${key} reset chip should clear selected groups`);
         if (key === 'inp') {
-          assert.ok(groupCheck.infoCount >= 1, 'Abaqus NSET should render as non-clickable span.fw-chip.info badge');
+          assert.ok(groupCheck.nodeBtnCount >= 1, 'Abaqus NSET must be selectable multi-select node chip (.kind-node)');
         }
         const bcCheck = await cdp.evalJs(`(() => {
           const barVis = getComputedStyle(document.getElementById('bc-load-bar')).display !== 'none';

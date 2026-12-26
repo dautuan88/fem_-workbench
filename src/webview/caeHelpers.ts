@@ -762,3 +762,57 @@ export function chooseDefaultComponent(field: {
   const vmisIdx = field.componentNames.findIndex((c) => /^(?:vmis|mises|von_?mises|seqv|eqv)$/i.test(c.trim()));
   return vmisIdx >= 0 ? String(vmisIdx) : '0';
 }
+
+export interface CustomColormapPreset {
+  Name: string;
+  ColorSpace: 'RGB';
+  RGBPoints: number[];
+}
+
+/**
+ * Calibrated ParaView-faithful colormap overrides.
+ * Fixes vtk.js's built-in "Blue to Red Rainbow" HSV hue wrap bug (which passes through magenta
+ * instead of cyan/green/yellow) and adds smooth high-contrast "Turbo" for FEM contours.
+ */
+export function getCustomColormapPreset(name: string): CustomColormapPreset | null {
+  if (name === 'Blue to Red Rainbow') {
+    return {
+      Name: 'Blue to Red Rainbow',
+      ColorSpace: 'RGB',
+      RGBPoints: [
+        0.0, 0.0, 0.0, 1.0,
+        0.25, 0.0, 1.0, 1.0,
+        0.5, 0.0, 1.0, 0.0,
+        0.75, 1.0, 1.0, 0.0,
+        1.0, 1.0, 0.0, 0.0,
+      ],
+    };
+  }
+  if (name === 'Turbo') {
+    return {
+      Name: 'Turbo',
+      ColorSpace: 'RGB',
+      RGBPoints: [
+        0.0, 0.18995, 0.07176, 0.23217,
+        0.0625, 0.25107, 0.25237, 0.63374,
+        0.125, 0.27419, 0.45199, 0.9308,
+        0.1875, 0.22014, 0.64844, 0.9852,
+        0.25, 0.10435, 0.81657, 0.84079,
+        0.3125, 0.10986, 0.92776, 0.63274,
+        0.375, 0.28995, 0.97996, 0.44089,
+        0.4375, 0.51772, 0.99993, 0.31339,
+        0.5, 0.64362, 0.98999, 0.23356,
+        0.5625, 0.80695, 0.93446, 0.20073,
+        0.625, 0.93179, 0.82241, 0.22563,
+        0.6875, 0.98924, 0.66979, 0.20037,
+        0.75, 0.99582, 0.49405, 0.12771,
+        0.8125, 0.95547, 0.33301, 0.05981,
+        0.875, 0.8693, 0.19309, 0.02521,
+        0.9375, 0.72793, 0.09285, 0.00821,
+        1.0, 0.4796, 0.01583, 0.01055,
+      ],
+    };
+  }
+  return null;
+}
+

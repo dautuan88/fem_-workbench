@@ -217,7 +217,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       } else if (msg.type === 'setAutoRemesh') {
         panelState.autoRemesh = msg.enabled;
       } else if (msg.type === 'revealGroupInSource') {
-        await this.revealGroupInSource(uri, msg.name);
+        await this.revealGroupInSource(uri, msg.name, Boolean(msg.forceOpen));
       } else if (msg.type === 'insertGmshSnippet') {
         await this.insertGmshSnippet(uri, msg.snippetType, msg.tag, msg.value);
       } else if (msg.type === 'saveViewBookmark') {
@@ -250,7 +250,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     });
   }
 
-  private async revealGroupInSource(baseUri: vscode.Uri, groupName: string): Promise<void> {
+  private async revealGroupInSource(baseUri: vscode.Uri, groupName: string, forceOpen = false): Promise<void> {
     if (!groupName) return;
     const rawName = groupName.includes(':') ? groupName.split(':').pop()!.trim() : groupName.trim();
     const candidates = Array.from(new Set([groupName.trim(), rawName])).filter(Boolean);
@@ -267,21 +267,26 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       );
     }
     const dir = path.dirname(baseUri.fsPath);
-    const candidatePaths = new Set<string>([baseUri.fsPath]);
+    const visibleMap = new Map<string, vscode.TextEditor>();
     for (const ed of vscode.window.visibleTextEditors) {
-      if (path.dirname(ed.document.uri.fsPath) === dir) {
-        candidatePaths.add(ed.document.uri.fsPath);
-      }
+      visibleMap.set(ed.document.uri.fsPath, ed);
     }
-    try {
-      const entries = await fs.readdir(dir);
-      for (const f of entries) {
-        if (/\.(geo|py|inp|cdb|comm)$/i.test(f)) {
-          candidatePaths.add(path.join(dir, f));
+    // Only open a hidden source file in a split/beside pane when explicitly requested (e.g. Alt+Click),
+    // otherwise reveal only if the source editor is already visibly open so normal group clicks never cover the 3D Viewer.
+    const candidatePaths = new Set<string>(
+      forceOpen ? [baseUri.fsPath, ...visibleMap.keys()] : Array.from(visibleMap.keys())
+    );
+    if (forceOpen) {
+      try {
+        const entries = await fs.readdir(dir);
+        for (const f of entries) {
+          if (/\.(geo|py|inp|cdb|comm)$/i.test(f)) {
+            candidatePaths.add(path.join(dir, f));
+          }
         }
+      } catch {
+        // Optional folder scan
       }
-    } catch {
-      // Optional folder scan
     }
 
     for (const p of candidatePaths) {
@@ -293,9 +298,10 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         if (idx >= 0) {
           const doc = await vscode.workspace.openTextDocument(p);
           const pos = new vscode.Position(idx, 0);
-          const existingEd = vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath === p);
+          const existingEd = visibleMap.get(p);
+          if (!existingEd && !forceOpen) continue;
           await vscode.window.showTextDocument(doc, {
-            viewColumn: existingEd?.viewColumn ?? vscode.ViewColumn.One,
+            viewColumn: existingEd?.viewColumn ?? vscode.ViewColumn.Beside,
             preserveFocus: true,
             selection: new vscode.Range(pos, new vscode.Position(idx, lines[idx].length)),
           });

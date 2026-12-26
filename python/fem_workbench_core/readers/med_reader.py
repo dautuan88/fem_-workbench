@@ -12,7 +12,10 @@ if TYPE_CHECKING:
 
 from ..derived import append_derived_von_mises, compute_von_mises
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import extract_surface_and_wireframe_with_partners
+from ..surface import (
+    extract_cell_group_extras,
+    extract_surface_and_wireframe_with_partners,
+)
 
 # MED element type name -> VTK cell type ID
 _MED_TO_VTK: dict[str, int] = {
@@ -227,22 +230,33 @@ def _read_med_mesh(
         fas_grp = mesh_grp["FAS"]
     if fas_grp is not None:
         for cat in ("NOEUD", "ELEME"):
-            if cat in fas_grp:
-                for gname in sorted(fas_grp[cat].keys()):
-                    fg = fas_grp[cat][gname]
-                    fam_num = int(fg.attrs.get("NUM", 0)) if hasattr(fg, "attrs") else 0
-                    sub_names: list[str] = []
-                    if isinstance(fg, h5py.Group) and "GRO" in fg and "NOM" in fg["GRO"]:
-                        sub_names = _decode_med_names(fg["GRO"]["NOM"][:], width=80)
-                    groups.append(
-                        {
-                            "category": cat,
-                            "name": gname,
-                            "familyId": fam_num,
-                            "groupNames": sub_names,
-                            "fieldName": "MED_ElementFamily" if (cat == "ELEME" and fam_num != 0) else None,
-                        }
-                    )
+            if cat not in fas_grp:
+                continue
+            logical_fams: dict[str, list[int]] = {}
+            for gname in sorted(fas_grp[cat].keys()):
+                fg = fas_grp[cat][gname]
+                fam_num = int(fg.attrs.get("NUM", 0)) if hasattr(fg, "attrs") else 0
+                if fam_num == 0:
+                    continue
+                sub_names: list[str] = []
+                if isinstance(fg, h5py.Group) and "GRO" in fg and "NOM" in fg["GRO"]:
+                    sub_names = [s for s in _decode_med_names(fg["GRO"]["NOM"][:], width=80) if s]
+                target_names = sub_names if sub_names else [gname]
+                for lname in target_names:
+                    logical_fams.setdefault(lname, []).append(fam_num)
+            for lname in sorted(logical_fams.keys()):
+                fams = sorted(set(logical_fams[lname]))
+                groups.append(
+                    {
+                        "category": cat,
+                        "name": lname,
+                        "kind": "node" if cat == "NOEUD" else "element",
+                        "familyId": fams[0],
+                        "familyIds": fams,
+                        "groupNames": [lname],
+                        "fieldName": "MED_ElementFamily" if cat == "ELEME" else "MED_NodeFamily",
+                    }
+                )
 
     return pts, all_cells, type_ranges, groups, cell_families, node_families
 
@@ -286,6 +300,23 @@ def read_med_rmed(path: str | Path, include_volume: bool = True) -> FemDataset:
         )
         n_points = pts.shape[0]
         n_total_cells = len(all_cells)
+
+        # Enrich logical MED groups with exact surface cells, 1D lines (crack fronts), and node indices
+        for grp in groups:
+            fams = [int(x) for x in (grp.get("familyIds") or ([grp["familyId"]] if grp.get("familyId") else []))]
+            if not fams:
+                continue
+            fam_arr = np.asarray(fams, dtype=np.int32)
+            if grp.get("category") == "NOEUD":
+                if len(node_families) == n_points:
+                    n_idx = np.flatnonzero(np.isin(node_families, fam_arr)).astype(int).tolist()
+                    grp["kind"] = "node"
+                    grp["nodeIndices"] = n_idx
+                    grp["count"] = len(n_idx)
+            elif len(cell_families) == n_total_cells:
+                matched_cells = np.flatnonzero(np.isin(cell_families, fam_arr))
+                extras = extract_cell_group_extras(all_cells, surf_to_cell, surf_vol_partners, matched_cells)
+                grp.update(extras)
         if include_volume and all_cells:
             vol_conn: np.ndarray | None = np.concatenate([c[1] for c in all_cells]).astype(np.int64)
             vol_types: np.ndarray | None = np.asarray([c[0] for c in all_cells], dtype=np.int32)
@@ -553,6 +584,14 @@ def read_med_rmed(path: str | Path, include_volume: bool = True) -> FemDataset:
                     )
                     if include_volume:
                         raw_vol_fields["MED_ElementFamily"] = cell_families.astype(np.float32)
+                if len(node_families) == n_points and np.any(node_families != 0):
+                    fields_dict["MED_NodeFamily"] = FemField(
+                        name="MED_NodeFamily",
+                        association="point",
+                        data=node_families.astype(np.float32),
+                        component_names=["FamilyID"],
+                        provenance="raw",
+                    )
 
                 # Auto-compute Von Mises for Code_Aster SIGM_* fields if SIEQ_* is not already present
                 append_derived_von_mises(

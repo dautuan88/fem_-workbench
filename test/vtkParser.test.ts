@@ -28,6 +28,7 @@ import {
   computeSlicePlaneGeometry,
   computeSurfaceTopologyDiagnostics,
   extractTopKTuples,
+  getCustomColormapPreset,
   getDiagnosticGuide,
   isInternalMetadataField,
   parseViewBookmark,
@@ -52,7 +53,9 @@ import {
 import {
   evaluateCalculatorExpression,
   FieldLookupEntry,
+  filterPolys,
   filterPolysByThreshold,
+  findSurfaceCellsTouchingNodes,
   sampleScalarAlongLine,
 } from '../src/webview/filters.js';
 
@@ -946,4 +949,31 @@ test('REX regression: 2D/3D skin dedup, PVTU Point+Cell same-name fields, and SI
   const demoComm = fs.readFileSync(path.join(exDir, 'code_aster_demo.comm'), 'utf8');
   assert.ok(meshGeo.includes('FACE_L') && meshGeo.includes('FACE_R') && meshGeo.includes('SOLID'));
   assert.ok(demoComm.includes("'FACE_L'") && demoComm.includes("'FACE_R'"));
+});
+
+test('REX regression (v0.1.4): ParaView Rainbow RGB stops and multi-group + threshold filtering', () => {
+  const rainbow = getCustomColormapPreset('Blue to Red Rainbow');
+  assert.ok(rainbow, 'Expected calibrated Blue to Red Rainbow preset');
+  assert.equal(rainbow.ColorSpace, 'RGB');
+  assert.equal(rainbow.RGBPoints.length, 20);
+  // Stop 0.25 -> cyan (0, 1, 1), stop 0.5 -> green (0, 1, 0) [never magenta], stop 0.75 -> yellow (1, 1, 0)
+  assert.deepEqual(rainbow.RGBPoints.slice(4, 16), [0.25, 0, 1, 1, 0.5, 0, 1, 0, 0.75, 1, 1, 0]);
+
+  const turbo = getCustomColormapPreset('Turbo');
+  assert.ok(turbo && turbo.RGBPoints.length === 17 * 4);
+
+  // Multi-select union across non-contiguous cell groups + independent scalar threshold
+  const polys = new Uint32Array([3, 0, 1, 2, 3, 1, 2, 3, 3, 2, 3, 4, 3, 4, 5, 6]);
+  const cellScalars = new Float32Array([10, 50, 90, 20]);
+  const allowedUnion = new Set<number>([0, 2, 3]);
+  const filtered = filterPolys(polys, allowedUnion, {
+    scalars: cellScalars,
+    association: 'cell',
+    minVal: 15,
+    maxVal: 100,
+  });
+  assert.deepEqual(Array.from(filtered.keptCellIndices), [2, 3]);
+
+  const touching = findSurfaceCellsTouchingNodes(polys, [4]);
+  assert.deepEqual(Array.from(touching).sort(), [2, 3]);
 });

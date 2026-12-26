@@ -4,10 +4,12 @@ import { LineSample } from './filters.js';
 export const COLORMAP_CHOICES = [
   'Cool to Warm',
   'Cool to Warm (Extended)',
+  'Blue to Red Rainbow',
+  'Turbo',
+  'Rainbow Desaturated',
   'Viridis (matplotlib)',
   'Plasma (matplotlib)',
   'Inferno (matplotlib)',
-  'Blue to Red Rainbow',
   'jet',
   'Grayscale',
 ];
@@ -154,11 +156,21 @@ export function buildWebviewShellHtml(): string {
             </div>
 
             <div id="groups-section" class="fw-section" data-cat="model" style="display:none">
-              <div class="fw-section-title">Physical Groups & Sets</div>
+              <div class="fw-groups-header">
+                <div class="fw-section-title">Physical Groups &amp; Sets</div>
+                <div class="fw-actions" style="gap:4px">
+                  <span id="lbl-groups-summary" class="fw-status-badge">All</span>
+                  <button id="btn-groups-clear" class="fw-btn hidden" title="Clear selected groups and show full mesh">Clear</button>
+                </div>
+              </div>
               <div id="bc-load-bar" class="fw-row" style="display:none">
                 <label><input id="chk-bc-symbols" type="checkbox" checked /> BC/Load 3D</label>
                 <span id="bc-load-badge" class="fw-status-badge"></span>
               </div>
+              <div id="group-node-opt-row" class="fw-row" style="display:none">
+                <label title="Also isolate elements touching selected Node groups"><input id="chk-group-isolate-nodes" type="checkbox" /> Isolate Node Cells</label>
+              </div>
+              <input id="inp-group-filter" class="fw-input hidden" type="search" placeholder="Filter groups (Ctrl+click / click multi)..." />
               <div id="group-chips" class="fw-group-chips"></div>
             </div>
 
@@ -530,19 +542,22 @@ export function renderTimeSeriesSvg(
   const tEnd = samples[samples.length - 1].timeValue;
   const tSpan = tEnd > t0 ? tEnd - t0 : Math.max(1, samples.length - 1);
 
-  const ptsAttr = samples
-    .map((s, idx) => {
-      const fracX = tEnd > t0 ? (s.timeValue - t0) / tSpan : idx / Math.max(1, samples.length - 1);
-      const px = padL + fracX * (W - padL - padR);
-      const py = H - padB - ((s.value - minY) / (maxY - minY)) * (H - padT - padB);
-      return `${px.toFixed(1)},${py.toFixed(1)}`;
-    })
-    .join(' ');
+  const ptsCoords = samples.map((s, idx) => {
+    const fracX = tEnd > t0 ? (s.timeValue - t0) / tSpan : idx / Math.max(1, samples.length - 1);
+    const px = padL + fracX * (W - padL - padR);
+    const py = H - padB - ((s.value - minY) / (maxY - minY)) * (H - padT - padB);
+    return [px, py] as const;
+  });
+  const ptsAttr = ptsCoords.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
+  const dots = ptsCoords
+    .map(([px, py]) => `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" fill="#22c55e"/>`)
+    .join('');
 
   return `
       <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
       <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
       <polyline fill="none" stroke="#22c55e" stroke-width="2" points="${ptsAttr}"/>
+      ${dots}
       <text x="4" y="${padT + 8}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(maxY)}</text>
       <text x="4" y="${H - padB}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(minY)}</text>
       <text x="${padL}" y="${H - 5}" fill="#94a3b8" font-size="10" font-family="monospace">t=${formatNum(t0)}</text>

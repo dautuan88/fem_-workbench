@@ -210,28 +210,83 @@ def _remap_vtk_cell_array(arr: np.ndarray, remap: np.ndarray, uniform_width: int
     return out
 
 
+def _collect_group_point_indices(groups: list[dict[str, Any]]) -> np.ndarray:
+    """Gather all 0-based vertex indices referenced by dataset groups (nodeIndices + lineSegments)."""
+    pts_set: list[int] = []
+    for g in groups:
+        n_idx = g.get("nodeIndices")
+        if n_idx:
+            pts_set.extend(int(x) for x in n_idx)
+        segs = g.get("lineSegments")
+        if segs:
+            i = 0
+            tot = len(segs)
+            while i < tot:
+                cnt = int(segs[i])
+                if cnt <= 0 or i + cnt >= tot:
+                    break
+                pts_set.extend(int(segs[i + 1 + k]) for k in range(cnt))
+                i += 1 + cnt
+    if not pts_set:
+        return np.zeros((0,), dtype=np.uint32)
+    return np.unique(np.asarray(pts_set, dtype=np.int64)).astype(np.uint32)
+
+
+def _remap_groups(
+    groups: list[dict[str, Any]],
+    remap: np.ndarray,
+    orig_n_pts: int,
+) -> list[dict[str, Any]]:
+    """Return a non-mutating copy of groups with point indices remapped after vertex compaction."""
+    out: list[dict[str, Any]] = []
+    for g in groups:
+        ng = dict(g)
+        if g.get("nodeIndices"):
+            remapped_nodes = [int(remap[i]) for i in g["nodeIndices"] if 0 <= int(i) < orig_n_pts]
+            ng["nodeIndices"] = remapped_nodes
+            if g.get("kind") == "node":
+                ng["count"] = len(remapped_nodes)
+        if g.get("lineSegments"):
+            segs = g["lineSegments"]
+            new_segs: list[int] = []
+            i = 0
+            tot = len(segs)
+            while i < tot:
+                cnt = int(segs[i])
+                if cnt <= 0 or i + cnt >= tot:
+                    break
+                verts = [int(segs[i + 1 + k]) for k in range(cnt)]
+                if all(0 <= v < orig_n_pts for v in verts):
+                    new_segs.append(cnt)
+                    new_segs.extend(int(remap[v]) for v in verts)
+                i += 1 + cnt
+            ng["lineSegments"] = new_segs
+            if g.get("kind") == "line":
+                ng["count"] = len(new_segs) // 3
+        out.append(ng)
+    return out
+
+
 def _compact_timestep_surface(
     ts: FemTimeStep,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, FemField], int | None]:
-    """Prune unreferenced interior nodes when surface cells cover < 85% of total mesh points."""
+    extra_point_indices: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, FemField], int | None, np.ndarray | None]:
+    """Prune unreferenced interior nodes when surface+group points cover < 85% of total mesh points."""
     n_pts = ts.num_points
     if n_pts == 0 or (ts.polys.size == 0 and ts.lines.size == 0):
-        return ts.points, ts.polys, ts.lines, ts.fields, None
+        return ts.points, ts.polys, ts.lines, ts.fields, None, None
 
     p_verts, p_width = _extract_cell_vertex_indices(ts.polys)
     l_verts, l_width = _extract_cell_vertex_indices(ts.lines)
-    all_verts = (
-        np.concatenate((p_verts, l_verts))
-        if p_verts.size > 0 and l_verts.size > 0
-        else (p_verts if p_verts.size > 0 else l_verts)
-    )
-    if all_verts.size == 0:
-        return ts.points, ts.polys, ts.lines, ts.fields, None
+    chunks = [arr for arr in (p_verts, l_verts, extra_point_indices) if arr is not None and arr.size > 0]
+    if not chunks:
+        return ts.points, ts.polys, ts.lines, ts.fields, None, None
+    all_verts = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
 
     valid_verts = all_verts[all_verts < n_pts]
     used = np.unique(valid_verts)
     if used.size == 0 or used.size >= int(0.85 * n_pts):
-        return ts.points, ts.polys, ts.lines, ts.fields, None
+        return ts.points, ts.polys, ts.lines, ts.fields, None, None
 
     remap = np.zeros(n_pts, dtype=np.uint32)
     remap[used] = np.arange(used.size, dtype=np.uint32)
@@ -254,7 +309,7 @@ def _compact_timestep_surface(
             )
         else:
             comp_fields[fname] = f
-    return comp_pts, comp_polys, comp_lines, comp_fields, n_pts
+    return comp_pts, comp_polys, comp_lines, comp_fields, n_pts, remap
 
 
 def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
@@ -284,9 +339,15 @@ def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
             current_offset += length
         return ref
 
+    extra_group_pts = _collect_group_point_indices(dataset.groups)
+    first_remap: np.ndarray | None = None
+    first_orig_n_pts: int | None = None
     timesteps_meta: list[dict[str, Any]] = []
-    for ts in dataset.timesteps:
-        pts_arr, polys_arr, lines_arr, fields_map, orig_n_pts = _compact_timestep_surface(ts)
+    for ts_i, ts in enumerate(dataset.timesteps):
+        pts_arr, polys_arr, lines_arr, fields_map, orig_n_pts, remap = _compact_timestep_surface(ts, extra_group_pts)
+        if ts_i == 0 and remap is not None and orig_n_pts is not None:
+            first_remap = remap
+            first_orig_n_pts = orig_n_pts
         pts_ref = append_array(pts_arr.astype("<f4", copy=False), np.dtype("<f4"))
         polys_ref = append_array(polys_arr.astype("<u4", copy=False), np.dtype("<u4"))
         lines_ref = append_array(lines_arr.astype("<u4", copy=False), np.dtype("<u4"))
@@ -361,13 +422,19 @@ def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
             }
         )
 
+    encoded_groups = (
+        _remap_groups(dataset.groups, first_remap, first_orig_n_pts)
+        if first_remap is not None and first_orig_n_pts is not None
+        else dataset.groups
+    )
+
     header_obj = {
         "version": 1,
         "sourcePath": dataset.source_path,
         "format": dataset.format_name,
         "solverHint": dataset.solver_hint,
         "coordinateSystem": dataset.coordinate_system,
-        "groups": dataset.groups,
+        "groups": encoded_groups,
         "warnings": dataset.warnings,
         "metadata": dataset.metadata,
         "timesteps": timesteps_meta,

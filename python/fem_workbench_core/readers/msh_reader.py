@@ -347,21 +347,51 @@ def read_gmsh_msh(path: str | Path, include_volume: bool = True) -> FemDataset:
 
     groups: list[dict[str, Any]] = []
     dim_labels = {0: "Point", 1: "Curve", 2: "Surface", 3: "Volume"}
+    mapped_phys_arr = (phys_for_cells[surf_to_cell] if len(surf_to_cell) > 0 else phys_for_cells) if len(render_cells) > 0 else np.zeros((0,), dtype=np.float32)
     for (dim, tag), name in sorted(physical_names.items()):
         field_name = (
             "Gmsh_PhysicalID"
             if (dim == 3 or (dim == 2 and max_dim < 3))
             else ("Gmsh_SurfacePhysicalID" if dim == 2 and np.any(surf_phys_arr != 0) else None)
         )
-        groups.append(
-            {
-                "category": dim_labels.get(dim, f"Dim{dim}"),
-                "name": name,
-                "familyId": tag,
-                "dim": dim,
-                "fieldName": field_name,
-            }
-        )
+        grp_entry: dict[str, Any] = {
+            "category": dim_labels.get(dim, f"Dim{dim}"),
+            "name": name,
+            "familyId": tag,
+            "dim": dim,
+            "fieldName": field_name,
+        }
+        if dim == 3 or (dim == 2 and max_dim < 3):
+            s_idx = np.flatnonzero(mapped_phys_arr == tag).astype(int).tolist()
+            grp_entry["kind"] = "element"
+            grp_entry["surfaceCellIndices"] = s_idx
+            grp_entry["count"] = len(s_idx)
+        elif dim == 2:
+            s_idx = np.flatnonzero(surf_phys_arr == tag).astype(int).tolist()
+            grp_entry["kind"] = "element"
+            grp_entry["surfaceCellIndices"] = s_idx
+            grp_entry["count"] = len(s_idx)
+        elif dim == 1:
+            l_segs: list[int] = []
+            n_set: set[int] = set()
+            for i, d in enumerate(elem_dims):
+                if d == 1 and elem_phys_tags[i] == tag and len(raw_cells[i][1]) >= 2:
+                    a, b = int(raw_cells[i][1][0]), int(raw_cells[i][1][1])
+                    l_segs.extend((2, a, b))
+                    n_set.update((a, b))
+            grp_entry["kind"] = "line"
+            grp_entry["lineSegments"] = l_segs
+            grp_entry["nodeIndices"] = sorted(n_set)
+            grp_entry["count"] = len(l_segs) // 3
+        else:
+            n_set = set()
+            for i, d in enumerate(elem_dims):
+                if d == 0 and elem_phys_tags[i] == tag:
+                    n_set.update(int(v) for v in raw_cells[i][1].tolist())
+            grp_entry["kind"] = "node"
+            grp_entry["nodeIndices"] = sorted(n_set)
+            grp_entry["count"] = len(n_set)
+        groups.append(grp_entry)
 
     warnings: list[str] = []
     if isinstance(q_stats, dict) and q_stats.get("invertedCount", 0) > 0:

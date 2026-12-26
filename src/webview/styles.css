@@ -183,6 +183,11 @@ body,
   height: 100%;
 }
 
+.fw-viewport.pick-cursor,
+.fw-viewport.pick-cursor canvas {
+  cursor: crosshair !important;
+}
+
 .fw-sidebar {
   width: 292px;
   min-width: 220px;
@@ -514,10 +519,20 @@ body,
   border-radius: 4px;
 }
 
+.fw-groups-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .fw-group-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  max-height: 158px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .fw-chip {
@@ -528,17 +543,46 @@ body,
   border: 1px solid var(--fw-border);
   color: var(--fw-text);
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .fw-chip.active {
   border-color: var(--fw-accent);
-  background: rgba(14, 165, 233, 0.25);
+  background: rgba(14, 165, 233, 0.28);
+  color: #e0f2fe;
+}
+
+.fw-chip.kind-node {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.fw-chip.kind-node.active {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.26);
+  color: #fef3c7;
+}
+
+.fw-chip.kind-line {
+  border-color: rgba(34, 211, 238, 0.4);
+}
+
+.fw-chip.kind-line.active {
+  border-color: #22d3ee;
+  background: rgba(34, 211, 238, 0.24);
+  color: #cffafe;
 }
 
 .fw-chip.info {
   cursor: default;
-  opacity: 0.78;
+  opacity: 0.72;
   border-style: dashed;
+}
+
+.fw-chip-count {
+  font-size: 9px;
+  opacity: 0.72;
 }
 
 .fw-root.focus-hud .fw-topbar,

@@ -387,3 +387,125 @@ def test_rmed_dedup_2d_skin_and_elga_fallback(tmp_path: Path) -> None:
     sief_surf = ts.fields["RESU____SIEF_ELGA"].data
     assert not np.any(np.isnan(sief_surf))
     assert np.allclose(sief_surf[:, 0], 42.0)
+
+
+def test_med_combinatorial_fas_decomposition_and_node_line_groups(tmp_path: Path) -> None:
+    """Decompose combinatorial MED FAS families into logical ELEME, 1D line, and NOEUD groups."""
+    rmed = tmp_path / "combo_groups.rmed"
+    with h5py.File(str(rmed), "w") as f:
+        mesh = f.create_group("ENS_MAA").create_group("M1")
+        mesh.attrs["ESP"] = 3
+        noe = mesh.create_group("NOE")
+        pts = np.array(
+            [
+                [0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1],
+            ],
+            dtype=np.float64,
+        )
+        coo = noe.create_dataset("COO", data=pts.T.reshape(-1))
+        coo.attrs["NBR"] = 8
+        # Nodes 0,1 share {N_A, N_B} (fam 1); nodes 2,3 only N_A (fam 2); node 4 only N_B (fam 3)
+        noe.create_dataset("FAM", data=np.array([1, 1, 2, 2, 3, 0, 0, 0], dtype=np.int32))
+
+        mai = mesh.create_group("MAI")
+        qu4 = mai.create_group("QU4")
+        qu4_nod = qu4.create_dataset("NOD", data=np.array([1, 2, 3, 4, 5, 6, 7, 8], dtype=np.int64))
+        qu4_nod.attrs["NBR"] = 2
+        # Face 0 is in {E_ZONE, E_ALL} (fam -1); face 1 is in {E_OTHER, E_ALL} (fam -2)
+        qu4.create_dataset("FAM", data=np.array([-1, -2], dtype=np.int32))
+
+        se2 = mai.create_group("SE2")
+        se2_nod = se2.create_dataset("NOD", data=np.array([1, 2], dtype=np.int64))
+        se2_nod.attrs["NBR"] = 1
+        se2.create_dataset("FAM", data=np.array([-3], dtype=np.int32))
+
+        fas = mesh.create_group("FAS")
+        ele = fas.create_group("ELEME")
+        for fname, num, noms in (
+            ("F_1", -1, [b"E_ZONE", b"E_ALL"]),
+            ("F_2", -2, [b"E_OTHER", b"E_ALL"]),
+            ("F_3", -3, [b"CRACK_FRONT"]),
+        ):
+            fg = ele.create_group(fname)
+            fg.attrs["NUM"] = num
+            arr = np.full((len(noms), 80), 32, dtype=np.int8)
+            for r, nb in enumerate(noms):
+                for c, ch in enumerate(nb):
+                    arr[r, c] = ch
+            fg.create_group("GRO").create_dataset("NOM", data=arr)
+
+        noeu = fas.create_group("NOEUD")
+        for fname, num, noms in (
+            ("FN_1", 1, [b"N_A", b"N_B"]),
+            ("FN_2", 2, [b"N_A"]),
+            ("FN_3", 3, [b"N_B"]),
+        ):
+            fg = noeu.create_group(fname)
+            fg.attrs["NUM"] = num
+            arr = np.full((len(noms), 80), 32, dtype=np.int8)
+            for r, nb in enumerate(noms):
+                for c, ch in enumerate(nb):
+                    arr[r, c] = ch
+            fg.create_group("GRO").create_dataset("NOM", data=arr)
+
+    ds = load_fem_dataset(rmed)
+    by_name = {(g["category"], g["name"]): g for g in ds.groups}
+    assert sorted(by_name[("ELEME", "E_ALL")]["surfaceCellIndices"]) == [0, 1]
+    assert by_name[("ELEME", "E_ALL")]["familyIds"] == [-2, -1]
+    assert by_name[("ELEME", "E_ZONE")]["surfaceCellIndices"] == [0]
+    assert by_name[("ELEME", "CRACK_FRONT")]["kind"] == "line"
+    assert by_name[("ELEME", "CRACK_FRONT")]["lineSegments"] == [2, 0, 1]
+    assert by_name[("NOEUD", "N_A")]["kind"] == "node"
+    assert by_name[("NOEUD", "N_A")]["nodeIndices"] == [0, 1, 2, 3]
+    assert by_name[("NOEUD", "N_B")]["nodeIndices"] == [0, 1, 4]
+    assert "MED_NodeFamily" in ds.timesteps[0].fields
+
+
+def test_compact_timestep_surface_remaps_group_node_and_line_indices() -> None:
+    """Vertex compaction (<85% surface) must retain & remap group nodeIndices and lineSegments."""
+    import json
+    import struct
+    from fem_workbench_core.schema import FemDataset, FemTimeStep, encode_fwb1
+    from fem_workbench_core.surface import extract_surface_and_wireframe
+
+    # 4x4x4 hex grid: 125 total points -> 98 surface points (78.4% < 85% compaction threshold!)
+    pts = np.array([(x, y, z) for x in range(5) for y in range(5) for z in range(5)], dtype=np.float32)
+    def idx(x: int, y: int, z: int) -> int:
+        return x * 25 + y * 5 + z
+    cells = [
+        (12, np.array([idx(x, y, z), idx(x+1, y, z), idx(x+1, y+1, z), idx(x, y+1, z),
+                       idx(x, y, z+1), idx(x+1, y, z+1), idx(x+1, y+1, z+1), idx(x, y+1, z+1)], dtype=np.int64))
+        for x in range(4) for y in range(4) for z in range(4)
+    ]
+    polys, lines, _s2c, summary, num_vol, num_surf = extract_surface_and_wireframe(cells)
+    interior_node = idx(2, 2, 2)  # strictly interior point omitted from outer skin polys
+    corner_node = idx(4, 4, 4)    # outer point (index 124 >= 98)
+    ts = FemTimeStep(
+        step_index=0, time_value=0.0, label="4x4x4", points=pts, polys=polys, lines=lines,
+        num_volume_cells=num_vol, num_surface_cells=num_surf, cell_types_summary=summary,
+    )
+    ds = FemDataset(
+        source_path="compact.rmed", format_name="rmed", solver_hint="code_aster",
+        groups=[
+            {"category": "NOEUD", "kind": "node", "name": "N_CORNER", "nodeIndices": [corner_node], "count": 1},
+            {"category": "NOEUD", "kind": "node", "name": "N_INNER", "nodeIndices": [interior_node], "count": 1},
+            {"category": "ELEME", "kind": "line", "name": "EDGE_TIP", "lineSegments": [2, corner_node - 1, corner_node], "count": 1},
+        ],
+        timesteps=[ts],
+    )
+    payload = encode_fwb1(ds)
+    hdr_len = struct.unpack_from("<I", payload, 4)[0]
+    hdr = json.loads(payload[8 : 8 + hdr_len].decode("utf-8"))
+    comp_n_pts = hdr["timesteps"][0]["numPoints"]
+    assert comp_n_pts < 125
+    pts_buf = np.frombuffer(payload, dtype="<f4", offset=8 + hdr_len + hdr["timesteps"][0]["pointsBuffer"]["byteOffset"], count=comp_n_pts * 3).reshape(-1, 3)
+
+    g_by_name = {g["name"]: g for g in hdr["groups"]}
+    for gname, orig_id in (("N_CORNER", corner_node), ("N_INNER", interior_node)):
+        remapped = g_by_name[gname]["nodeIndices"][0]
+        assert 0 <= remapped < comp_n_pts
+        assert np.allclose(pts_buf[remapped], pts[orig_id])
+    seg = g_by_name["EDGE_TIP"]["lineSegments"]
+    assert seg[0] == 2 and all(0 <= v < comp_n_pts for v in seg[1:])
+    assert np.allclose(pts_buf[seg[2]], pts[corner_node])

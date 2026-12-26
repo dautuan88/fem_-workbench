@@ -146,6 +146,51 @@ async function openNewWebviewTarget(prevIds, openFn) {
   return createCdpClient(target.webSocketDebuggerUrl, 'active-frame');
 }
 
+async function getViewportScreenBox(wbCdp, cdp) {
+  const outer = await wbCdp.evalJs(`(() => {
+    const frames = Array.from(document.querySelectorAll('iframe.webview'));
+    const visible = frames.map(f => {
+      const r = f.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height, area: r.width * r.height };
+    }).filter(r => r.width > 100 && r.height > 100);
+    visible.sort((a, b) => b.area - a.area);
+    return visible[0] || null;
+  })()`);
+  const inner = await cdp.evalJs(`(() => {
+    const r = document.getElementById('viewport')?.getBoundingClientRect();
+    return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+  })()`);
+  if (!outer || !inner) return null;
+  return {
+    left: outer.left + inner.left,
+    top: outer.top + inner.top,
+    width: inner.width,
+    height: inner.height,
+    cx: outer.left + inner.left + inner.width * 0.5,
+    cy: outer.top + inner.top + inner.height * 0.5,
+  };
+}
+
+async function cdpClickPoint(wbCdp, x, y, button = 'left') {
+  await wbCdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await wbCdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: 1 });
+  await wbCdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: 1 });
+  await new Promise((r) => setTimeout(r, 220));
+}
+
+async function cdpDragPointer(wbCdp, x0, y0, x1, y1, button = 'left', steps = 8) {
+  await wbCdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x0, y: y0 });
+  await wbCdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: x0, y: y0, button, clickCount: 1 });
+  for (let i = 1; i <= steps; i++) {
+    const x = x0 + ((x1 - x0) * i) / steps;
+    const y = y0 + ((y1 - y0) * i) / steps;
+    await wbCdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: button === 'left' ? 1 : 2 });
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  await wbCdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x1, y: y1, button, clickCount: 1 });
+  await new Promise((r) => setTimeout(r, 250));
+}
+
 async function waitForViewerReady(cdp, expectedSubstr, timeoutMs = 20000) {
   await cdp.evalJs(`new Promise((res, rej) => {
     const t0 = Date.now();
@@ -378,6 +423,9 @@ exports.run = async () => {
     click('#chk-lod'); click('#chk-lod'); click('#chk-outline'); click('#chk-outline');
     click('#btn-free-edges'); const topo = document.getElementById('lbl-topo-status').textContent; click('#btn-free-edges');
     setVal('#sel-bg', 'navy'); setVal('#sel-bg', 'slate');
+    setVal('#sel-cmap', 'Blue to Red Rainbow');
+    const cbCtx = document.getElementById('cb-canvas').getContext('2d');
+    const rainbowMidRgb = Array.from(cbCtx.getImageData(9, 70, 1, 1).data).slice(0, 3);
     setVal('#sel-cmap', 'Viridis (matplotlib)'); setVal('#sel-cmap-bands', '12'); setVal('#sel-cmap-scale', 'log10');
     setVal('#sel-cmap-bands', '256'); setVal('#sel-cmap-scale', 'linear');
     click('#chk-deform'); click('#chk-warp-harmonic'); click('#btn-warp-play');
@@ -392,17 +440,81 @@ exports.run = async () => {
     const calcSelected = document.getElementById('sel-field').value;
     click('#btn-reload');
     await new Promise((r) => setTimeout(r, 400));
-    return { collapsed, probeOn, measureOn, pins, plotOpen, tableRows, focus, topo, warpPlaying, calcSelected };
+    return { collapsed, probeOn, measureOn, pins, plotOpen, tableRows, focus, topo, warpPlaying, calcSelected, rainbowMidRgb };
   })()`);
   assert.equal(vtuRes.collapsed && vtuRes.probeOn && vtuRes.measureOn && vtuRes.pins && vtuRes.plotOpen && vtuRes.focus && vtuRes.warpPlaying, true);
   assert.equal(vtuRes.topo, 'Watertight Closed');
   assert.equal(vtuRes.calcSelected, 'DispMm');
+  // Kaizen v0.1.4 lock: ParaView Blue to Red Rainbow midpoint MUST be green [0, 255, 0], never magenta
+  assert.ok(vtuRes.rainbowMidRgb[1] > 235 && vtuRes.rainbowMidRgb[0] < 30 && vtuRes.rainbowMidRgb[2] < 30,
+    `Expected green midpoint in Blue to Red Rainbow colorbar, got ${JSON.stringify(vtuRes.rainbowMidRgb)}`);
+
+  // Real canvas pointer orbit, Probe hit, Measure distance, and Picked A->B Plot Over Line
+  await vtuCdp.evalJs(`document.querySelector('#viewcube .cam-preset[data-view="iso"]')?.click()`);
+  await new Promise((r) => setTimeout(r, 250));
+  const vtuBox = await getViewportScreenBox(wbCdp, vtuCdp);
+  assert.ok(vtuBox, 'Expected visible WebGL viewport bounding box');
+  const beforeDragShot = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
+  await cdpDragPointer(wbCdp, vtuBox.cx, vtuBox.cy, vtuBox.cx + 95, vtuBox.cy - 65, 'left');
+  const afterDragShot = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
+  assert.notEqual(beforeDragShot.data, afterDragShot.data, 'Real mouse orbit drag must rotate camera and update WebGL pixels');
+  await vtuCdp.evalJs(`document.querySelector('#viewcube .cam-preset[data-view="iso"]')?.click()`);
+  await new Promise((r) => setTimeout(r, 250));
+
+  await vtuCdp.evalJs(`document.getElementById('btn-probe')?.click()`);
+  const probeCursor = await vtuCdp.evalJs(`document.getElementById('viewport').classList.contains('pick-cursor')`);
+  assert.equal(probeCursor, true);
+  await cdpClickPoint(wbCdp, vtuBox.cx, vtuBox.cy);
+  const probeCard = await vtuCdp.evalJs(`({ hidden: document.getElementById('probe-card').classList.contains('hidden'), text: document.getElementById('probe-card').textContent })`);
+  assert.equal(probeCard.hidden, false, 'Real Probe canvas click must display value card');
+  assert.ok(probeCard.text.includes('Point #'), `Unexpected probe text: ${probeCard.text}`);
+
+  await vtuCdp.evalJs(`document.getElementById('btn-measure')?.click()`);
+  await cdpClickPoint(wbCdp, vtuBox.cx - 35, vtuBox.cy);
+  await cdpClickPoint(wbCdp, vtuBox.cx + 35, vtuBox.cy);
+  const measureCard = await vtuCdp.evalJs(`document.getElementById('measure-card')?.textContent || ''`);
+  assert.ok(measureCard.includes('d = '), `Expected real 2-point Measure distance, got: ${measureCard}`);
+  await vtuCdp.evalJs(`document.getElementById('btn-measure')?.click()`);
+
+  await vtuCdp.evalJs(`(() => {
+    document.getElementById('btn-plot-line')?.click();
+    const s = document.getElementById('sel-plot-axis');
+    s.value = 'picked';
+    s.dispatchEvent(new Event('change'));
+  })()`);
+  await new Promise((r) => setTimeout(r, 200));
+  const chartBox = await getViewportScreenBox(wbCdp, vtuCdp);
+  await cdpClickPoint(wbCdp, chartBox.cx - 35, chartBox.cy);
+  await cdpClickPoint(wbCdp, chartBox.cx + 35, chartBox.cy);
+  const pickedSvgLen = await vtuCdp.evalJs(`document.getElementById('chart-svg').innerHTML.length`);
+  assert.ok(pickedSvgLen > 80, 'Picked A->B Plot Over Line must render SVG curve after two real canvas clicks');
+  await vtuCdp.evalJs(`document.getElementById('btn-close-chart')?.click()`);
+
+  // Verify Probe + Measure work cleanly while Clip Surface is active (mapped clipped PolyData point lookup)
+  await vtuCdp.evalJs(`(() => {
+    const s = document.getElementById('sel-slice-mode');
+    s.value = 'clip';
+    s.dispatchEvent(new Event('change'));
+    if (!document.getElementById('btn-probe')?.classList.contains('active')) document.getElementById('btn-probe')?.click();
+  })()`);
+  await new Promise((r) => setTimeout(r, 250));
+  await cdpClickPoint(wbCdp, vtuBox.cx - 45, vtuBox.cy);
+  const clipProbe = await vtuCdp.evalJs(`({ hidden: document.getElementById('probe-card').classList.contains('hidden'), text: document.getElementById('probe-card').textContent || '' })`);
+  assert.equal(clipProbe.hidden, false, 'Probe click on clipped mesh must produce valid result');
+  assert.ok(clipProbe.text.includes('Point #') && !clipProbe.text.includes('No nodal fields'), `Clipped probe must read original nodal fields, got: ${clipProbe.text}`);
+  await vtuCdp.evalJs(`(() => {
+    const s = document.getElementById('sel-slice-mode');
+    s.value = 'off';
+    s.dispatchEvent(new Event('change'));
+    if (document.getElementById('btn-probe')?.classList.contains('active')) document.getElementById('btn-probe')?.click();
+  })()`);
+
   assert.equal(vtuCdp.consoleErrors.length + vtuCdp.exceptions.length, 0);
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   vtuCdp.ws.close();
   summary.stages.vtuViewer = vtuRes;
 
-  // 5. PVD Timebar
+  // 5. PVD Timebar + Point Over Time auto-prefetch across lazy timesteps
   prevIds = await listIframeIds();
   const pvdCdp = await openNewWebviewTarget(prevIds, () =>
     vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(WS_DIR, 'series_test.pvd')), 'femWorkbench.viewer')
@@ -410,13 +522,23 @@ exports.run = async () => {
   await waitForViewerReady(pvdCdp, 'series_test.pvd');
   const pvdRes = await pvdCdp.evalJs(`(async () => {
     document.getElementById('btn-next-step').click();
-    await new Promise((r) => setTimeout(r, 300));
-    return { lbl: document.getElementById('lbl-time').textContent };
+    await new Promise((r) => setTimeout(r, 250));
+    const lbl = document.getElementById('lbl-time').textContent;
+    document.getElementById('btn-plot-line').click();
+    const ax = document.getElementById('sel-plot-axis');
+    ax.value = 'overTime';
+    ax.dispatchEvent(new Event('change'));
+    return lbl;
   })()`);
-  assert.ok(pvdRes.lbl.includes('(2/3)'));
+  const pvdTimeReady = await waitUntil(
+    () => pvdCdp.evalJs(`(document.getElementById('chart-title')?.textContent || '').includes('3 steps')`),
+    10000
+  );
+  assert.ok(pvdRes.includes('(2/3)'));
+  assert.equal(pvdTimeReady, true, 'Point Over Time on lazy PVD must auto-prefetch and plot all 3 timesteps');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   pvdCdp.ws.close();
-  summary.stages.timebarPvd = pvdRes;
+  summary.stages.timebarPvd = { lbl: pvdRes, pvdTimeReady };
 
   // 6. Optional Python Core + Gmsh Studio stages
   if (hasNumpy) {
@@ -425,7 +547,23 @@ exports.run = async () => {
       vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(WS_DIR, 'abaqus_bracket.inp')), 'femWorkbench.viewer')
     );
     await waitForViewerReady(inpCdp, 'abaqus_bracket.inp');
-    const inpBc = await inpCdp.evalJs(`document.getElementById('bc-load-badge')?.textContent`);
+    const inpMultiGroup = await inpCdp.evalJs(`(() => {
+      const chips = Array.from(document.querySelectorAll('#group-chips .fw-chip[data-group-key]'));
+      const el1 = chips.find(c => (c.textContent || '').includes('BRACKET_1:WEB_SECTION'));
+      const el2 = chips.find(c => (c.textContent || '').includes('BRACKET_2:TIP_SECTION'));
+      const n1 = chips.find(c => (c.textContent || '').includes('BRACKET_1:CLAMPED_END'));
+      if (!el1 || !el2 || !n1) return null;
+      el1.click(); el2.click(); n1.click();
+      const activeCount = document.querySelectorAll('#group-chips .fw-chip.active').length;
+      const summaryTxt = document.getElementById('lbl-groups-summary')?.textContent;
+      const statsTxt = document.getElementById('lbl-stats')?.textContent;
+      document.getElementById('btn-groups-all')?.click();
+      const clearedCount = document.querySelectorAll('#group-chips .fw-chip[data-group-key].active').length;
+      return { activeCount, summaryTxt, statsTxt, clearedCount, bc: document.getElementById('bc-load-badge')?.textContent };
+    })()`);
+    assert.ok(inpMultiGroup && inpMultiGroup.activeCount === 3 && inpMultiGroup.summaryTxt === '3 selected' && inpMultiGroup.clearedCount === 0,
+      `Expected simultaneous multi-select of 2 ELSET + 1 NSET on Abaqus INP, got ${JSON.stringify(inpMultiGroup)}`);
+    const inpBc = inpMultiGroup.bc;
     assert.equal(inpBc, 'BC: 4 · Load: 2');
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     inpCdp.ws.close();
@@ -480,11 +618,43 @@ exports.run = async () => {
       vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(LIVE_RMED_PATH), 'femWorkbench.viewer')
     );
     await waitForViewerReady(rmCdp, path.basename(LIVE_RMED_PATH), 25000);
-    const compVal = await rmCdp.evalJs(`document.getElementById('sel-comp')?.value`);
-    assert.equal(compVal, '0');
+    await rmCdp.evalJs(`(() => {
+      const selCmap = document.getElementById('sel-cmap');
+      if (selCmap) { selCmap.value = 'Blue to Red Rainbow'; selCmap.dispatchEvent(new Event('change')); }
+    })()`);
+    await new Promise((r) => setTimeout(r, 350));
+    const rmFullShot = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(OUT_DIR, 'rmed_live_full_rainbow.png'), Buffer.from(rmFullShot.data, 'base64'));
+    const rmedMultiRes = await rmCdp.evalJs(`(() => {
+      const compVal = document.getElementById('sel-comp')?.value || '';
+      const chips = Array.from(document.querySelectorAll('#group-chips .fw-chip[data-group-key]'));
+      const nodeChips = chips.filter(c => c.classList.contains('kind-node'));
+      const elemChips = chips.filter(c => c.classList.contains('kind-element'));
+      const lineChips = chips.filter(c => c.classList.contains('kind-line'));
+      if (elemChips[0]) elemChips[0].click();
+      if (elemChips[1]) elemChips[1].click();
+      if (nodeChips[0]) nodeChips[0].click();
+      if (lineChips[0]) lineChips[0].click();
+      const selectedCnt = chips.filter(c => c.classList.contains('active')).length;
+      const summary = document.getElementById('lbl-groups-summary')?.textContent || '';
+      return {
+        compVal,
+        nodeCount: nodeChips.length,
+        elemCount: elemChips.length,
+        lineCount: lineChips.length,
+        selectedCnt,
+        summary,
+      };
+    })()`);
+    assert.equal(rmedMultiRes.compVal, '0');
+    assert.ok(rmedMultiRes.nodeCount >= 1 && rmedMultiRes.elemCount >= 2 && rmedMultiRes.selectedCnt >= 3,
+      `Expected logical multi-select of ELEME + NOEUD + Line groups on RMED, got ${JSON.stringify(rmedMultiRes)}`);
+    await new Promise((r) => setTimeout(r, 350));
+    const rmShot = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(OUT_DIR, 'rmed_live_multi_rainbow.png'), Buffer.from(rmShot.data, 'base64'));
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     rmCdp.ws.close();
-    summary.stages.externalRmed = { compVal };
+    summary.stages.externalRmed = rmedMultiRes;
   }
 
   // 8. Setup Guide & Environment Check

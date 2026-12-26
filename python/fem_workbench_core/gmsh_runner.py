@@ -321,14 +321,55 @@ def _extract_active_gmsh_dataset(gmsh: Any, source_path: Path, include_volume: b
             p_idx += 1 + n
             s_idx += 1
 
-    # Update fieldName on groups accurately based on target_dim
+    # Update fieldName, kind, and explicit cell/line/node indices on groups accurately based on target_dim
+    phys_arr_full = np.asarray(phys_tags, dtype=np.float32) if phys_tags else np.zeros((0,), dtype=np.float32)
+    mapped_phys_arr = phys_arr_full[surf_to_cell] if len(surf_to_cell) > 0 else phys_arr_full
     for g in groups:
-        if g["dim"] == 3 and target_dim == 3:
+        gdim = int(g.get("dim", 0))
+        ptag = int(g.get("familyId", 0))
+        if gdim == 3 and target_dim == 3:
             g["fieldName"] = "Gmsh_PhysicalID"
-        elif g["dim"] == 2:
+            g["kind"] = "element"
+            s_idx = np.flatnonzero(mapped_phys_arr == ptag).astype(int).tolist()
+            g["surfaceCellIndices"] = s_idx
+            g["count"] = len(s_idx)
+        elif gdim == 2:
             g["fieldName"] = "Gmsh_SurfacePhysicalID" if target_dim == 3 else "Gmsh_PhysicalID"
+            g["kind"] = "element"
+            src_arr = surf_phys_arr if target_dim == 3 else mapped_phys_arr
+            s_idx = np.flatnonzero(src_arr == ptag).astype(int).tolist()
+            g["surfaceCellIndices"] = s_idx
+            g["count"] = len(s_idx)
+        elif gdim == 1:
+            g["fieldName"] = None
+            g["kind"] = "line"
+            l_segs: list[int] = []
+            n_set: set[int] = set()
+            for et in g.get("entities", []):
+                etypes, _, nblocks = gmsh.model.mesh.getElements(1, int(et))
+                for _et, n_arr in zip(etypes, nblocks):
+                    _nm, _d, _o, npe, *_ = gmsh.model.mesh.getElementProperties(int(_et))
+                    if npe >= 2 and len(n_arr) >= 2:
+                        mat = np.array([tag_to_idx[int(v)] for v in n_arr], dtype=np.int64).reshape(-1, npe)
+                        for row in mat:
+                            a, b = int(row[0]), int(row[1])
+                            l_segs.extend((2, a, b))
+                            n_set.update((a, b))
+            g["lineSegments"] = l_segs
+            g["nodeIndices"] = sorted(n_set)
+            g["count"] = len(l_segs) // 3
         else:
             g["fieldName"] = None
+            g["kind"] = "node"
+            n_set = set()
+            for et in g.get("entities", []):
+                c_ntags, _, _ = gmsh.model.mesh.getNodes(0, int(et), includeBoundary=True)
+                for nt in c_ntags:
+                    idx_n = tag_to_idx.get(int(nt))
+                    if idx_n is not None:
+                        n_set.add(idx_n)
+            g["nodeIndices"] = sorted(n_set)
+            g["count"] = len(n_set)
 
     q_res = compute_element_qualities(pts, render_cells)
     ar_raw = np.asarray(q_res["aspect_ratio"], dtype=np.float32)

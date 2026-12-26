@@ -10,7 +10,10 @@ import numpy as np
 
 from ..quality import compute_element_qualities
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import extract_surface_and_wireframe
+from ..surface import (
+    extract_cell_group_extras,
+    extract_surface_and_wireframe_with_partners,
+)
 
 # Abaqus element type -> VTK cell type
 _ABAQUS_TO_VTK: dict[str, int] = {
@@ -317,6 +320,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
     groups: list[dict[str, Any]] = []
     node_lookup: dict[str, int] = {}
     nset_lookup: dict[str, list[int]] = {}
+    group_elem_indices: dict[tuple[str, str], set[int]] = {}
 
     def add_mesh_block(part_data: dict[str, Any], part_idx: int, inst_label: str, trans: tuple[float, float, float] = (0, 0, 0), rot: Any = None) -> None:
         nonlocal all_pts_chunks
@@ -334,6 +338,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                 node_lookup[f"{inst_label.upper()}.{nid}"] = gidx
             node_lookup.setdefault(str(nid), gidx)
 
+        eid_to_elset_names: dict[int, list[str]] = {}
         eid_to_elset_id: dict[int, int] = {}
         for es_name, eids in part_data["elsets"].items():
             full_name = f"{inst_label}:{es_name}" if inst_label else es_name
@@ -343,6 +348,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                     {
                         "category": "ELSET",
                         "name": full_name,
+                        "kind": "element",
                         "familyId": elset_name_to_id[full_name],
                         "fieldName": "Abaqus_Elset",
                     }
@@ -350,11 +356,21 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
             es_id = elset_name_to_id[full_name]
             for eid in eids:
                 eid_to_elset_id[eid] = es_id
+                eid_to_elset_names.setdefault(eid, []).append(full_name)
 
         for nset_name, nid_set in part_data["nsets"].items():
             full_ns = f"{inst_label}:{nset_name}" if inst_label else nset_name
-            groups.append({"category": "NSET", "name": full_ns, "fieldName": None})
             g_indices = [nid_to_idx[nid] for nid in sorted(nid_set) if nid in nid_to_idx]
+            groups.append(
+                {
+                    "category": "NSET",
+                    "name": full_ns,
+                    "kind": "node",
+                    "fieldName": None,
+                    "nodeIndices": g_indices,
+                    "count": len(g_indices),
+                }
+            )
             if inst_label:
                 nset_lookup[f"{inst_label.upper()}.{nset_name.upper()}"] = g_indices
                 nset_lookup[f"{inst_label.upper()}:{nset_name.upper()}"] = g_indices
@@ -364,11 +380,13 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
             if not all(nid in nid_to_idx for nid in nids):
                 continue
             mapped = np.array([nid_to_idx[nid] for nid in nids], dtype=np.int64)
+            cell_idx = len(all_cells)
             all_cells.append((vtype, mapped))
+            for es_full in eid_to_elset_names.get(eid, ()):
+                group_elem_indices.setdefault(("ELSET", es_full), set()).add(cell_idx)
             es_id = eid_to_elset_id.get(eid, 0)
-            if es_id == 0 and inline_es:
-                full_name = f"{inst_label}:{inline_es}" if inst_label else inline_es
-                es_id = elset_name_to_id.get(full_name, 0)
+            if inst_label:
+                group_elem_indices.setdefault(("PART", inst_label), set()).add(cell_idx)
             cell_elset_ids.append(es_id)
             cell_part_ids.append(part_idx)
 
@@ -441,7 +459,15 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
             }
         )
 
-    polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
+    polys, lines, surf_to_cell, summary, num_vol, num_surf, surf_vol_partners = (
+        extract_surface_and_wireframe_with_partners(all_cells)
+    )
+    for grp in groups:
+        cat = str(grp.get("category") or "")
+        if cat in ("ELSET", "PART"):
+            cset = group_elem_indices.get((cat, grp["name"]))
+            if cset:
+                grp.update(extract_cell_group_extras(all_cells, surf_to_cell, surf_vol_partners, cset))
 
     q_res = compute_element_qualities(pts, all_cells)
     sicn_raw = np.asarray(q_res["sicn"], dtype=np.float32)

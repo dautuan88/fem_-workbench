@@ -55,19 +55,27 @@ export interface FwbTimestepMeta {
   metadata?: Record<string, unknown>;
 }
 
+export interface FwbGroupMeta {
+  category?: string;
+  name: string;
+  kind?: 'element' | 'node' | 'line';
+  familyId?: number;
+  familyIds?: number[];
+  groupNames?: string[];
+  fieldName?: string | null;
+  surfaceCellIndices?: number[];
+  nodeIndices?: number[];
+  lineSegments?: number[];
+  count?: number;
+}
+
 export interface FwbHeader {
   version: number;
   sourcePath: string;
   format: string;
   solverHint: SolverHint;
   coordinateSystem: string;
-  groups: Array<{
-    category?: string;
-    name: string;
-    familyId?: number;
-    groupNames?: string[];
-    fieldName?: string | null;
-  }>;
+  groups: FwbGroupMeta[];
   warnings: string[];
   metadata?: Record<string, unknown>;
   timesteps: FwbTimestepMeta[];
@@ -198,7 +206,7 @@ export type WebviewToHostMessage =
   | { type: 'requestGmshRemesh'; options: GmshRemeshOptions }
   | { type: 'requestGmshExport'; format: 'msh' | 'med' | 'vtu' | 'inp' | 'stl'; options: GmshRemeshOptions }
   | { type: 'setAutoRemesh'; enabled: boolean }
-  | { type: 'revealGroupInSource'; category?: string; name: string }
+  | { type: 'revealGroupInSource'; category?: string; name: string; forceOpen?: boolean }
   | { type: 'insertGmshSnippet'; snippetType: 'physicalSurface' | 'physicalVolume' | 'meshSize'; tag: number; value?: number }
   | { type: 'saveViewBookmark'; json: string }
   | { type: 'loadViewBookmark' }

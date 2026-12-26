@@ -276,3 +276,45 @@ FIX_N, 1, 3, 0.0
     cyc_b.write_text("*INCLUDE, INPUT=cyc_a.inp\n", encoding="utf-8")
     ds_cyc = load_fem_dataset(cyc_a)
     assert any("Cyclic *INCLUDE" in w for w in ds_cyc.warnings)
+
+
+def test_ansys_cdb_overlapping_elem_components(tmp_path: Path) -> None:
+    """Overlapping CMBLOCK, ..., ELEM components must both retain shared elements."""
+    cdb = tmp_path / "overlap_elems.cdb"
+    cdb.write_text(
+        """/PREP7
+ET,1,SOLID185
+NBLOCK,6,SOLID,12,12
+(3i8,6e16.9)
+       1       0       0 0.000000000E+00 0.000000000E+00 0.000000000E+00
+       2       0       0 1.000000000E+00 0.000000000E+00 0.000000000E+00
+       3       0       0 1.000000000E+00 1.000000000E+00 0.000000000E+00
+       4       0       0 0.000000000E+00 1.000000000E+00 0.000000000E+00
+       5       0       0 0.000000000E+00 0.000000000E+00 1.000000000E+00
+       6       0       0 1.000000000E+00 0.000000000E+00 1.000000000E+00
+       7       0       0 1.000000000E+00 1.000000000E+00 1.000000000E+00
+       8       0       0 0.000000000E+00 1.000000000E+00 1.000000000E+00
+       9       0       0 2.000000000E+00 0.000000000E+00 0.000000000E+00
+      10       0       0 2.000000000E+00 1.000000000E+00 0.000000000E+00
+      11       0       0 2.000000000E+00 0.000000000E+00 1.000000000E+00
+      12       0       0 2.000000000E+00 1.000000000E+00 1.000000000E+00
+-1
+EBLOCK,19,SOLID,2,2
+(19i8)
+       1       1       1       1       0       0       0       0       8       0       1       1       2       3       4       5       6       7       8
+       1       1       1       1       0       0       0       0       8       0       2       2       9      10       3       6      11      12       7
+-1
+CMBLOCK,COMP_ALL,ELEM,2
+(8i10)
+         1         2
+CMBLOCK,COMP_LEFT,ELEM,1
+(8i10)
+         1
+""",
+        encoding="utf-8",
+    )
+    ds = load_fem_dataset(cdb)
+    by_name = {g["name"]: g for g in ds.groups}
+    assert len(by_name["COMP_ALL"]["surfaceCellIndices"]) == ds.timesteps[0].num_surface_cells
+    assert len(by_name["COMP_LEFT"]["surfaceCellIndices"]) == 5
+    assert set(by_name["COMP_LEFT"]["surfaceCellIndices"]).issubset(set(by_name["COMP_ALL"]["surfaceCellIndices"]))

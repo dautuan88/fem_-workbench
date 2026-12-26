@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4] - 2026-12-26
+
+### Fixed (Live VS Code UX & Rendering Audit)
+- **ParaView-Grade Scalar Field ("champs") & True Rainbow Rendering**: Replaced `@kitware/vtk.js`'s magenta-wrapping `"Blue to Red Rainbow"` preset with calibrated ParaView `Blue → Cyan → Green → Yellow → Red` stops (`getCustomColormapPreset`), added smooth `"Turbo"`, enabled `setInterpolateScalarsBeforeMapping(true)` across primary and compare WebGL mappers, balanced ParaView surface lighting (`ambient=0.24`, `diffuse=0.76`), and isolated `Diff (B−A)` lookup ranges via a dedicated `compareLut`.
+- **Multi-Select Logical Element, 1D Crack-Front & Node Groups (`ELEME`, `NOEUD`, `ELSET`, `NSET`, `PART`, `CMBLOCK`, `Gmsh Physical`)**: Decomposed combinatorial MED `FAS` families into unique logical groups across `.med`/`.rmed` (`med_reader.py`), enriched overlapping sets across Abaqus `.inp`, ANSYS `.cdb`, and Gmsh `.msh`/`.py`/`.geo`, enabled simultaneous multi-selection of Element + Line + Node groups alongside `"All (Show Full Mesh)"` with 3D node/line highlight overlays and optional `"Isolate Node Cells"`, kept the active stress/displacement field and Scalar Threshold filter (`#chk-thresh`) independent, and prevented clicking group chips from covering the 3D Viewer tab (`revealGroupInSource` opens only when visibly split or `Alt+Click`).
+- **Interactive Canvas Picking, Point Over Time, Slice Gizmo & Mesh Quality Controls**: Fixed exact WebGL canvas backing-scale hit coordinates (`canvas.width / rect.width`) with automatic `cellPicker` nearest-vertex fallback and crosshair cursor for **Probe**, **Measure**, **Plot Over Line (Picked A→B)**, **Point Over Time** (now supporting direct mesh clicks and automatic lazy PVD multi-timestep prefetching), replaced the distracting 10×10 cyan slice checkerboard with a minimal `1×1` bounding frame (`Slice/Clip Active` neutral badge), and made `"Isolate Bad SICN"` actionable on healthy meshes via `"Isolate Worst 15%"`.
+
 ## [0.1.3] - 2026-12-26
 
 ### Added
