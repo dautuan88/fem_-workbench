@@ -57,6 +57,8 @@ def probe_environment() -> dict[str, Any]:
     return {
         "pythonExecutable": sys.executable,
         "pythonVersion": sys.version.split()[0],
+        "pythonVersionOk": sys.version_info >= (3, 10),
+        "minPythonVersion": "3.10",
         "packages": packages,
         "executables": executables,
         "fenicsxReady": bool(packages["dolfinx"]["installed"]),

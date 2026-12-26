@@ -255,7 +255,8 @@ class FemWebviewApp {
   private groupMetaByKey = new Map<string, FwbGroupMeta>();
 
   // VTK pipeline objects
-  private grw!: ReturnType<typeof vtkGenericRenderWindow.newInstance>;
+  private webglFailed = false;
+  private grw?: ReturnType<typeof vtkGenericRenderWindow.newInstance>;
   private polyData = vtkPolyData.newInstance();
   private mapper = vtkMapper.newInstance();
   private actor = vtkActor.newInstance();
@@ -576,9 +577,25 @@ class FemWebviewApp {
   }
 
   private initVtk(): void {
-    this.grw = vtkGenericRenderWindow.newInstance({ background: [0.06, 0.09, 0.16] });
-    this.grw.setContainer(this.elViewport);
-    this.grw.resize();
+    try {
+      const probe = document.createElement('canvas');
+      const hasWebGl = Boolean(
+        probe.getContext('webgl2') || probe.getContext('webgl') || probe.getContext('experimental-webgl')
+      );
+      if (!hasWebGl) {
+        throw new Error('WebGL context unavailable on host/VDI GPU driver');
+      }
+      const grw = vtkGenericRenderWindow.newInstance({ background: [0.06, 0.09, 0.16] });
+      grw.setContainer(this.elViewport);
+      grw.resize();
+      this.grw = grw;
+    } catch (err) {
+      this.webglFailed = true;
+      this.grw = undefined;
+      const details = err instanceof Error ? err.message : String(err);
+      this.showError('WebGL context unavailable on host/VDI GPU driver', details);
+      return;
+    }
 
     const renderer = this.grw.getRenderer();
 
@@ -759,7 +776,7 @@ class FemWebviewApp {
     interactor.onEndInteraction(() => this.applyOrbitLod(false));
 
     const ro = new ResizeObserver(() => {
-      this.grw.resize();
+      this.resizeViewport();
       this.compareGrw?.resize();
       this.updateMinMaxPinsScreenPos();
     });
@@ -768,6 +785,7 @@ class FemWebviewApp {
 
   private applyMousePreset(preset: MousePreset): void {
     this.mousePreset = preset;
+    if (this.webglFailed || !this.grw) return;
     const style = vtkInteractorStyleManipulator.newInstance();
     if (preset === 'gmsh') {
       style.addMouseManipulator(vtkMouseCameraTrackballRotateManipulator.newInstance({ button: 1 }));
@@ -870,14 +888,14 @@ class FemWebviewApp {
     this.elRoot.classList.toggle('focus-hud', this.focusHud);
     this.elBtnExitFocus.classList.toggle('hidden', !this.focusHud);
     document.getElementById('btn-focus-hud')?.classList.toggle('active', this.focusHud);
-    setTimeout(() => this.grw.resize(), 15);
+    setTimeout(() => this.resizeViewport(), 15);
   }
 
   private bindEvents(): void {
     document.getElementById('btn-toggle-sidebar')?.addEventListener('click', () => {
       this.elSidebar.classList.toggle('collapsed');
       this.elSidebarResizer.classList.toggle('hidden', this.elSidebar.classList.contains('collapsed'));
-      setTimeout(() => this.grw.resize(), 10);
+      setTimeout(() => this.resizeViewport(), 10);
     });
     document.getElementById('btn-focus-hud')?.addEventListener('click', () => this.toggleFocusHud());
     this.elBtnExitFocus.addEventListener('click', () => this.toggleFocusHud(false));
@@ -899,7 +917,7 @@ class FemWebviewApp {
       const onMove = (m: PointerEvent) => {
         const nextW = Math.max(220, Math.min(window.innerWidth * 0.52, m.clientX));
         this.elSidebar.style.width = `${nextW}px`;
-        this.grw.resize();
+        this.resizeViewport();
       };
       const onUp = () => {
         this.elSidebarResizer.classList.remove('dragging');
@@ -1027,7 +1045,7 @@ class FemWebviewApp {
         this.measurePts = [];
         this.measureActor.setVisibility(false);
         this.elMeasureCard.classList.add('hidden');
-        this.grw.getRenderWindow().render();
+        this.renderViewport();
       }
       syncPickCursor();
     });
@@ -1057,9 +1075,9 @@ class FemWebviewApp {
       this.elChartDrawer.classList.toggle('hidden', !this.plotLineEnabled);
       this.pickLineActor.setVisibility(this.plotLineEnabled && this.plotAxis === 'picked' && this.pickedLinePts.length === 2);
       syncPickCursor();
-      this.grw.resize();
+      this.resizeViewport();
       if (this.plotLineEnabled) this.updatePlotOverLine();
-      else this.grw.getRenderWindow().render();
+      else this.renderViewport();
     });
     document.getElementById('btn-close-chart')?.addEventListener('click', () => {
       this.plotLineEnabled = false;
@@ -1067,8 +1085,8 @@ class FemWebviewApp {
       this.elChartDrawer.classList.add('hidden');
       this.pickLineActor.setVisibility(false);
       syncPickCursor();
-      this.grw.resize();
-      this.grw.getRenderWindow().render();
+      this.resizeViewport();
+      this.renderViewport();
     });
     this.elPlotAxis.addEventListener('change', () => {
       this.plotAxis = this.elPlotAxis.value as typeof this.plotAxis;
@@ -1077,7 +1095,7 @@ class FemWebviewApp {
         this.elChartTitle.textContent = 'Plot Over Line (Click Point A then Point B on 3D mesh)';
         this.elChartSvg.innerHTML = '';
         this.pickLineActor.setVisibility(false);
-        this.grw.getRenderWindow().render();
+        this.renderViewport();
       } else {
         this.pickLineActor.setVisibility(this.plotLineEnabled && this.plotAxis === 'picked' && this.pickedLinePts.length === 2);
         this.updatePlotOverLine();
@@ -1138,7 +1156,7 @@ class FemWebviewApp {
       this.comparePayload = null;
       this.elComparePane.classList.add('hidden');
       document.getElementById('btn-compare')?.classList.remove('active');
-      setTimeout(() => this.grw.resize(), 15);
+      setTimeout(() => this.resizeViewport(), 15);
     });
     this.elChkCompareLink.addEventListener('change', () => {
       this.compareLinkCamera = this.elChkCompareLink.checked;
@@ -1156,12 +1174,12 @@ class FemWebviewApp {
     this.elChkElgaCloud.addEventListener('change', () => {
       this.elgaCloudEnabled = this.elChkElgaCloud.checked;
       this.updateElgaCloudPipeline();
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     });
     this.elChkOutline.addEventListener('change', () => {
       this.outlineEnabled = this.elChkOutline.checked;
       this.outlineActor.setVisibility(this.outlineEnabled);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     });
 
     document.getElementById('sel-repr')?.addEventListener('change', (e) => {
@@ -1172,7 +1190,7 @@ class FemWebviewApp {
     document.getElementById('rng-opacity')?.addEventListener('input', (e) => {
       this.opacity = parseFloat((e.target as HTMLInputElement).value);
       this.actor.getProperty().setOpacity(this.opacity);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     });
 
     this.elShrinkRange.addEventListener('input', () => {
@@ -1188,8 +1206,8 @@ class FemWebviewApp {
         navy: [0.03, 0.07, 0.18],
         light: [0.97, 0.98, 0.99],
       };
-      this.grw.getRenderer().setBackground(...bgMap[this.bgMode]);
-      this.grw.getRenderWindow().render();
+      this.grw?.getRenderer().setBackground(...bgMap[this.bgMode]);
+      this.renderViewport();
     });
 
     this.elMousePreset.addEventListener('change', () => {
@@ -1244,7 +1262,7 @@ class FemWebviewApp {
       this.axesEnabled = !this.axesEnabled;
       btnAxes.classList.toggle('active', this.axesEnabled);
       this.orientationWidget?.setEnabled(this.axesEnabled);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     });
 
     this.elFieldSelect.addEventListener('change', () => {
@@ -1530,12 +1548,12 @@ class FemWebviewApp {
     this.elChkCadCurves.addEventListener('change', () => {
       this.showCadCurves = this.elChkCadCurves.checked;
       this.cadLinesActor.setVisibility(this.showCadCurves && this.cadLinesPolyData.getNumberOfLines() > 0);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     });
     this.elChkCadPoints.addEventListener('change', () => {
       this.showCadPoints = this.elChkCadPoints.checked;
       this.cadPtsActor.setVisibility(this.showCadPoints && this.cadPtsPolyData.getNumberOfPoints() > 0);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     });
     document.getElementById('btn-gmsh-q-sicn')?.addEventListener('click', () => {
       this.selectFieldByName('Quality_SICN');
@@ -1554,13 +1572,13 @@ class FemWebviewApp {
         return;
       }
       this.freeEdgesActor.setVisibility(this.freeEdgesEnabled && this.freeEdgesPolyData.getNumberOfLines() > 0);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     });
     this.elChkBcSymbols.addEventListener('change', () => {
       this.showBcSymbols = this.elChkBcSymbols.checked;
       this.bcPtsActor.setVisibility(this.showBcSymbols && this.bcPtsPolyData.getNumberOfPoints() > 0);
       this.loadGlyphActor.setVisibility(this.showBcSymbols && this.loadGlyphPolyData.getNumberOfPoints() > 0);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     });
     this.elBtnIsolateBadQ.addEventListener('click', () => {
       const ts = this.resolveStepData(this.activeStep)?.ts;
@@ -1637,7 +1655,8 @@ class FemWebviewApp {
       const scaleY = canvas && rect.height > 0 ? canvas.height / rect.height : window.devicePixelRatio || 1;
       const x = (ev.clientX - rect.left) * scaleX;
       const y = (rect.height - (ev.clientY - rect.top)) * scaleY;
-      const renderer = this.grw.getRenderer();
+      const renderer = this.grw?.getRenderer();
+      if (!renderer || this.webglFailed) return;
 
       if (wantPickCad) {
         this.cellPicker.setPickFromList(true);
@@ -1741,7 +1760,7 @@ class FemWebviewApp {
           this.measureActor.setVisibility(false);
           this.elMeasureCard.classList.remove('hidden');
           this.elMeasureCard.textContent = `A = (${pos.map((v) => formatNum(v)).join(', ')}) — Click Point B...`;
-          this.grw.getRenderWindow().render();
+          this.renderViewport();
         } else {
           const [a, b] = this.measurePts;
           const dx = b[0] - a[0];
@@ -1756,7 +1775,7 @@ class FemWebviewApp {
           this.elMeasureCard.innerHTML =
             `<strong>d = ${formatNum(dist)}</strong><br/>` +
             `dx=${formatNum(dx)} dy=${formatNum(dy)} dz=${formatNum(dz)}`;
-          this.grw.getRenderWindow().render();
+          this.renderViewport();
         }
         return;
       }
@@ -1767,7 +1786,7 @@ class FemWebviewApp {
         if (this.pickedLinePts.length === 1) {
           this.pickLineActor.setVisibility(false);
           this.elChartTitle.textContent = `Point A (${pos.map((v) => formatNum(v)).join(', ')}) set — Click Point B...`;
-          this.grw.getRenderWindow().render();
+          this.renderViewport();
         } else {
           const [a, b] = this.pickedLinePts;
           this.pickLineSource.setPoint1(a[0], a[1], a[2]);
@@ -1775,7 +1794,7 @@ class FemWebviewApp {
           this.pickLineSource.update();
           this.pickLineActor.setVisibility(true);
           this.updatePlotOverLine();
-          this.grw.getRenderWindow().render();
+          this.renderViewport();
         }
         return;
       }
@@ -1874,6 +1893,7 @@ class FemWebviewApp {
   }
 
   private showStatus(text: string, progress?: number, cancellable = false): void {
+    if (this.webglFailed) return;
     this.elStatusOverlay.classList.remove('hidden');
     const pct = progress !== undefined ? Math.max(0, Math.min(100, progress)) : null;
     this.elStatusOverlay.innerHTML = `
@@ -1890,6 +1910,7 @@ class FemWebviewApp {
   }
 
   private showError(msg: string, details?: string): void {
+    if (this.webglFailed && !/webgl/i.test(msg)) return;
     this.elStatusOverlay.classList.remove('hidden');
     const guide = getDiagnosticGuide(msg, details);
     if (guide) {
@@ -1941,7 +1962,16 @@ class FemWebviewApp {
   }
 
   private hideStatus(): void {
+    if (this.webglFailed) return;
     this.elStatusOverlay.classList.add('hidden');
+  }
+
+  private renderViewport(): void {
+    if (!this.webglFailed) this.grw?.getRenderWindow().render();
+  }
+
+  private resizeViewport(): void {
+    if (!this.webglFailed) this.grw?.resize();
   }
 
   private escapeHtml(s: string): string {
@@ -2660,7 +2690,7 @@ class FemWebviewApp {
   }
 
   private applyActiveStep(resetCameraFlag: boolean): void {
-    if (!this.payload) return;
+    if (!this.payload || this.webglFailed) return;
     const baseTs = this.payload.header.timesteps[this.activeStep];
     if (!baseTs) return;
     const stepCtx = this.getCurrentStepTs();
@@ -2961,7 +2991,7 @@ class FemWebviewApp {
     if (resetCameraFlag) {
       this.resetCamera();
     } else {
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
     }
     this.updateMinMaxPinsScreenPos();
   }
@@ -2970,7 +3000,7 @@ class FemWebviewApp {
     const stepCtx = this.getCurrentStepTs();
     if (!this.glyphEnabled || !stepCtx || !this.glyphFieldName) {
       this.glyphActor.setVisibility(false);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
       return;
     }
 
@@ -3019,7 +3049,7 @@ class FemWebviewApp {
 
     this.glyphMapper.setScaleFactor(this.glyphScale);
     this.glyphActor.setVisibility(true);
-    this.grw.getRenderWindow().render();
+    this.renderViewport();
   }
 
   private updatePlotOverLine(): void {
@@ -3135,7 +3165,7 @@ class FemWebviewApp {
       prop.setEdgeVisibility(false);
     }
     prop.setOpacity(this.opacity);
-    this.grw.getRenderWindow().render();
+    this.renderViewport();
   }
 
   private applySlicePipeline(): void {
@@ -3156,7 +3186,7 @@ class FemWebviewApp {
       this.mapper.setInputData(this.polyData);
       const nPolys = this.polyData.getNumberOfPolys();
       this.actor.getProperty().setLineWidth(nPolys > 5000 ? 1.0 : 1.5);
-      this.grw.getRenderWindow().render();
+      this.renderViewport();
       return;
     }
 
@@ -3176,7 +3206,7 @@ class FemWebviewApp {
       this.mapper.setInputData(this.cutter.getOutputData());
       this.actor.getProperty().setLineWidth(4.0);
     }
-    this.grw.getRenderWindow().render();
+    this.renderViewport();
   }
 
   private renderQualityHistogram(hist: ReturnType<typeof computeHistogramBins>): void {
@@ -3190,7 +3220,7 @@ class FemWebviewApp {
       return;
     }
     const rect = this.elViewport.getBoundingClientRect();
-    if (rect.width <= 1 || rect.height <= 1) return;
+    if (rect.width <= 1 || rect.height <= 1 || !this.grw || this.webglFailed) return;
     const aspect = rect.width / rect.height;
     const renderer = this.grw.getRenderer();
 
@@ -3211,10 +3241,10 @@ class FemWebviewApp {
   }
 
   private collectViewBookmark(): ViewBookmark {
-    const cam = this.grw.getRenderer().getActiveCamera();
-    const pos = cam.getPosition();
-    const fp = cam.getFocalPoint();
-    const vu = cam.getViewUp();
+    const cam = !this.webglFailed ? this.grw?.getRenderer().getActiveCamera() : undefined;
+    const pos = cam ? cam.getPosition() : ([0, 0, 1] as [number, number, number]);
+    const fp = cam ? cam.getFocalPoint() : ([0, 0, 0] as [number, number, number]);
+    const vu = cam ? cam.getViewUp() : ([0, 1, 0] as [number, number, number]);
     return {
       version: 1,
       activeFieldName: this.activeFieldName,
@@ -3307,7 +3337,7 @@ class FemWebviewApp {
         navy: [0.03, 0.07, 0.18],
         light: [0.97, 0.98, 0.99],
       };
-      this.grw.getRenderer().setBackground(...bgMap[this.bgMode]);
+      this.grw?.getRenderer().setBackground(...bgMap[this.bgMode]);
       this.applyMousePreset(bm.mousePreset);
       this.elMousePreset.value = bm.mousePreset;
       this.axesEnabled = bm.axesEnabled;
@@ -3330,7 +3360,7 @@ class FemWebviewApp {
       this.sliceFlip = bm.sliceFlip;
       this.elSliceFlip.checked = bm.sliceFlip;
 
-      if (bm.camera) {
+      if (bm.camera && this.grw && !this.webglFailed) {
         const renderer = this.grw.getRenderer();
         const cam = renderer.getActiveCamera();
         cam.setPosition(...bm.camera.position);
@@ -3352,6 +3382,7 @@ class FemWebviewApp {
   }
 
   private async exportScreenshotPng(mode: '1x' | 'report' | 'transparent'): Promise<void> {
+    if (!this.grw || this.webglFailed) return;
     const renderer = this.grw.getRenderer();
     const rw = this.grw.getRenderWindow();
     const prevBg = renderer.getBackground();
@@ -3458,12 +3489,13 @@ class FemWebviewApp {
   }
 
   private resetCamera(): void {
+    if (!this.grw || this.webglFailed) return;
     const renderer = this.grw.getRenderer();
     renderer.resetCamera();
     renderer.resetCameraClippingRange();
     this.orientationWidget?.updateMarkerOrientation();
     this.syncCompareCameraFromPrimary();
-    this.grw.getRenderWindow().render();
+    this.renderViewport();
   }
 
   private computeGlobalScalarRange(fieldName: string, compMode: string): [number, number] {
@@ -3486,6 +3518,7 @@ class FemWebviewApp {
   }
 
   private setCameraPreset(view: string): void {
+    if (!this.grw || this.webglFailed) return;
     const renderer = this.grw.getRenderer();
     const cam = renderer.getActiveCamera();
     const visB = renderer.computeVisiblePropBounds();
@@ -3531,7 +3564,7 @@ class FemWebviewApp {
     renderer.resetCameraClippingRange();
     this.orientationWidget?.updateMarkerOrientation();
     this.syncCompareCameraFromPrimary();
-    this.grw.getRenderWindow().render();
+    this.renderViewport();
   }
 
   private stepDelta(delta: number, isAutoPlay = false): void {
@@ -3916,7 +3949,7 @@ class FemWebviewApp {
     this.elCompareTitle.textContent = `Compare: ${fname}`;
     this.ensureCompareVtk();
     setTimeout(() => {
-      this.grw.resize();
+      this.resizeViewport();
       this.compareGrw?.resize();
       this.renderCompareView();
       this.compareGrw?.getRenderer().resetCamera();
@@ -3926,7 +3959,7 @@ class FemWebviewApp {
   }
 
   private syncCompareCameraFromPrimary(): void {
-    if (!this.compareVisible || !this.compareLinkCamera || !this.compareGrw || this.isSyncingCompareCam) return;
+    if (!this.compareVisible || !this.compareLinkCamera || !this.compareGrw || !this.grw || this.webglFailed || this.isSyncingCompareCam) return;
     this.isSyncingCompareCam = true;
     try {
       const camA = this.grw.getRenderer().getActiveCamera();

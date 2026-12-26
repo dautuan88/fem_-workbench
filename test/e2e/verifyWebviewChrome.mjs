@@ -365,12 +365,20 @@ async function main() {
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/html' });
+    const noWebgl = (req.url || '').includes('nowebgl=1');
     res.end(`<!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8" />
   <link rel="stylesheet" href="/webview.css" />
   <script>
+    ${noWebgl ? `(() => {
+      const orig = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+        if (typeof type === 'string' && /webgl/i.test(type)) return null;
+        return orig.call(this, type, ...args);
+      };
+    })();` : ''}
     window.__hostOutbound = [];
     window.acquireVsCodeApi = () => ({
       postMessage: (m) => window.__hostOutbound.push(m),
@@ -1127,6 +1135,48 @@ async function main() {
     assert.equal(cdp.consoleErrors.length, 0, `Console errors: ${cdp.consoleErrors.join('; ')}`);
     assert.equal(cdp.exceptions.length, 0, `Uncaught exceptions: ${cdp.exceptions.join('; ')}`);
     console.log('✔ Chrome WebGL E2E passed with 0 console errors and 0 uncaught exceptions.');
+
+    // Verify VDI WebGL-disabled mode: card persists after loadComplete & buttons cause 0 crashes
+    await cdp.call('Page.navigate', { url: `${pageUrl}?nowebgl=1` });
+    const waitNoWebgl = Date.now();
+    while (Date.now() - waitNoWebgl < 10000) {
+      try {
+        const hasCard = await cdp.evalJs(`Boolean(document.querySelector('.fw-diag-card'))`);
+        if (hasCard) break;
+      } catch {
+        // Navigation settling
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    await cdp.evalJs(`window.__streamFwb('vtu', 'cantilever_beam.vtu')`);
+    await cdp.evalJs(`new Promise((res, rej) => {
+      const t0 = Date.now();
+      const poll = () => {
+        const fn = document.getElementById('lbl-filename')?.textContent || '';
+        if (fn.includes('cantilever_beam.vtu')) return res(true);
+        if (Date.now() - t0 > 8000) return rej(new Error('VDI VTU metadata timeout'));
+        setTimeout(poll, 50);
+      };
+      poll();
+    })`);
+    const vdiCheck = await cdp.evalJs(`(() => {
+      document.getElementById('btn-toggle-sidebar')?.click();
+      document.getElementById('btn-reset-cam')?.click();
+      document.getElementById('btn-focus-hud')?.click();
+      document.querySelector('.cam-preset[data-view="x"]')?.click();
+      const ov = document.getElementById('status-overlay');
+      const card = ov?.querySelector('.fw-diag-card');
+      return {
+        hidden: ov?.classList.contains('hidden') ?? true,
+        cardText: card?.textContent || '',
+      };
+    })()`);
+    assert.equal(vdiCheck.hidden, false, 'WebGL diagnostic card was hidden after VTU load');
+    assert.ok(vdiCheck.cardText.includes('WebGL 3D Context Unavailable'), `Expected WebGL title, got: ${vdiCheck.cardText}`);
+    assert.ok(vdiCheck.cardText.includes('--use-angle=swiftshader'), 'Expected SwiftShader command in VDI card');
+    assert.equal(cdp.consoleErrors.length, 0, `VDI mode console errors: ${cdp.consoleErrors.join('; ')}`);
+    assert.equal(cdp.exceptions.length, 0, `VDI mode uncaught exceptions: ${cdp.exceptions.join('; ')}`);
+    console.log('✔ Chrome VDI WebGL-disabled mode verified: card persisted & 0 crashes across UI clicks.');
 
     cdp.ws.close();
   } finally {

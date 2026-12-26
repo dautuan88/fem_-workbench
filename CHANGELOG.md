@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6] - 2026-12-26
+
+### Hardened (Non-Latest OS, Python Floor, VDI WebGL, UTF-8 & 150s Watchdog Reliability)
+- **Windows UTF-8 & Non-Latest Python Floor (`src/backend/pythonBridge.ts`, `fem_workbench_core`)**: Set `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` on all spawned Python CLI/worker subprocesses; enforce `Python >= 3.10` during interpreter discovery (`resolvePythonPath`) and backend entrypoints (`check_python_version_floor` in `__init__.py`, `cli.py`, `worker.py`, plus `pythonVersionOk`/`minPythonVersion` in `probe_environment()`).
+- **VDI / Software GPU WebGL Context Guard & Diagnostics (`src/webview/index.ts`, `caeHelpers.ts`)**: Added non-crashing WebGL2/WebGL capability probing in `initVtk()` plus actionable `getDiagnosticGuide()` cards for WebGL/VDI context failures (`--use-angle=swiftshader`, `--ignore-gpu-blocklist`), Python `< 3.10`, and missing Linux `libglu1-mesa`/`libxrender1` runtime libraries.
+- **Expanded Compatibility CI Matrix & `<= 150s` Kaizen Watchdog Law (`.github/workflows/ci.yml`, `KAIZEN_RELEASE_LAW.md`, `PROJECT_RULES.md`)**: Added `ubuntu-22.04` LTS with Python `3.10`, Node `20`, and the declared VS Code `1.96.0` minimum Extension Host floor alongside `ubuntu-latest`, `macos-latest`, and `windows-latest`, bounded jobs with `timeout-minutes: 15`, and codified the `<= 150s` heartbeat monitoring rule.
+
 ## [0.1.5] - 2026-12-26
 
 ### Fixed (Live VS Code Axis Rotation & Cross-Format Group Multi-Selection)

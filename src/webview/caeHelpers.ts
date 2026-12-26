@@ -416,6 +416,41 @@ export function getDiagnosticGuide(message: string, details?: string): Diagnosti
       ],
     };
   }
+  if (/webgl|opengl|vdi gpu|getcontext\(['"]?webgl/i.test(combined)) {
+    return {
+      title: 'WebGL 3D Context Unavailable (VDI / GPU Driver)',
+      explanation:
+        'The 3D viewport could not acquire a WebGL/WebGL2 context (common on remote Citrix/RDP sessions, headless VMs, or blocklisted GPUs). Enable WebGL or launch VS Code with software Angle/SwiftShader.',
+      commands: [
+        { label: 'Launch VS Code with software SwiftShader WebGL', code: 'code --enable-webgl --use-angle=swiftshader' },
+        { label: 'Launch VS Code ignoring old GPU blocklist', code: 'code --enable-webgl --ignore-gpu-blocklist' },
+      ],
+    };
+  }
+  if (/requires python\s*>=?\s*3\.10|python\s*3\.[0-9]\b.*not supported/i.test(combined)) {
+    return {
+      title: 'Python >= 3.10 Runtime Required',
+      explanation:
+        'FEM Workbench Python backend requires Python 3.10 or newer (detected an older system Python). Select a Conda/venv Python 3.10+ interpreter.',
+      commands: [
+        { label: 'Create a Python 3.12 Conda environment', code: 'conda create -n fem-workbench python=3.12 numpy h5py gmsh -y' },
+        { label: 'Open FEM Workbench Environment Selector', code: 'FEM Workbench: Check FEM Environments' },
+      ],
+    };
+  }
+  if (/libglu\.so|libxrender\.so|libxft\.so|libfontconfig\.so|cannot open shared object file/i.test(combined)) {
+    return {
+      title: 'Missing Linux System Graphics Libraries',
+      explanation:
+        'Linux server / LTS desktops without GUI X11 libraries need OpenGL/X11 runtime packages for Gmsh or VTK.',
+      commands: [
+        {
+          label: 'Install Ubuntu / Debian headless graphics runtime',
+          code: 'sudo apt-get update && sudo apt-get install -y libglu1-mesa libxrender1 libxft2 libxcursor1 libxinerama1',
+        },
+      ],
+    };
+  }
   return null;
 }
 

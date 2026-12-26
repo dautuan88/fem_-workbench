@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from fem_workbench_core import worker
+from fem_workbench_core import check_python_version_floor, cli, worker
 
 
 def test_worker_lru_slice_load_and_stdin_eof(tmp_path: Path) -> None:
@@ -94,3 +94,56 @@ def test_worker_fd1_c_stdout_isolation_with_gmsh(tmp_path: Path) -> None:
     assert parsed[2]["ok"] is True
     assert out_gmsh.exists()
     assert "C-fd1 partial without newline" in proc.stderr
+
+
+def test_python_version_floor_probe_and_utf8_worker_roundtrip(tmp_path: Path) -> None:
+    """Enforce Python >= 3.10 floor, report probe compatibility metadata, and handle UTF-8 accented paths/groups."""
+    import os
+    import pytest
+
+    with pytest.raises(RuntimeError, match="requires Python >= 3.10"):
+        check_python_version_floor((3, 9, 18))
+    check_python_version_floor((3, 10, 0))
+
+    env_info = cli.probe_environment()
+    assert env_info["pythonVersionOk"] is True
+    assert env_info["minPythonVersion"] == "3.10"
+
+    utf8_vtu = tmp_path / "mô_hình_ống_thép.vtu"
+    utf8_vtu.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="3" NumberOfCells="1">
+      <Points>
+        <DataArray type="Float32" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 0 1 0</DataArray>
+      </Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">0 1 2</DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">3</DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">5</DataArray>
+      </Cells>
+      <PointData>
+        <DataArray type="Int32" Name="NSET_ĐẦU_ỐNG" format="ascii">1 0 1</DataArray>
+      </PointData>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>
+""",
+        encoding="utf-8",
+    )
+    out_fwb = tmp_path / "kết_quả.fwb"
+    req = {"id": "u1", "cmd": "load", "inputPath": str(utf8_vtu), "outPath": str(out_fwb)}
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "fem_workbench_core.worker"],
+        input=json.dumps(req, ensure_ascii=False) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=True,
+    )
+    resp = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert resp["ok"] is True
+    assert out_fwb.exists() and out_fwb.stat().st_size > 0

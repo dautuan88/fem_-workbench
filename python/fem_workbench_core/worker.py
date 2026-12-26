@@ -99,6 +99,8 @@ def main() -> int:
         pass
     os.dup2(2, 1)
     sys.stdout = sys.stderr
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")
     proto_out = os.fdopen(proto_fd, "w", encoding="utf-8", buffering=1)
     try:
         for raw_line in sys.stdin:

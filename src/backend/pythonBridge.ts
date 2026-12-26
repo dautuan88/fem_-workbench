@@ -103,18 +103,30 @@ export class PythonBridge implements vscode.Disposable {
 
     const candidates = await this.discoverPythonCandidates();
     if (candidates.length > 0) {
-      // Prefer a candidate that can import numpy + h5py or dolfinx if quickly found
-      for (const cand of candidates) {
-        try {
-          await execFileAsync(cand.pythonPath, ['-c', 'import numpy, h5py'], { timeout: 3000 });
-          this.cachedResolvedPython = cand.pythonPath;
-          return cand.pythonPath;
-        } catch {
-          // Try next
-        }
-      }
-      this.cachedResolvedPython = candidates[0].pythonPath;
-      return candidates[0].pythonPath;
+      const probed = await Promise.all(
+        candidates.map(async (cand) => {
+          try {
+            const { stdout } = await execFileAsync(
+              cand.pythonPath,
+              [
+                '-c',
+                "import sys, importlib.util as u; print(int(sys.version_info >= (3, 10)), int(u.find_spec('numpy') is not None and u.find_spec('h5py') is not None))",
+              ],
+              { timeout: 2500 }
+            );
+            const [verOk, depsOk] = stdout.trim().split(/\s+/);
+            return { cand, verOk: verOk === '1', depsOk: depsOk === '1' };
+          } catch {
+            return { cand, verOk: false, depsOk: false };
+          }
+        })
+      );
+      const best =
+        probed.find((p) => p.verOk && p.depsOk)?.cand ??
+        probed.find((p) => p.verOk)?.cand ??
+        candidates[0];
+      this.cachedResolvedPython = best.pythonPath;
+      return best.pythonPath;
     }
     return process.platform === 'win32' ? 'python' : 'python3';
   }
@@ -218,6 +230,8 @@ export class PythonBridge implements vscode.Disposable {
       ...process.env,
       PYTHONPATH: existing ? `${pyRoot}${path.delimiter}${existing}` : pyRoot,
       PYTHONUNBUFFERED: '1',
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
       ...(abaqusPath ? { FEM_ABAQUS_PATH: abaqusPath } : {}),
     };
   }

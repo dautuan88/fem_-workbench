@@ -1036,3 +1036,17 @@ test('REX regression (v0.1.5): Pure-TS VTU/PVTU extracts & merges Node+Element+L
   assert.equal(cantGroups.some((g) => g.kind === 'line'), true);
   assert.equal(cantGroups.some((g) => g.kind === 'node'), true);
 });
+
+test('Compatibility hardening (v0.1.6): WebGL/VDI, Python < 3.10, and Linux libGLU diagnostic guides', () => {
+  const webgl = getDiagnosticGuide('WebGL context unavailable on host/VDI GPU driver', 'webgl2 null');
+  assert.ok(webgl && /WebGL 3D Context Unavailable/i.test(webgl.title));
+  assert.ok(webgl.commands.some((c) => c.code.includes('--use-angle=swiftshader')));
+  assert.ok(webgl.commands.some((c) => c.code.includes('--ignore-gpu-blocklist')));
+
+  const pyFloor = getDiagnosticGuide('FEM Workbench Python backend requires Python >= 3.10 (detected 3.9.18).');
+  assert.ok(pyFloor && /Python >= 3\.10 Runtime Required/i.test(pyFloor.title));
+
+  const libGlu = getDiagnosticGuide('ImportError: libGLU.so.1: cannot open shared object file: No such file or directory');
+  assert.ok(libGlu && /Missing Linux System Graphics Libraries/i.test(libGlu.title));
+  assert.ok(libGlu.commands.some((c) => c.code.includes('libglu1-mesa')));
+});

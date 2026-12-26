@@ -10,7 +10,7 @@ Every release (`patch`, `minor`, or `major`) of **FEM Workbench** MUST follow th
 
 ## 1. Plan — First-Principles Design & Boundary Audit
 - Read affected files before modifying code.
-- Explicitly design for all OS matrices (`win32`, `darwin`, `linux`), unactivated Conda/venv paths, Workspace vs Workspace-less sessions, Remote SSH (`.fwb` binary buffers), and **Visualizer-Only** corporate machines without admin rights or solvers.
+- Explicitly design for all OS & runtime compatibility matrices (`win32`, `darwin`, `linux` including non-`-latest` LTS distros such as `ubuntu-22.04`, Python `>= 3.10` floor, VS Code `>= 1.96.0` API floor, non-UTF-8 Windows locale via `PYTHONUTF8=1`, and headless/VDI hosts without WebGL), unactivated Conda/venv paths, Workspace vs Workspace-less sessions, Remote SSH (`.fwb` binary buffers), and **Visualizer-Only** corporate machines without admin rights or solvers.
 
 ## 2. Do — Clean-Room MIT & Minimal-Friction Implementation
 - Maintain clean-room MIT boundaries (never copy GPL code).
@@ -44,9 +44,9 @@ Whenever a defect is uncovered during live VS Code testing, field usage (`REX`),
 Never treat a release as finished right after `git push`, `vsce publish`, or a quick smoke check. **Verification MUST run continuously before AND after every new release**:
 
 1. Confirm clean working tree (`git status --short` empty, zero `._*` or untracked `.vsix`).
-2. Wait for 3-OS GitHub Actions CI (`windows-latest`, `macos-latest`, `ubuntu-latest`) to finish `success`.
-3. Tag `vX.Y.Z` -> create GitHub Release -> wait for `Publish Extension` OIDC workflow to log `Published ... vX.Y.Z.`.
-4. Query Marketplace gallery API until the new version flips to validated (`flags === 1`).
+2. Wait for the full cross-platform & compatibility GitHub Actions CI matrix (`windows-latest`, `macos-latest`, `ubuntu-latest`, and `ubuntu-22.04` LTS with Python `3.10` + VS Code `1.96.0` floor) to finish `success`, checking progress via **`<= 150s` Watchdog / Heartbeat intervals** so no CI, Docker/solver, or publish step ever hangs silently.
+3. Tag `vX.Y.Z` -> create GitHub Release -> wait for `Publish Extension` OIDC workflow to log `Published ... vX.Y.Z.` (heartbeat check every `<= 150s`).
+4. Query Marketplace gallery API every **`<= 150s`** until the new version flips to validated (`flags === 1`).
 5. **Mandatory Post-Release Full Live E2E (On Fresh Marketplace Install)**:
    - Force-install directly from Marketplace (`code --install-extension dautuan88.fem-workbench --force`).
    - Run the **full** live VS Code suite (`FEM_USE_INSTALLED=1 FEM_REQUIRE_LIVE_SOLVERS=1 npm run test:live-vscode`) against the published extension — exercising **all buttons, all newly shipped UI flows (Walkthrough steps/images/buttons, menus), real solvers, and real `.rmed`/`.vtu` datasets**, plus HTTP verification of public Marketplace/GitHub image & video URLs (`200 OK`) and visual screenshot inspection.
