@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
+import { getCondaEnvPythonPath, getCondaSearchBaseDirs } from '../solvers/onboardingHelpers.js';
 import { EnvironmentProbe, GmshRemeshOptions } from '../types/fem.js';
 
 const execFileAsync = promisify(execFile);
@@ -121,25 +122,16 @@ export class PythonBridge {
       const { stdout } = await execFileAsync('conda', ['env', 'list', '--json'], { timeout: 4000 });
       const parsed = JSON.parse(stdout) as { envs?: string[] };
       for (const envDir of parsed.envs ?? []) {
-        const bin =
-          process.platform === 'win32'
-            ? path.join(envDir, 'python.exe')
-            : path.join(envDir, 'bin', 'python');
-        await add(bin, `Conda (${path.basename(envDir)})`, 'conda');
+        await add(getCondaEnvPythonPath(envDir), `Conda (${path.basename(envDir)})`, 'conda');
       }
     } catch {
-      // Conda CLI not installed; check common Conda locations
+      // Conda CLI not installed; check common Conda locations across Windows/macOS/Linux
       const home = os.homedir();
-      for (const base of [
-        path.join(home, 'miniconda3', 'envs'),
-        path.join(home, 'anaconda3', 'envs'),
-        path.join(home, 'mambaforge', 'envs'),
-        '/opt/conda/envs',
-      ]) {
+      for (const base of getCondaSearchBaseDirs(home)) {
         try {
           const dirs = await fs.readdir(base);
           for (const d of dirs) {
-            await add(path.join(base, d, 'bin', 'python'), `Conda (${d})`, 'conda');
+            await add(getCondaEnvPythonPath(path.join(base, d)), `Conda (${d})`, 'conda');
           }
         } catch {
           // Directory absent

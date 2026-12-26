@@ -47,9 +47,12 @@ def probe_environment() -> dict[str, Any]:
     for cmd in ("mpirun", "mpiexec", "run_aster", "as_run", "cave", "docker", "gmsh", "paraview", "abaqus"):
         found = shutil.which(cmd)
         if not found:
-            sibling = py_bin_dir / (f"{cmd}.exe" if sys.platform == "win32" else cmd)
-            if sibling.exists() and sibling.is_file():
-                found = str(sibling)
+            candidates = [f"{cmd}.exe", f"{cmd}.bat", f"{cmd}.cmd"] if sys.platform == "win32" else [cmd]
+            for cand_name in candidates:
+                sibling = py_bin_dir / cand_name
+                if sibling.exists() and sibling.is_file():
+                    found = str(sibling)
+                    break
         executables[cmd] = found
     return {
         "pythonExecutable": sys.executable,

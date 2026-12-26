@@ -39,3 +39,22 @@ New user-facing commands, workflows, or file formats added to the extension MUST
 - **Never fabricate metrics, solver outputs, benchmarks, or test results.** Only state exact numbers, symbol names, file paths, and pass/fail counts directly observed in tool output after the final edit.
 - **Never swallow parse, conversion, or WebGL rendering errors silently** (`catch {}` returning fake empty success). Surface clear diagnostics or actionable remediation guidance instead.
 - **Maintain clean-room MIT boundaries**: never copy GPL source code (such as `vs-code-aster`); keep integrations strictly clean-room via schemas, CLI invocations, and public VS Code APIs.
+
+---
+
+## 4. Cross-Platform Architecture & OS Solver Support Matrix
+
+AI agents and contributors MUST design, test, and document features accurately across **Linux**, **macOS (Intel & Apple Silicon)**, and **Windows**:
+
+| Component | Linux | macOS (Intel / ARM64) | Windows |
+|---|---|---|---|
+| **Extension UI & Pure-TS Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, editors) | Native | Native | Native |
+| **Python Core (`numpy`, `h5py`) & `gmsh` wheel** | Native | Native | Native |
+| **FEniCSx (`dolfinx`)** | Native (`conda` / Docker) | Native (`conda-forge` / Docker) | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** (no official Windows native `dolfinx` build) |
+| **Code_Aster (`run_aster`)** | Native (`Salome-Meca` / `conda-forge`) | Via **Docker** (`--platform linux/amd64`) or **Remote SSH** | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |
+
+Mandatory implementation & verification rules for cross-platform safety:
+1. Never assume POSIX-only Conda/venv layout (`bin/python`): support `win32` venv (`Scripts\\python.exe`) and Conda root `python.exe`, check `AppData\\Local` / `ProgramData` / `miniforge3` / `/opt/anaconda3`, check Windows `.exe`/`.bat`/`.cmd` runner wrappers, and normalize `\\` relative paths inside `.pvd`/`.pvtu` XML manifests.
+2. Never hardcode `python3` in cross-platform npm scripts or node helpers without checking `.venv\\Scripts\\python.exe` and `process.platform === 'win32'`.
+3. Keep GitHub Actions CI matrix running across `ubuntu-latest`, `macos-latest`, and `windows-latest`, using PowerShell-safe single-command steps / Node/Python scripts (never POSIX-only `VAR=val cmd` or `rm -f` in shared `ci.yml` steps).
+

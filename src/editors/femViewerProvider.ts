@@ -7,6 +7,7 @@ import { encodeFwb1 } from '../parsers/fwbCodec.js';
 import { parsePvdEntries, parsePvtuPieces } from '../parsers/pvdParser.js';
 import { mergeParsedTimesteps, parseVtkFileBuffer } from '../parsers/vtkParser.js';
 import { EnvironmentOnboardingManager } from '../solvers/environmentOnboarding.js';
+import { normalizeVtkRelativePath } from '../solvers/onboardingHelpers.js';
 import {
   GmshRemeshOptions,
   HostToWebviewMessage,
@@ -756,9 +757,10 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       const timesteps: ParsedTimestepInput[] = [];
       const warnings: string[] = [];
       for (const entry of entries) {
-        const targetUri = vscode.Uri.joinPath(pvdDir, entry.file);
+        const relNorm = normalizeVtkRelativePath(entry.file);
+        const targetUri = vscode.Uri.joinPath(pvdDir, relNorm);
         try {
-          const parsed = entry.file.toLowerCase().endsWith('.pvtu')
+          const parsed = relNorm.toLowerCase().endsWith('.pvtu')
             ? await this.parsePvtuPureTs(targetUri)
             : parseVtkFileBuffer(await vscode.workspace.fs.readFile(targetUri), targetUri.fsPath);
           for (const ts of parsed.timesteps) {
@@ -814,7 +816,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     const parts: ParsedTimestepInput[] = [];
     const warnings: string[] = [];
     for (const rel of relPieces) {
-      const pieceUri = vscode.Uri.joinPath(baseDir, rel);
+      const pieceUri = vscode.Uri.joinPath(baseDir, normalizeVtkRelativePath(rel));
       const parsed = parseVtkFileBuffer(await vscode.workspace.fs.readFile(pieceUri), pieceUri.fsPath);
       parts.push(...parsed.timesteps);
       if (parsed.warnings) warnings.push(...parsed.warnings);

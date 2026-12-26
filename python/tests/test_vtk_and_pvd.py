@@ -315,3 +315,16 @@ def test_pvtu_mpi_merge_lagrange_cells_and_pvd_dedup(tmp_path: Path) -> None:
     assert "DEPL" in ts.fields
     assert ts.fields["DEPL"].num_tuples == 16
     assert float(ts.fields["DEPL"].data[:, 2].min()) == -2.0
+
+    # Verify Windows-style backslash relative paths in PVD/PVTU resolve cleanly on POSIX
+    sub = tmp_path / "ranks"
+    sub.mkdir()
+    _write_tetra_vtu_ascii(sub / "tet.vtu")
+    pvtu_bs = tmp_path / "bs.pvtu"
+    pvtu_bs.write_text(
+        '<VTKFile type="PUnstructuredGrid" version="1.0"><PUnstructuredGrid><Piece Source="ranks\\tet.vtu"/></PUnstructuredGrid></VTKFile>',
+        encoding="utf-8",
+    )
+    ds_bs = load_fem_dataset(pvtu_bs)
+    assert ds_bs.timesteps[0].num_volume_cells == 2
+    assert ds_bs.timesteps[0].num_surface_cells == 6

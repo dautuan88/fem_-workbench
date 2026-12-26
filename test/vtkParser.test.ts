@@ -33,7 +33,10 @@ import {
 import {
   detectMissingCapabilityKind,
   formatSetupGuideMarkdown,
+  getCondaEnvPythonPath,
+  getCondaSearchBaseDirs,
   getLocalVenvPaths,
+  normalizeVtkRelativePath,
   summarizeOperatingStatus,
 } from '../src/solvers/onboardingHelpers.js';
 import {
@@ -550,12 +553,26 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
   assert.equal(fullSolver.modeLabel, 'Solver Ready');
   assert.equal(fullSolver.codeAsterReady, true);
 
-  // 4. Honest Setup Guide Markdown generation
+  // 4. Honest Setup Guide Markdown generation (with OS support matrix)
   const guide = formatSetupGuideMarkdown(null, 'visualizer-only');
   assert.ok(guide.includes('FEM Workbench — Environment, Solver & Offline Visualizer Guide'));
-  assert.ok(guide.includes('Works Without IT / Admin Rights'));
+  assert.ok(guide.includes('Native on Windows, macOS & Linux'));
+  assert.ok(guide.includes('Windows requires WSL2'));
   assert.ok(guide.includes('https://fenicsproject.org/download/'));
   assert.ok(guide.includes('https://code-aster.org/'));
   assert.ok(guide.includes('https://gmsh.info/'));
   assert.ok(guide.includes('Remote - SSH'));
+
+  // 5. Cross-platform Conda paths & backslash relative VTK normalization
+  assert.equal(getCondaEnvPythonPath('C:\\Users\\alice\\miniconda3\\envs\\fem', 'win32'), 'C:\\Users\\alice\\miniconda3\\envs\\fem\\python.exe');
+  assert.equal(getCondaEnvPythonPath('/opt/anaconda3/envs/fem-dolfinx', 'darwin'), '/opt/anaconda3/envs/fem-dolfinx/bin/python');
+  const winBases = getCondaSearchBaseDirs('C:\\Users\\alice', 'win32', {
+    LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+    ProgramData: 'C:\\ProgramData',
+  });
+  assert.ok(winBases.some((b) => b.includes('AppData\\Local\\miniconda3\\envs')));
+  assert.ok(winBases.some((b) => b.includes('ProgramData\\anaconda3\\envs')));
+  const posixBases = getCondaSearchBaseDirs('/Users/alice', 'darwin', {});
+  assert.ok(posixBases.includes('/opt/anaconda3/envs'));
+  assert.equal(normalizeVtkRelativePath('results\\step_001.vtu '), 'results/step_001.vtu');
 });

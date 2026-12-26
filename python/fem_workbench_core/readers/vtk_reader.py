@@ -797,7 +797,7 @@ def read_pvtu(path: str | Path) -> FemDataset:
     sub_datasets: list[FemDataset] = []
     warnings: list[str] = []
     for rel in pieces:
-        target = (p.parent / rel).resolve()
+        target = (p.parent / rel.replace("\\", "/")).resolve()
         if not target.exists():
             warnings.append(f"Missing PVTU piece file: {target}")
             continue

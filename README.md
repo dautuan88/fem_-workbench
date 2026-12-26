@@ -128,6 +128,13 @@ FEM Workbench never requires solvers on your local laptop and **never installs p
 - **Status Bar Environment Hub** (bottom-right **`FEM: Visualizer Mode` / `FEM: Visualizer + Core` / `FEM: Solver Ready`**): Click at any time to switch between **`auto`** and **`visualizer-only`** (for locked corporate workstations without admin rights), point to an existing Conda/venv Python or Code_Aster/Docker wrapper script (`femWorkbench.codeAster.runner`), run **FEM Workbench: Setup Local Python & Gmsh (.venv — Opt-In)**, or open the built-in **Setup, Docker & Remote SSH Guide**.
 - Standalone Python backend setup (also reusable in **MegaPipe** or scripts):
 
+| Component | Linux | macOS (Intel / ARM64) | Windows |
+|---|---|---|---|
+| **Pure-TS Viewer & Editors** (`.vtu`/`.pvtu`/`.vtp`/`.vtk`/`.pvd`) | Native | Native | Native |
+| **Python Core (`numpy`, `h5py`) & `gmsh` wheel** | Native | Native | Native |
+| **FEniCSx (`dolfinx`)** | Native (`conda` / Docker) | Native (`conda-forge` / Docker) | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |
+| **Code_Aster (`run_aster`)** | Native (`Salome-Meca` / `conda-forge`) | Via **Docker** (`linux/amd64`) or **Remote SSH** | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |
+
 ```bash
 pip install -e "./python[dev]"
 ```

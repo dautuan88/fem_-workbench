@@ -23,7 +23,7 @@ def read_pvd(path: str | Path) -> FemDataset:
         if not rel_file:
             continue
         tval = float(ds.attrib.get("timestep", "0"))
-        target = (p.parent / rel_file).resolve()
+        target = (p.parent / rel_file.replace("\\", "/")).resolve()
         entries.append((tval, target))
 
     if not entries:

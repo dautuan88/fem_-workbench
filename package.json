@@ -413,7 +413,7 @@
     "watch": "node esbuild.js --watch",
     "check-types": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
     "test:ts": "node test/runTests.mjs",
-    "test:py": "node -e \"const fs=require('node:fs'); const py=fs.existsSync('.venv/bin/python')?'.venv/bin/python':(process.platform==='win32'?'python':'python3'); require('node:child_process').execFileSync(py, ['-m', 'pytest', 'python/tests', '-v'], { stdio: 'inherit', env: { ...process.env, PYTHONPATH: 'python' } })\"",
+    "test:py": "node -e \"const fs=require('node:fs'); const py=fs.existsSync('.venv/bin/python')?'.venv/bin/python':(fs.existsSync('.venv/Scripts/python.exe')?'.venv/Scripts/python.exe':(process.platform==='win32'?'python':'python3')); require('node:child_process').execFileSync(py, ['-m', 'pytest', 'python/tests', '-v'], { stdio: 'inherit', env: { ...process.env, PYTHONPATH: 'python' } })\"",
     "test:e2e": "node test/e2e/verifyWebviewChrome.mjs",
     "test:vscode": "node test/runExtensionHostTests.mjs",
     "test": "npm run check-types && npm run test:ts && npm run test:py",

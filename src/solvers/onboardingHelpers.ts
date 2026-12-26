@@ -46,6 +46,56 @@ export function getLocalVenvPaths(
   return { venvDir, pythonExecutable, targetKind };
 }
 
+export function getCondaEnvPythonPath(envDir: string, platform: string = process.platform): string {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  return platform === 'win32' ? p.join(envDir, 'python.exe') : p.join(envDir, 'bin', 'python');
+}
+
+export function getCondaSearchBaseDirs(
+  homeDir: string,
+  platform: string = process.platform,
+  envVars: Record<string, string | undefined> = process.env
+): string[] {
+  if (platform === 'win32') {
+    const p = path.win32;
+    const bases = [
+      p.join(homeDir, 'miniconda3', 'envs'),
+      p.join(homeDir, 'anaconda3', 'envs'),
+      p.join(homeDir, 'miniforge3', 'envs'),
+      p.join(homeDir, 'mambaforge', 'envs'),
+    ];
+    if (envVars.LOCALAPPDATA) {
+      bases.push(
+        p.join(envVars.LOCALAPPDATA, 'miniconda3', 'envs'),
+        p.join(envVars.LOCALAPPDATA, 'anaconda3', 'envs'),
+        p.join(envVars.LOCALAPPDATA, 'miniforge3', 'envs')
+      );
+    }
+    if (envVars.ProgramData) {
+      bases.push(
+        p.join(envVars.ProgramData, 'miniconda3', 'envs'),
+        p.join(envVars.ProgramData, 'anaconda3', 'envs')
+      );
+    }
+    return bases;
+  }
+
+  return [
+    path.posix.join(homeDir, 'miniconda3', 'envs'),
+    path.posix.join(homeDir, 'anaconda3', 'envs'),
+    path.posix.join(homeDir, 'miniforge3', 'envs'),
+    path.posix.join(homeDir, 'mambaforge', 'envs'),
+    '/opt/anaconda3/envs',
+    '/opt/miniconda3/envs',
+    '/opt/miniforge3/envs',
+    '/opt/conda/envs',
+  ];
+}
+
+export function normalizeVtkRelativePath(relPath: string): string {
+  return relPath.trim().replace(/\\/g, '/');
+}
+
 export function detectMissingCapabilityKind(
   errorMessage: string,
   fileExt?: string
@@ -154,11 +204,11 @@ export function formatSetupGuideMarkdown(
     '',
     '| Capability | Status | Works Without IT / Admin Rights? |',
     '|---|---|---|',
-    '| **Pure-TS 3D Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.comm`/`.export` editors) | ✅ Ready | **Yes — built into extension (Zero Python)** |',
-    `| **Python Core Backend** (\`.med\`, \`.rmed\`, \`.inp\`, \`.cdb\`, \`.xdmf\`, \`.npz\`, solid slice) | ${badge(status.pythonCoreReady)} | Yes via local user \`.venv\` (\`numpy\`, \`h5py\`) |`,
-    `| **Gmsh Desktop Studio** (live \`.geo\`, Python \`gmsh\`, \`.step\`, 1D/2D/3D meshing) | ${badge(status.gmshReady)} | Yes via local user \`.venv\` (\`gmsh\` pip wheel) |`,
-    `| **FEniCSx (DOLFINx + MPI)** | ${badge(status.fenicsxReady)} | Conda / Docker / **Remote SSH** recommended |`,
-    `| **Code_Aster** (\`run_aster\` / \`as_run\` / \`cave\`) | ${badge(status.codeAsterReady)} | Native Linux / Docker wrapper / **Remote SSH** recommended |`,
+    '| **Pure-TS 3D Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.comm`/`.export` editors) | ✅ Ready | **Yes — Native on Windows, macOS & Linux (Zero Python)** |',
+    `| **Python Core Backend** (\`.med\`, \`.rmed\`, \`.inp\`, \`.cdb\`, \`.xdmf\`, \`.npz\`, solid slice) | ${badge(status.pythonCoreReady)} | Native on Windows, macOS & Linux via user \`.venv\` |`,
+    `| **Gmsh Desktop Studio** (live \`.geo\`, Python \`gmsh\`, \`.step\`, 1D/2D/3D meshing) | ${badge(status.gmshReady)} | Native on Windows, macOS & Linux via pip \`gmsh\` wheel |`,
+    `| **FEniCSx (DOLFINx + MPI)** | ${badge(status.fenicsxReady)} | Native on Linux & macOS; **Windows requires WSL2 / Docker / Remote SSH** |`,
+    `| **Code_Aster** (\`run_aster\` / \`as_run\` / \`cave\`) | ${badge(status.codeAsterReady)} | Native on Linux; **Windows & macOS use Docker / WSL2 / Remote SSH** |`,
     '',
     '---',
     '',
