@@ -1024,6 +1024,10 @@ async function main() {
       await new Promise((r) => setTimeout(r, 120));
       const compareVisible = !document.getElementById('compare-pane')?.classList.contains('hidden');
       const hasCompareCanvas = Boolean(document.querySelector('#compare-viewport canvas'));
+      const stageRect = document.querySelector('.fw-viewport-stage')?.getBoundingClientRect();
+      const compareRect = document.getElementById('compare-pane')?.getBoundingClientRect();
+      const primaryStageW = stageRect ? stageRect.width : 0;
+      const comparePaneW = compareRect ? compareRect.width : 0;
 
       const chkDiff = document.getElementById('chk-compare-diff');
       chkDiff?.click();
@@ -1040,6 +1044,8 @@ async function main() {
         sentCompareReq,
         compareVisible,
         hasCompareCanvas,
+        primaryStageW,
+        comparePaneW,
         diffTitle,
         compareClosed,
       };
@@ -1052,6 +1058,7 @@ async function main() {
     assert.equal(loops23Check.sentCompareReq, true, 'Compare button should emit requestCompareFile');
     assert.equal(loops23Check.compareVisible, true, 'Compare pane should become visible on compare stream');
     assert.equal(loops23Check.hasCompareCanvas, true, 'Compare pane should render second WebGL canvas');
+    assert.ok(loops23Check.primaryStageW >= 200 && loops23Check.comparePaneW >= 200, `REX v0.1.8: Split Compare must balance Primary (${loops23Check.primaryStageW}px) and Compare (${loops23Check.comparePaneW}px) viewports`);
     assert.ok(loops23Check.diffTitle.includes('Diff (B−A)'), `Diff toggle should compute Diff (B−A), got: ${loops23Check.diffTitle}`);
     assert.equal(loops23Check.compareClosed, true, 'Close Compare button should hide compare pane');
 

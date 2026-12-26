@@ -178,8 +178,8 @@ body,
 
 .fw-viewport-stage {
   position: relative;
-  flex: 1;
-  min-width: 0;
+  flex: 1.15 1 0;
+  min-width: 140px;
   height: 100%;
 }
 
@@ -851,13 +851,13 @@ body,
 }
 
 .fw-compare-pane {
-  width: 44%;
-  min-width: 240px;
+  flex: 1 1 0;
+  min-width: 120px;
+  max-width: 48%;
   border-left: 1px solid var(--fw-border);
   display: flex;
   flex-direction: column;
   background: #0f172a;
-  flex-shrink: 0;
 }
 
 .fw-compare-pane.hidden {

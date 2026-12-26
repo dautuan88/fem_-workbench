@@ -668,6 +668,21 @@ exports.run = async () => {
       vscode.commands.executeCommand('femWorkbench.openInGmshStudio', vscode.Uri.file(path.join(WS_DIR, 'gmsh_pipe_flange.py')))
     );
     await waitForViewerReady(gmshCdp, 'gmsh_pipe_flange.py');
+    const gmshPre = await gmshCdp.evalJs(`(async () => {
+      document.getElementById('tab-btn-gmsh').click();
+      document.querySelector('#gmsh-entities-list .fw-chip')?.click();
+      const cadOpen = !document.getElementById('gmsh-cad-inspector').classList.contains('hidden');
+      document.getElementById('btn-cad-add-surf')?.click();
+      await new Promise((r) => setTimeout(r, 250));
+      return { cadOpen };
+    })()`);
+    const pyUri = vscode.Uri.file(path.join(WS_DIR, 'gmsh_pipe_flange.py'));
+    const pyDocPre = await vscode.workspace.openTextDocument(pyUri);
+    assert.equal(pyDocPre.isDirty, false, 'REX v0.1.8: insertGmshSnippet must save gmsh_pipe_flange.py cleanly');
+    const dirtyEdit = new vscode.WorkspaceEdit();
+    dirtyEdit.insert(pyUri, new vscode.Position(0, 0), '# dirty-unsaved-remesh-edit\n');
+    await vscode.workspace.applyEdit(dirtyEdit);
+    assert.equal(pyDocPre.isDirty, true, 'Expected gmsh_pipe_flange.py to be dirty before clicking Remesh');
     const gmshRes = await gmshCdp.evalJs(`(async () => {
       const waitRemesh = async (fn, pred) => {
         const prev = document.getElementById('lbl-stats').textContent;
@@ -682,9 +697,6 @@ exports.run = async () => {
         }
         return document.getElementById('lbl-stats').textContent;
       };
-      document.getElementById('tab-btn-gmsh').click();
-      document.querySelector('#gmsh-entities-list .fw-chip')?.click();
-      const cadOpen = !document.getElementById('gmsh-cad-inspector').classList.contains('hidden');
       const statsHexOnOpen = await waitRemesh(() => document.getElementById('chk-gmsh-recombine').click());
       await waitRemesh(() => document.getElementById('chk-gmsh-recombine').click());
       const stats1d = await waitRemesh(() => document.getElementById('btn-gmsh-1d').click(), (s) => s.includes('0 surf'));
@@ -709,14 +721,18 @@ exports.run = async () => {
       const stats = await waitRemesh(() => document.getElementById('btn-gmsh-refine').click());
       const ovHidden = document.getElementById('status-overlay').classList.contains('hidden');
       const ovText = document.getElementById('status-overlay').textContent;
-      return { cadOpen, ovHidden, ovText, statsHexOnOpen, stats1d, stats2d, statsHex3d, statsFine, stats };
+      return { ovHidden, ovText, statsHexOnOpen, stats1d, stats2d, statsHex3d, statsFine, stats };
     })()`);
-    assert.equal(gmshRes.cadOpen && gmshRes.ovHidden, true, `Gmsh Studio final overlay not hidden: ${JSON.stringify(gmshRes)}`);
+    assert.equal(gmshPre.cadOpen && gmshRes.ovHidden, true, `Gmsh Studio final overlay not hidden: ${JSON.stringify({ gmshPre, gmshRes })}`);
     assert.equal(/0 vol/.test(gmshRes.statsHexOnOpen), false, `REX v0.1.7: Direct Recombine click on open must produce >0 volume hexes, got: ${gmshRes.statsHexOnOpen}`);
     assert.ok(!gmshRes.statsHexOnOpen.startsWith('343 pts'), `Direct Recombine click on open must remesh to all-hex, got: ${gmshRes.statsHexOnOpen}`);
     assert.ok(gmshRes.stats1d.includes('0 surf') && gmshRes.stats2d.includes('0 vol'), `Expected 1D/2D dimension steps: ${JSON.stringify(gmshRes)}`);
     assert.equal(/0 vol/.test(gmshRes.statsHex3d), false, `REX v0.1.7: Recombine Quad/Hex 3D must produce >0 volume hexes, got: ${gmshRes.statsHex3d}`);
     assert.ok(!gmshRes.statsFine.startsWith('343 pts'), `REX v0.1.7: SizeFactor=0.5 must increase mesh density, got: ${gmshRes.statsFine}`);
+    const pyDoc = await vscode.workspace.openTextDocument(pyUri);
+    assert.equal(pyDoc.isDirty, false, 'REX v0.1.8: ensureSavedOnDisk during remesh must save dirty gmsh_pipe_flange.py cleanly');
+    assert.ok(pyDoc.getText().includes('# dirty-unsaved-remesh-edit'), 'Dirty edit must persist on disk via remesh without watcher cancellation');
+    assert.ok(pyDoc.getText().includes('addPhysicalGroup(2,'), 'Expected Physical Surface snippet persisted in gmsh_pipe_flange.py');
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     gmshCdp.ws.close();
     summary.stages.gmshStudio = gmshRes;
@@ -778,10 +794,17 @@ exports.run = async () => {
     summary.stages.externalRmed = rmedMultiRes;
   }
 
-  // 8. Setup Guide & Environment Check
+  // 8. Setup Guide, Environment Check & Code_Aster .comm Hover (Command + Keyword)
   await vscode.commands.executeCommand('femWorkbench.checkEnvironments');
   await vscode.commands.executeCommand('femWorkbench.openSetupGuide');
   assert.ok((vscode.window.activeTextEditor?.document.getText() || '').includes('Pure-TS 3D Viewer'));
+  const hoverCommUri = vscode.Uri.file(path.join(WS_DIR, 'code_aster_demo.comm'));
+  const hoverCommDoc = await vscode.workspace.openTextDocument(hoverCommUri);
+  await vscode.window.showTextDocument(hoverCommDoc);
+  const hoversCmd = await vscode.commands.executeCommand('vscode.executeHoverProvider', hoverCommUri, new vscode.Position(2, 3));
+  const hoversKw = await vscode.commands.executeCommand('vscode.executeHoverProvider', hoverCommUri, new vscode.Position(2, 12));
+  assert.ok((hoversCmd?.length ?? 0) >= 1, 'Expected Code_Aster command hover on PRE_GMSH');
+  assert.ok((hoversKw?.length ?? 0) >= 1, 'REX v0.1.8: Expected Code_Aster enclosing keyword hover on UNITE_GMSH');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
   // 9. Live Code_Aster Docker & FEniCSx Serial+MPI Solvers

@@ -58,12 +58,21 @@ const CORE_COMM_COMMANDS: CommCommandDoc[] = [
     summary: 'Convert a Gmsh legacy .msh (v2.2) mesh file into Aster ASCII format on a logical unit.',
     signature: 'PRE_GMSH(UNITE_GMSH=19, UNITE_MAILLAGE=20)',
     snippet: 'PRE_GMSH(UNITE_GMSH=${1:19}, UNITE_MAILLAGE=${2:20})',
+    keywords: [
+      { name: 'UNITE_GMSH', required: true, type: 'TXM/int', doc: 'Logical unit of the input Gmsh .msh (v2.2) mesh file declared in .export.' },
+      { name: 'UNITE_MAILLAGE', required: true, type: 'int', doc: 'Output logical unit for the converted Code_Aster ASCII mesh.' },
+    ],
   },
   {
     name: 'LIRE_MAILLAGE',
     summary: 'Read a mesh from a logical unit (MED, Aster, GMSH, Gibi).',
     signature: "LIRE_MAILLAGE(FORMAT='MED', UNITE=20, INFO=1)",
     snippet: "LIRE_MAILLAGE(FORMAT='${1|MED,ASTER,GMSH|}', UNITE=${2:20})",
+    keywords: [
+      { name: 'FORMAT', required: false, type: 'TXM', doc: "Input mesh format: 'MED' (default), 'ASTER', 'GMSH', or 'GIBI'." },
+      { name: 'UNITE', required: false, type: 'int', doc: 'Logical unit number matching the mesh entry in .export (default 20).' },
+      { name: 'INFO', required: false, type: 'int', doc: 'Verbosity level (1 = summary, 2 = detailed entity counts).' },
+    ],
   },
   {
     name: 'MODI_MAILLAGE',
@@ -268,15 +277,35 @@ export class CodeAsterLanguageSupport {
           if (!wordRange) return undefined;
           const word = document.getText(wordRange);
           const cmd = this.catalogCommands.find((c) => c.name === word);
-          if (!cmd) return undefined;
-          const md = new vscode.MarkdownString();
-          md.appendCodeblock(cmd.signature, 'python');
-          md.appendMarkdown(`\n${cmd.summary}`);
-          if (cmd.keywords && cmd.keywords.length > 0) {
-            md.appendMarkdown(
-              `\n\n**Keywords:** ${cmd.keywords.slice(0, 12).map((k) => `\`${k.name}\``).join(', ')}`
-            );
+          if (cmd) {
+            const md = new vscode.MarkdownString();
+            md.appendCodeblock(cmd.signature, 'python');
+            md.appendMarkdown(`\n${cmd.summary}`);
+            if (cmd.keywords && cmd.keywords.length > 0) {
+              md.appendMarkdown(
+                `\n\n**Keywords:** ${cmd.keywords.slice(0, 12).map((k) => `\`${k.name}\``).join(', ')}`
+              );
+            }
+            return new vscode.Hover(md, wordRange);
           }
+
+          const call = findEnclosingCommCall(document, position);
+          if (!call) return undefined;
+          const enclosing = this.catalogCommands.find((c) => c.name === call.commandName);
+          if (!enclosing) return undefined;
+          const kwDoc = enclosing.keywords?.find((k) => k.name === word);
+          const sigPattern = new RegExp(`\\b${word}\\s*=`);
+          if (!kwDoc && !sigPattern.test(enclosing.signature)) return undefined;
+
+          const md = new vscode.MarkdownString();
+          md.appendMarkdown(`**\`${word}\`** — keyword of \`${enclosing.name}\``);
+          if (kwDoc?.doc) {
+            md.appendMarkdown(`\n\n${kwDoc.doc}`);
+          } else {
+            md.appendMarkdown(`\n\n${enclosing.summary}`);
+          }
+          md.appendMarkdown('\n\n');
+          md.appendCodeblock(enclosing.signature, 'python');
           return new vscode.Hover(md, wordRange);
         },
       }),
@@ -336,7 +365,7 @@ export class CodeAsterLanguageSupport {
         signature: r.signature || existing?.signature || `${r.name}(...)`,
         summary: r.summary || existing?.summary || `Code_Aster command ${r.name}`,
         snippet: existing?.snippet ?? `${r.name}(\${1})`,
-        keywords: r.keywords ?? existing?.keywords,
+        keywords: r.keywords && r.keywords.length > 0 ? r.keywords : existing?.keywords,
       });
     }
     this.catalogCommands = Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));

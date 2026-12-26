@@ -38,6 +38,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       remeshTimer?: ReturnType<typeof setTimeout>;
       lastAutoRemeshAt: number;
       inflightCts?: vscode.CancellationTokenSource;
+      suppressSaveReloadUntil: number;
       runRemesh?: () => Promise<void>;
       lazyPvdSteps?: LazyPvdStepSpec[];
       lazyPvdStepCache?: Map<number, Uint8Array>;
@@ -56,9 +57,13 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
 
   public static triggerAutoRemeshForUri(docUri: vscode.Uri): void {
     const docStr = docUri.toString();
+    const now = Date.now();
     for (const state of FemViewerProvider.allPanels.values()) {
+      if (state.uri.toString() === docStr && now < state.suppressSaveReloadUntil) {
+        continue;
+      }
       if (state.uri.toString() === docStr && state.autoRemesh && state.runRemesh) {
-        state.lastAutoRemeshAt = Date.now();
+        state.lastAutoRemeshAt = now;
         if (state.remeshTimer) clearTimeout(state.remeshTimer);
         state.remeshTimer = setTimeout(() => {
           void state.runRemesh?.();
@@ -149,6 +154,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       remeshTimer: undefined as ReturnType<typeof setTimeout> | undefined,
       lastAutoRemeshAt: 0,
       inflightCts: undefined as vscode.CancellationTokenSource | undefined,
+      suppressSaveReloadUntil: 0,
       runRemesh: undefined as (() => Promise<void>) | undefined,
       lazyPvdSteps: undefined as LazyPvdStepSpec[] | undefined,
       lazyPvdStepCache: undefined as Map<number, Uint8Array> | undefined,
@@ -171,7 +177,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     panelState.runRemesh = runDebouncedGmshRemesh;
 
     const triggerLoad = async () => {
-      if (!webviewReady) {
+      if (!webviewReady || Date.now() < panelState.suppressSaveReloadUntil) {
         return;
       }
       if (panelState.autoRemesh && /\.(geo|py|step|stp|brep|iges|igs)$/i.test(uri.fsPath)) {
@@ -400,6 +406,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     const suffix = insertLine < doc.lineCount ? '\n' : '';
     edit.insert(doc.uri, pos, `${prefix}${indent}${snippet}${suffix}`);
     await vscode.workspace.applyEdit(edit);
+    await this.ensureSavedOnDisk(doc.uri.fsPath);
 
     const existingEd = vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath === targetPath);
     const targetCol = existingEd?.viewColumn ?? vscode.ViewColumn.One;
@@ -470,10 +477,38 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     }
   }
 
+  private sanitizeDialogFileName(suggestedName: string, fallback: string): string {
+    const cleaned = path.basename(suggestedName || fallback).replace(/[\\/:*?"<>|]+/g, '_').trim();
+    return !cleaned || cleaned === '.' || cleaned === '..' ? fallback : cleaned;
+  }
+
+  private sameFsPath(a: string, b: string): boolean {
+    const na = path.normalize(a);
+    const nb = path.normalize(b);
+    return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+  }
+
+  private async ensureSavedOnDisk(filePath: string, suppressWatcherForSave = false): Promise<void> {
+    const openDoc = vscode.workspace.textDocuments.find(
+      (d) => !d.isUntitled && d.isDirty && this.sameFsPath(d.uri.fsPath, filePath)
+    );
+    if (!openDoc) return;
+    if (suppressWatcherForSave) {
+      const until = Date.now() + 2500;
+      for (const state of FemViewerProvider.allPanels.values()) {
+        if (this.sameFsPath(state.uri.fsPath, filePath)) {
+          state.suppressSaveReloadUntil = until;
+        }
+      }
+    }
+    await openDoc.save();
+  }
+
   private async handleSaveScreenshot(uri: vscode.Uri, suggestedName: string, pngBase64: string): Promise<void> {
     const rawBase64 = pngBase64.replace(/^data:image\/png;base64,/, '');
+    const safeName = this.sanitizeDialogFileName(suggestedName, 'fem_report.png');
     await this.saveDialogFile(
-      path.join(path.dirname(uri.fsPath), suggestedName || 'fem_report.png'),
+      path.join(path.dirname(uri.fsPath), safeName),
       'PNG Image',
       ['png'],
       'Save FEM Report Screenshot',
@@ -483,7 +518,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
   }
 
   private async handleSaveCsvExport(uri: vscode.Uri, suggestedName: string, csvContent: string): Promise<void> {
-    const safeName = path.basename(suggestedName || 'fem_export.csv').replace(/[\\/:*?"<>|]+/g, '_');
+    const safeName = this.sanitizeDialogFileName(suggestedName, 'fem_export.csv');
     await this.saveDialogFile(
       path.join(path.dirname(uri.fsPath), safeName),
       'CSV File',
@@ -706,6 +741,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
   ): Promise<void> {
     const fileName = path.basename(uri.fsPath);
     try {
+      await this.ensureSavedOnDisk(uri.fsPath, true);
       await this.postMsg(panel, {
         type: 'status',
         message: `Running Gmsh mesher on ${fileName}...`,
@@ -743,6 +779,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     if (!saveUri) return;
 
     try {
+      await this.ensureSavedOnDisk(uri.fsPath, true);
       await this.postMsg(panel, {
         type: 'status',
         message: `Exporting Gmsh mesh to ${path.basename(saveUri.fsPath)}...`,

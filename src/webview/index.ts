@@ -3912,7 +3912,7 @@ class FemWebviewApp {
   }
 
   private ensureCompareVtk(): void {
-    if (this.compareGrw) return;
+    if (this.webglFailed || this.compareGrw) return;
     this.compareGrw = vtkGenericRenderWindow.newInstance({ background: [0.06, 0.09, 0.16] });
     this.compareGrw.setContainer(this.elCompareViewport);
     this.compareGrw.resize();

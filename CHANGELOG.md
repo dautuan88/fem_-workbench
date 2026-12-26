@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.8] - 2026-12-26
+
+### Fixed (Post-v0.1.7 Continuous Live Kaizen Sweep / REX)
+- **Gmsh Studio Auto-Save Sync on CAD Snippet Insert, Remesh & Export (`femViewerProvider.ts`)**: Shared `ensureSavedOnDisk()` now saves any dirty open `.geo`/`.py` text document immediately after `insertGmshSnippet` (`+ Phys Surf`, `+ Vol`, `+ MeshSize`) and safely before `handleGmshRemesh` / `handleGmshExport` (with self-save watcher suppression via `suppressSaveReloadUntil` so disk writes never cancel active remesh/export operations or clobber user meshing options).
+- **Screenshot Save Dialog Sanitization (`femViewerProvider.ts`)**: Unified filename sanitization across `handleSaveScreenshot` and `handleSaveCsvExport` via shared `sanitizeDialogFileName()`.
+- **Balanced Split-Compare Viewport Layout (`styles.css`)**: Replaced fixed `width: 44%; flex-shrink: 0` on `.fw-compare-pane` with balanced flex sizing (`flex: 1 1 0` vs `.fw-viewport-stage` `flex: 1.15 1 0`) so side-by-side Compare preserves primary 3D canvas width on split-editor windows.
+- **Code_Aster `.comm` Keyword Hover (`commLanguageSupport.ts`)**: Extended `provideHover` with enclosing-call resolution (`findEnclosingCommCall`) so hovering parameter keywords (e.g., `UNITE_GMSH`, `FORMAT`, `UNITE`) inside commands displays documentation and signatures cleanly.
+
 ## [0.1.7] - 2026-12-26
 
 ### Fixed (Post-v0.1.6 Live VS Code UX Audit / REX)
