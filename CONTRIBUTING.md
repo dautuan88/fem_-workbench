@@ -33,7 +33,7 @@ PYTHONPATH=python python3 -m pytest python/tests -v
 
 ## Pull Requests & Mandatory Project Rules
 
-All contributions MUST follow the repository engineering and QA law defined in [PROJECT_RULES.md](.agents/rules/PROJECT_RULES.md) and [SKILL.md](.agents/skills/fem-qa-verification/SKILL.md):
+All contributions MUST follow the repository engineering and QA law defined in [PROJECT_RULES.md](.agents/rules/PROJECT_RULES.md), [CHIEF_ENGINEER_MINDSET.md](.agents/rules/CHIEF_ENGINEER_MINDSET.md), [fem-first-principles-review](.agents/skills/fem-first-principles-review/SKILL.md), and [fem-qa-verification](.agents/skills/fem-qa-verification/SKILL.md):
 
 - Think through edge cases (cross-platform, workspace-less mode, Remote SSH, non-admin workstations) before writing code.
 - Keep functions modular and add both unit tests in `test/` / `python/tests/` and E2E checks (`test/suite/extensionHost.test.js` or `test/e2e/verifyWebviewChrome.mjs`) for new user-facing workflows.
