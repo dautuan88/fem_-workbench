@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.11] - 2026-12-26
+
+### Fixed (Post-v0.1.10 Live Marketplace Installation Kaizen Audit / REX)
+- **Numeric Semver Extension Selection & Strict Version-Parity Verification (`vsCodeLauncherHelper.mjs`, `liveVsCodeAllButtons.mjs`, `liveVsCodeSuite.js`, `kaizen_continuous_check.mjs`)**: Fixed `findInstalledExtensionDir()` sorting `~/.vscode/extensions/dautuan88.fem-workbench-*` directories lexicographically (which caused `'0.1.9'` to outrank `'0.1.10'` once two-digit patch versions arrived!), added `FEM_EXPECTED_VERSION` exact-directory lookup + runtime `ext.packageJSON.version` parity assertion inside `liveVsCodeSuite.js`, and added `femWorkbench.refreshExplorer` execution to the live REX suite.
+
 ## [0.1.10] - 2026-12-26
 
 ### Fixed & Added (Post-v0.1.9 Continuous Kaizen Sweep)

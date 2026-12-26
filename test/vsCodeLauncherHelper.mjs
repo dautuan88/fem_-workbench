@@ -62,16 +62,64 @@ export function findProjectPython(repoRoot) {
   return null;
 }
 
-export function findInstalledExtensionDir(publisherDotName = 'dautuan88.fem-workbench') {
+export function parseExtensionSemver(dirName, publisherDotName = 'dautuan88.fem-workbench') {
+  const prefix = `${publisherDotName}-`;
+  if (!dirName.startsWith(prefix)) return null;
+  const suffix = dirName.slice(prefix.length);
+  const m = suffix.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!m) return null;
+  return {
+    dirName,
+    raw: suffix,
+    base: `${m[1]}.${m[2]}.${m[3]}`,
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] || '',
+  };
+}
+
+export function compareExtensionSemverDesc(aName, bName, publisherDotName = 'dautuan88.fem-workbench') {
+  const a = parseExtensionSemver(aName, publisherDotName);
+  const b = parseExtensionSemver(bName, publisherDotName);
+  if (a && b) {
+    if (b.major !== a.major) return b.major - a.major;
+    if (b.minor !== a.minor) return b.minor - a.minor;
+    if (b.patch !== a.patch) return b.patch - a.patch;
+    // Stable release ranks ahead of prerelease/platform suffix when base versions tie
+    if (!a.prerelease && b.prerelease) return -1;
+    if (a.prerelease && !b.prerelease) return 1;
+    return b.prerelease.localeCompare(a.prerelease);
+  }
+  if (a && !b) return -1;
+  if (!a && b) return 1;
+  return bName.localeCompare(aName);
+}
+
+export function selectInstalledExtensionDir(dirNames, publisherDotName = 'dautuan88.fem-workbench', expectedVersion = '') {
+  const prefix = `${publisherDotName}-`;
+  const matching = dirNames.filter((name) => name.startsWith(prefix));
+  if (expectedVersion) {
+    const exact = matching.find((name) => name === `${prefix}${expectedVersion}`);
+    if (exact) return exact;
+    const baseMatch = matching
+      .filter((name) => parseExtensionSemver(name, publisherDotName)?.base === expectedVersion)
+      .sort((a, b) => compareExtensionSemverDesc(a, b, publisherDotName));
+    return baseMatch[0] || null;
+  }
+  matching.sort((a, b) => compareExtensionSemverDesc(a, b, publisherDotName));
+  return matching[0] || null;
+}
+
+export function findInstalledExtensionDir(publisherDotName = 'dautuan88.fem-workbench', expectedVersion = '') {
   const extRoot = path.join(os.homedir(), '.vscode', 'extensions');
   if (!fs.existsSync(extRoot)) return null;
-  const matches = fs
+  const dirNames = fs
     .readdirSync(extRoot, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && d.name.startsWith(`${publisherDotName}-`))
-    .map((d) => d.name)
-    .sort()
-    .reverse();
-  return matches.length > 0 ? path.join(extRoot, matches[0]) : null;
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
+  const chosen = selectInstalledExtensionDir(dirNames, publisherDotName, expectedVersion);
+  return chosen ? path.join(extRoot, chosen) : null;
 }
 
 export function allocateEphemeralPort() {

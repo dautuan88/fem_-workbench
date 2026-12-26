@@ -12,6 +12,7 @@ const PY_EXE = process.env.FEM_PYTHON_PATH || '';
 const DOLFINX_PY = process.env.FEM_DOLFINX_PYTHON || '';
 const HAS_DOCKER_ASTER = process.env.FEM_HAS_DOCKER_ASTER === '1';
 const REQUIRE_LIVE_SOLVERS = process.env.FEM_REQUIRE_LIVE_SOLVERS === '1';
+const EXPECTED_VERSION = process.env.FEM_EXPECTED_VERSION || '';
 const LIVE_RMED_PATH = process.env.FEM_LIVE_RMED_PATH || '';
 
 function httpGetJson(url) {
@@ -236,6 +237,13 @@ exports.run = async () => {
   const ext = vscode.extensions.getExtension('dautuan88.fem-workbench');
   assert.ok(ext, 'dautuan88.fem-workbench extension must be loaded');
   await ext.activate();
+  if (EXPECTED_VERSION) {
+    assert.equal(
+      ext.packageJSON.version,
+      EXPECTED_VERSION,
+      `REX v0.1.11: Loaded extension version ${ext.packageJSON.version} !== expected ${EXPECTED_VERSION}`
+    );
+  }
 
   const expectedCmds = [
     'femWorkbench.openInViewer',
@@ -854,6 +862,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.ok(convStats.includes('4 vol'), `REX v0.1.9: Converted Abaqus VTU must preserve 4 volume cells, got: ${convStats}`);
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     convCdp.ws.close();
+    await vscode.commands.executeCommand('femWorkbench.refreshExplorer');
     summary.stages.rex019Checks = { stepTabVis, igesTabVis, convStats };
   }
 

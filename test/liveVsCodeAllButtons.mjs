@@ -102,11 +102,16 @@ async function main() {
 
   const useInstalled = process.env.FEM_USE_INSTALLED === '1' || process.argv.includes('--installed');
   const requireSolvers = process.env.FEM_REQUIRE_LIVE_SOLVERS === '1' || process.argv.includes('--require-solvers');
-  const extPath = useInstalled ? findInstalledExtensionDir() : repoRoot;
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+  const expectedVersion = process.env.FEM_EXPECTED_VERSION || (useInstalled ? pkgVersion : '');
+  const extPath = useInstalled ? findInstalledExtensionDir('dautuan88.fem-workbench', expectedVersion) : repoRoot;
   if (!extPath) {
-    console.error('Installed extension dautuan88.fem-workbench-* not found under ~/.vscode/extensions');
+    console.error(
+      `Installed extension dautuan88.fem-workbench${expectedVersion ? `-${expectedVersion}` : '-*'} not found under ~/.vscode/extensions`
+    );
     process.exit(1);
   }
+  console.log(`[kaizen-live] Launching VS Code with extensionPath=${extPath}`);
 
   const pyExe = findProjectPython(repoRoot);
   const dolfinxPy = detectDolfinxPython(pyExe);
@@ -168,6 +173,7 @@ async function main() {
       FEM_DOLFINX_PYTHON: dolfinxPy,
       FEM_HAS_DOCKER_ASTER: hasDockerAster ? '1' : '0',
       FEM_REQUIRE_LIVE_SOLVERS: requireSolvers ? '1' : '0',
+      FEM_EXPECTED_VERSION: expectedVersion,
       FEM_LIVE_RMED_PATH: process.env.FEM_LIVE_RMED_PATH || '',
     },
   });

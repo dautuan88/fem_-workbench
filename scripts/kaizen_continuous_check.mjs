@@ -162,6 +162,7 @@ async function runOneSweep(passNo) {
   const liveEnv = {};
   if (matchesRepo) {
     liveEnv.FEM_USE_INSTALLED = '1';
+    liveEnv.FEM_EXPECTED_VERSION = installed;
   }
   if (!process.env.FEM_VERIFY_PUBLIC_MEDIA) {
     liveEnv.FEM_VERIFY_PUBLIC_MEDIA = '1';

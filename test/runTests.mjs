@@ -30,7 +30,7 @@ execFileSync(
 try {
   execFileSync(
     process.execPath,
-    ['--test', path.join(outDir, 'test', 'vtkParser.test.js')],
+    ['--test', path.join(outDir, 'test', 'vtkParser.test.js'), path.join(root, 'test', 'launcherHelper.test.mjs')],
     { stdio: 'inherit' }
   );
 } finally {
