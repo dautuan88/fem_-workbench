@@ -1,0 +1,22 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+out/
+*.vsix
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+python/dist/
+
+# Logs & OS files
+*.log
+.DS_Store
+._*
+Thumbs.db

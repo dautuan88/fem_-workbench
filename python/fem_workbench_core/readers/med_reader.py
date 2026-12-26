@@ -1,0 +1,534 @@
+"""Code_Aster / Salome-Meca MED & RMED HDF5 reader."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import h5py
+import numpy as np
+
+from ..derived import compute_von_mises
+from ..schema import FemDataset, FemField, FemTimeStep
+from ..surface import extract_surface_and_wireframe
+
+# MED element type name -> VTK cell type ID
+_MED_TO_VTK: dict[str, int] = {
+    "PO1": 1,
+    "SE2": 3,
+    "SE3": 21,
+    "TR3": 5,
+    "TR6": 22,
+    "QU4": 9,
+    "QU8": 23,
+    "QU9": 23,
+    "TE4": 10,
+    "T10": 24,
+    "PE6": 13,
+    "P15": 26,
+    "PY5": 14,
+    "P13": 27,
+    "HE8": 12,
+    "H20": 25,
+    "H27": 25,
+}
+
+# MED connectivity node count per element type
+_MED_NODES_PER_ELEM: dict[str, int] = {
+    "PO1": 1,
+    "SE2": 2,
+    "SE3": 3,
+    "TR3": 3,
+    "TR6": 6,
+    "QU4": 4,
+    "QU8": 8,
+    "QU9": 9,
+    "TE4": 4,
+    "T10": 10,
+    "PE6": 6,
+    "P15": 15,
+    "PY5": 5,
+    "P13": 13,
+    "HE8": 8,
+    "H20": 20,
+    "H27": 27,
+}
+
+
+def _decode_med_names(raw: Any, width: int = 16) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, bytes):
+        text = raw.decode("ascii", errors="replace")
+        return [text[i : i + width].strip() for i in range(0, len(text), width) if text[i : i + width].strip()]
+    if isinstance(raw, str):
+        return [raw[i : i + width].strip() for i in range(0, len(raw), width) if raw[i : i + width].strip()]
+    if isinstance(raw, np.ndarray):
+        return [str(x.decode("ascii", errors="replace") if isinstance(x, (bytes, np.bytes_)) else x).strip() for x in raw]
+    return [str(raw).strip()]
+
+
+def _reshape_med_array(raw: np.ndarray, num_items: int, num_comp: int) -> np.ndarray:
+    """MED stores multi-component arrays non-interlaced [c0_0..c0_N, c1_0..c1_N] on disk."""
+    arr = np.asarray(raw, dtype=np.float32)
+    if arr.ndim == 2:
+        if arr.shape == (num_items, num_comp):
+            return arr
+        if arr.shape == (num_comp, num_items):
+            return arr.T
+    flat = arr.reshape(-1)
+    if num_comp == 1:
+        return flat[:num_items]
+    if flat.size == num_items * num_comp:
+        return flat.reshape(num_comp, num_items).T
+    return flat.reshape(-1, num_comp)
+
+
+def _elga_point_positions(
+    pts: np.ndarray, cell_nids: np.ndarray, nga: int
+) -> np.ndarray:
+    """Compute representative interior Gauss point coordinates for a single element."""
+    verts = pts[cell_nids]
+    centroid = verts.mean(axis=0, dtype=np.float64)
+    n_verts = len(verts)
+    if nga == 1 or n_verts <= 1:
+        return centroid.reshape(1, 3).astype(np.float32)
+    # 4-point Gauss quadrature on TET4 uses alpha = 1 - 4*0.1381966 ≈ 0.4472; hexahedron/quad uses ~0.577
+    alpha = 0.4472136 if (n_verts == 4 and nga == 4) else 0.5773503
+    if nga == n_verts:
+        return (centroid[None, :] + alpha * (verts.astype(np.float64) - centroid[None, :])).astype(np.float32)
+    # General multi-point pattern distributed smoothly inside element interior
+    out = np.zeros((nga, 3), dtype=np.float32)
+    for k in range(nga):
+        v0 = verts[k % n_verts].astype(np.float64)
+        v1 = verts[(k + 1) % n_verts].astype(np.float64)
+        scale = 0.35 + 0.35 * ((k // n_verts) % 2)
+        target = 0.65 * v0 + 0.35 * v1
+        out[k] = (centroid + scale * (target - centroid)).astype(np.float32)
+    return out
+
+
+def _read_med_mesh(mesh_grp: h5py.Group) -> tuple[np.ndarray, list[tuple[int, np.ndarray]], dict[str, tuple[int, int]], list[dict[str, Any]]]:
+    """Read nodes, cells, element-type cell slices, and groups from a MED mesh group."""
+    # Find latest mesh time-step group if present, else read directly
+    if "NOE" not in mesh_grp:
+        step_keys = sorted(k for k in mesh_grp.keys() if isinstance(mesh_grp[k], h5py.Group))
+        if not step_keys:
+            raise ValueError("No NOE node group found in MED mesh")
+        mesh_grp = mesh_grp[step_keys[-1]]
+
+    noe = mesh_grp["NOE"]
+    coo = np.asarray(noe["COO"][:], dtype=np.float32)
+    dim = int(mesh_grp.attrs.get("ESP", 0)) or int(noe["COO"].attrs.get("NBR", 0) and (coo.size // int(noe["COO"].attrs["NBR"])))
+    if dim not in (2, 3):
+        dim = 3 if coo.size % 3 == 0 else 2
+
+    if coo.ndim == 2:
+        pts = coo.T if coo.shape[0] in (2, 3) and coo.shape[1] != 3 else coo
+    else:
+        n_nodes = coo.size // dim
+        pts = coo.reshape(dim, n_nodes).T
+
+    if pts.shape[1] == 2:
+        pts = np.column_stack([pts, np.zeros(pts.shape[0], dtype=np.float32)])
+
+    all_cells: list[tuple[int, np.ndarray]] = []
+    # Track (start_idx, count) per MED element type so MAI.<TYPE> fields align cleanly
+    type_ranges: dict[str, tuple[int, int]] = {}
+    cell_families_list: list[np.ndarray] = []
+    if "MAI" in mesh_grp:
+        mai = mesh_grp["MAI"]
+        for mtype in sorted(mai.keys()):
+            sub = mai[mtype]
+            if "NOD" not in sub:
+                continue
+            nod = np.asarray(sub["NOD"][:], dtype=np.int64)
+            n_per_elem = _MED_NODES_PER_ELEM.get(mtype)
+            if n_per_elem is None:
+                n_per_elem = int(sub["NOD"].attrs.get("NNO", 0)) or 3
+            if nod.ndim == 2:
+                conn = nod.T if nod.shape[0] == n_per_elem else nod
+            else:
+                nelems = nod.size // n_per_elem
+                conn = nod.reshape(n_per_elem, nelems).T
+            # MED node indices are 1-based
+            conn = conn - 1
+            vtype = _MED_TO_VTK.get(mtype, 7)
+            start = len(all_cells)
+            for row in conn:
+                all_cells.append((vtype, row))
+            type_ranges[mtype] = (start, len(conn))
+            if "FAM" in sub:
+                fam = np.asarray(sub["FAM"][:], dtype=np.int32).reshape(-1)
+                cell_families_list.append(fam[: len(conn)])
+            else:
+                cell_families_list.append(np.zeros(len(conn), dtype=np.int32))
+
+    cell_families = (
+        np.concatenate(cell_families_list) if cell_families_list else np.zeros((0,), dtype=np.int32)
+    )
+    node_families = (
+        np.asarray(noe["FAM"][:], dtype=np.int32).reshape(-1)
+        if "FAM" in noe
+        else np.zeros((0,), dtype=np.int32)
+    )
+
+    groups: list[dict[str, Any]] = []
+    fas_grp = mesh_grp.parent.get("FAS") if hasattr(mesh_grp, "parent") else None
+    if fas_grp is None and "FAS" in mesh_grp:
+        fas_grp = mesh_grp["FAS"]
+    if fas_grp is not None:
+        for cat in ("NOEUD", "ELEME"):
+            if cat in fas_grp:
+                for gname in sorted(fas_grp[cat].keys()):
+                    fg = fas_grp[cat][gname]
+                    fam_num = int(fg.attrs.get("NUM", 0)) if hasattr(fg, "attrs") else 0
+                    sub_names: list[str] = []
+                    if isinstance(fg, h5py.Group) and "GRO" in fg and "NOM" in fg["GRO"]:
+                        sub_names = _decode_med_names(fg["GRO"]["NOM"][:], width=80)
+                    groups.append(
+                        {
+                            "category": cat,
+                            "name": gname,
+                            "familyId": fam_num,
+                            "groupNames": sub_names,
+                            "fieldName": "MED_ElementFamily" if (cat == "ELEME" and fam_num != 0) else None,
+                        }
+                    )
+
+    return pts, all_cells, type_ranges, groups, cell_families, node_families
+
+
+def read_med_rmed(path: str | Path) -> FemDataset:
+    """Read Code_Aster / Salome-Meca .med or .rmed HDF5 file."""
+    p = Path(path)
+    warnings: list[str] = []
+
+    with h5py.File(str(p), "r") as f:
+        if "ENS_MAA" not in f:
+            # Fallback to meshio if installed
+            try:
+                import meshio  # type: ignore
+                from .vtk_reader import _from_meshio
+
+                return _from_meshio(meshio.read(str(p)), p, p.suffix.lower().lstrip("."))
+            except Exception as exc:
+                raise ValueError(f"Missing ENS_MAA group in MED/RMED file {p}: {exc}") from exc
+
+        mesh_names = sorted(f["ENS_MAA"].keys())
+        if not mesh_names:
+            raise ValueError(f"No meshes found under /ENS_MAA in {p}")
+        mesh_name = mesh_names[0]
+        if len(mesh_names) > 1:
+            warnings.append(f"Multiple meshes in MED file {mesh_names}; loaded '{mesh_name}'.")
+
+        pts, all_cells, type_ranges, groups, cell_families, node_families = _read_med_mesh(
+            f["ENS_MAA"][mesh_name]
+        )
+        polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
+        n_points = pts.shape[0]
+        n_total_cells = len(all_cells)
+        vol_conn = np.concatenate([c[1] for c in all_cells]).astype(np.int64) if all_cells else np.zeros((0,), dtype=np.int64)
+        vol_types = np.asarray([c[0] for c in all_cells], dtype=np.int32)
+        vol_offsets = np.cumsum([len(c[1]) for c in all_cells], dtype=np.int64) if all_cells else np.zeros((0,), dtype=np.int64)
+        raw_vol_fields_by_step: dict[tuple[int, float], dict[str, np.ndarray]] = {}
+
+        # Collect fields per timestep from /CHA
+        step_buckets: dict[tuple[int, float], dict[str, FemField]] = {}
+        elga_clouds_by_step: dict[tuple[int, float], dict[str, dict[str, Any]]] = {}
+        if "CHA" in f:
+            cha = f["CHA"]
+            for field_name in sorted(cha.keys()):
+                fgrp = cha[field_name]
+                n_comp = int(fgrp.attrs.get("NCO", 1))
+                comp_names = _decode_med_names(fgrp.attrs.get("NOM"))
+                comp_units = _decode_med_names(fgrp.attrs.get("UNI"))
+                unit = comp_units[0] if comp_units else ""
+
+                for step_key in sorted(fgrp.keys()):
+                    sgrp = fgrp[step_key]
+                    if not isinstance(sgrp, h5py.Group):
+                        continue
+                    ndt = int(sgrp.attrs.get("NDT", 0))
+                    pdt = float(sgrp.attrs.get("PDT", float(ndt)))
+                    bucket_key = (ndt, pdt)
+                    bucket = step_buckets.setdefault(bucket_key, {})
+
+                    # Nodal fields (NOE)
+                    if "NOE" in sgrp:
+                        noe_grp = sgrp["NOE"]
+                        co_ds = noe_grp.get("CO")
+                        if co_ds is not None:
+                            nbr = int(noe_grp.attrs.get("NBR", n_points))
+                            arr = _reshape_med_array(co_ds[:], nbr, n_comp)
+                            bucket[field_name] = FemField(
+                                name=field_name,
+                                association="point",
+                                data=arr,
+                                component_names=comp_names[:n_comp],
+                                unit=unit,
+                                provenance="raw",
+                                source_name=field_name,
+                            )
+
+                    # Element / ELNO / ELGA fields (MAI.<TYPE>)
+                    cell_full = None
+                    elga_or_elno_kind: str | None = None
+                    max_nga = 1
+                    elno_node_sum: np.ndarray | None = None
+                    elno_node_cnt: np.ndarray | None = None
+                    gauss_pts_chunks: list[np.ndarray] = []
+                    gauss_vals_chunks: list[np.ndarray] = []
+                    total_gauss_collected = 0
+                    for sub_key in sorted(sgrp.keys()):
+                        if not sub_key.startswith("MAI."):
+                            continue
+                        mtype = sub_key.split(".", 1)[1]
+                        if mtype not in type_ranges:
+                            continue
+                        start_c, count_c = type_ranges[mtype]
+                        sub_grp = sgrp[sub_key]
+                        co_ds = sub_grp.get("CO")
+                        if co_ds is None:
+                            continue
+                        nga = int(sub_grp.attrs.get("NGA", 1))
+                        nbr = int(sub_grp.attrs.get("NBR", count_c))
+                        max_nga = max(max_nga, nga)
+                        raw_vals = np.asarray(co_ds[:], dtype=np.float32)
+
+                        if nga > 1:
+                            # Flatten to (n_comp, nbr, nga) or (nbr, nga, n_comp) -> average across Gauss/ELNO points per element
+                            total_pts = nbr * nga
+                            reshaped = _reshape_med_array(raw_vals, total_pts, n_comp).reshape(nbr, nga, n_comp)
+                            elem_avg = reshaped.mean(axis=1)
+                            if "ELNO" in field_name.upper():
+                                elga_or_elno_kind = "elno"
+                                # Scatter element-node corner values onto mesh nodes (exact ELNO -> NOEU smoothing)
+                                expected_nno = len(all_cells[start_c][1]) if start_c < n_total_cells else 0
+                                if expected_nno == nga and n_points > 0:
+                                    if elno_node_sum is None:
+                                        elno_node_sum = np.zeros((n_points, n_comp), dtype=np.float64)
+                                        elno_node_cnt = np.zeros((n_points,), dtype=np.int32)
+                                    for elem_i in range(min(nbr, n_total_cells - start_c)):
+                                        cell_nids = all_cells[start_c + elem_i][1]
+                                        if len(cell_nids) == nga:
+                                            elno_node_sum[cell_nids] += reshaped[elem_i]
+                                            elno_node_cnt[cell_nids] += 1
+                            else:
+                                elga_or_elno_kind = "gauss"
+                                # Preserve Gauss point cloud (capped at 20,000 points per field)
+                                elem_limit = min(nbr, n_total_cells - start_c)
+                                if total_gauss_collected < 20000 and elem_limit > 0:
+                                    keep_elems = min(elem_limit, max(1, (20000 - total_gauss_collected) // nga))
+                                    g_coords = [
+                                        _elga_point_positions(pts, all_cells[start_c + ei][1], nga)
+                                        for ei in range(keep_elems)
+                                    ]
+                                    gauss_pts_chunks.append(np.vstack(g_coords))
+                                    gauss_vals_chunks.append(reshaped[:keep_elems].reshape(keep_elems * nga, n_comp))
+                                    total_gauss_collected += keep_elems * nga
+                        else:
+                            elem_avg = _reshape_med_array(raw_vals, nbr, n_comp)
+                            if n_comp == 1:
+                                elem_avg = elem_avg.reshape(nbr, 1)
+
+                        if cell_full is None:
+                            cell_full = np.full(
+                                (n_total_cells, n_comp), np.nan, dtype=np.float32
+                            )
+                        end_c = min(start_c + nbr, n_total_cells)
+                        cell_full[start_c:end_c] = elem_avg[: end_c - start_c]
+
+                    if cell_full is not None:
+                        raw_bucket = raw_vol_fields_by_step.setdefault(bucket_key, {})
+                        raw_bucket[field_name] = (
+                            cell_full.reshape(-1) if n_comp == 1 else cell_full
+                        ).astype(np.float32)
+                        mapped = cell_full[surf_to_cell] if len(surf_to_cell) > 0 else cell_full
+                        if n_comp == 1:
+                            mapped = mapped.reshape(-1)
+                        if elga_or_elno_kind == "gauss":
+                            prov = "cell_averaged_from_elga"
+                            assoc = "gauss"
+                            warnings.append(
+                                f"Field '{field_name}' contains Gauss-point (ELGA, NGA={max_nga}) values; averaged per element for surface rendering (exact Gauss point cloud also preserved)."
+                            )
+                        elif elga_or_elno_kind == "elno":
+                            prov = "cell_averaged_from_elno"
+                            assoc = "elno"
+                            warnings.append(
+                                f"Field '{field_name}' contains ELNO element-node values (NGA={max_nga}); averaged per element and extrapolated to <field>_NOEU."
+                            )
+                        else:
+                            prov = "raw"
+                            assoc = "cell"
+                        bucket[field_name] = FemField(
+                            name=field_name,
+                            association=assoc,  # type: ignore[arg-type]
+                            data=mapped,
+                            component_names=comp_names[:n_comp],
+                            unit=unit,
+                            provenance=prov,  # type: ignore[arg-type]
+                            source_name=field_name,
+                            metadata={"nga": max_nga},
+                        )
+
+                        if elno_node_sum is not None and elno_node_cnt is not None and np.any(elno_node_cnt > 0):
+                            valid_mask = elno_node_cnt > 0
+                            extrap_arr = np.zeros((n_points, n_comp), dtype=np.float32)
+                            extrap_arr[valid_mask] = (
+                                elno_node_sum[valid_mask] / elno_node_cnt[valid_mask, None]
+                            ).astype(np.float32)
+                            noeu_name = f"{field_name}_NOEU"
+                            bucket[noeu_name] = FemField(
+                                name=noeu_name,
+                                association="point",
+                                data=extrap_arr.reshape(-1) if n_comp == 1 else extrap_arr,
+                                component_names=comp_names[:n_comp],
+                                unit=unit,
+                                provenance="extrapolated",
+                                source_name=field_name,
+                                metadata={"nga": max_nga},
+                            )
+
+                        if gauss_pts_chunks and gauss_vals_chunks:
+                            g_pts = np.vstack(gauss_pts_chunks)
+                            g_raw = np.vstack(gauss_vals_chunks)
+                            if "sigm" in field_name.lower() and n_comp in (6, 9):
+                                g_scalar = compute_von_mises(
+                                    g_raw,
+                                    component_names=comp_names[:n_comp],
+                                    ordering="code_aster" if not comp_names else "auto",
+                                )
+                                scalar_label = f"{field_name} (Gauss VMIS)"
+                            elif n_comp > 1:
+                                g_scalar = np.linalg.norm(g_raw.astype(np.float64), axis=1).astype(np.float32)
+                                scalar_label = f"{field_name} (Gauss |Mag|)"
+                            else:
+                                g_scalar = g_raw.reshape(-1)
+                                scalar_label = field_name
+                            cloud_bucket = elga_clouds_by_step.setdefault(bucket_key, {})
+                            cloud_bucket[field_name] = {
+                                "label": scalar_label,
+                                "nga": max_nga,
+                                "numPoints": int(g_pts.shape[0]),
+                                "points": [round(float(x), 6) for x in g_pts.reshape(-1)],
+                                "values": [round(float(v), 6) for v in g_scalar.reshape(-1)],
+                            }
+
+        timesteps: list[FemTimeStep] = []
+        if not step_buckets:
+            mesh_fields: dict[str, FemField] = {}
+            if len(cell_families) == n_total_cells and np.any(cell_families != 0):
+                mapped_fam = cell_families[surf_to_cell] if len(surf_to_cell) > 0 else cell_families
+                mesh_fields["MED_ElementFamily"] = FemField(
+                    name="MED_ElementFamily",
+                    association="cell",
+                    data=mapped_fam.astype(np.float32),
+                    component_names=["FamilyID"],
+                    provenance="raw",
+                )
+            if len(node_families) == n_points and np.any(node_families != 0):
+                mesh_fields["MED_NodeFamily"] = FemField(
+                    name="MED_NodeFamily",
+                    association="point",
+                    data=node_families.astype(np.float32),
+                    component_names=["FamilyID"],
+                    provenance="raw",
+                )
+            timesteps.append(
+                FemTimeStep(
+                    step_index=0,
+                    time_value=0.0,
+                    label="Mesh",
+                    points=pts,
+                    polys=polys,
+                    lines=lines,
+                    fields=mesh_fields,
+                    num_volume_cells=num_vol,
+                    num_surface_cells=num_surf,
+                    cell_types_summary=summary,
+                    volume_points=pts,
+                    volume_connectivity=vol_conn,
+                    volume_cell_types=vol_types,
+                    volume_offsets=vol_offsets,
+                    surface_to_volume_cell=surf_to_cell,
+                )
+            )
+        else:
+            for idx, ((ndt, pdt), fields_dict) in enumerate(sorted(step_buckets.items())):
+                raw_vol_fields = dict(raw_vol_fields_by_step.get((ndt, pdt), {}))
+                if len(cell_families) == n_total_cells and np.any(cell_families != 0):
+                    mapped_fam = cell_families[surf_to_cell] if len(surf_to_cell) > 0 else cell_families
+                    fields_dict["MED_ElementFamily"] = FemField(
+                        name="MED_ElementFamily",
+                        association="cell",
+                        data=mapped_fam.astype(np.float32),
+                        component_names=["FamilyID"],
+                        provenance="raw",
+                    )
+                    raw_vol_fields["MED_ElementFamily"] = cell_families.astype(np.float32)
+
+                # Auto-compute Von Mises for Code_Aster SIGM_* fields if SIEQ_* is not already present
+                if not any("sieq" in k.lower() or "mises" in k.lower() for k in fields_dict):
+                    for fname, fld in list(fields_dict.items()):
+                        if "sigm" in fname.lower() and fld.num_components in (6, 9):
+                            try:
+                                vm = compute_von_mises(
+                                    fld.data,
+                                    component_names=fld.component_names,
+                                    ordering="code_aster" if not fld.component_names else "auto",
+                                )
+                                vm_name = f"{fname}_VMIS"
+                                fields_dict[vm_name] = FemField(
+                                    name=vm_name,
+                                    association=fld.association,
+                                    data=vm,
+                                    component_names=["VMIS"],
+                                    unit=fld.unit,
+                                    provenance="derived",
+                                    source_name=fname,
+                                )
+                                if fname in raw_vol_fields:
+                                    raw_vol_fields[vm_name] = compute_von_mises(
+                                        raw_vol_fields[fname],
+                                        component_names=fld.component_names,
+                                        ordering="code_aster" if not fld.component_names else "auto",
+                                    )
+                            except Exception as exc:
+                                warnings.append(f"Skipped Von Mises derivation for '{fname}': {exc}")
+
+                step_clouds = elga_clouds_by_step.get((ndt, pdt), {})
+                timesteps.append(
+                    FemTimeStep(
+                        step_index=idx,
+                        time_value=pdt,
+                        label=f"Step {ndt} (t={pdt:g})",
+                        points=pts,
+                        polys=polys,
+                        lines=lines,
+                        fields=fields_dict,
+                        num_volume_cells=num_vol,
+                        num_surface_cells=num_surf,
+                        cell_types_summary=summary,
+                        volume_points=pts,
+                        volume_connectivity=vol_conn,
+                        volume_cell_types=vol_types,
+                        volume_offsets=vol_offsets,
+                        raw_volume_cell_fields=raw_vol_fields,
+                        surface_to_volume_cell=surf_to_cell,
+                        metadata={"elgaClouds": step_clouds} if step_clouds else {},
+                    )
+                )
+
+    # Deduplicate repeated warnings while preserving order
+    dedup_warnings = list(dict.fromkeys(warnings))
+    fmt = "rmed" if p.suffix.lower() == ".rmed" else "med"
+    return FemDataset(
+        source_path=str(p),
+        format_name=fmt,
+        solver_hint="code_aster",
+        groups=groups,
+        timesteps=timesteps,
+        warnings=dedup_warnings,
+    )

@@ -1,0 +1,834 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as zlib from 'node:zlib';
+
+function samplePngDistinctColors(pngB64, cropRect) {
+  const buf = Buffer.from(pngB64, 'base64');
+  let pos = 8; // skip PNG signature
+  let width = 0;
+  let height = 0;
+  let bitDepth = 8;
+  let colorType = 6;
+  const idatParts = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const tag = buf.subarray(pos + 4, pos + 8).toString('ascii');
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    if (tag === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (tag === 'IDAT') {
+      idatParts.push(data);
+    } else if (tag === 'IEND') {
+      break;
+    }
+    pos += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idatParts));
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 4;
+  const stride = width * bpp + 1;
+  const recon = Buffer.alloc(height * width * bpp);
+
+  for (let y = 0; y < height; y++) {
+    const ftype = raw[y * stride];
+    const rowIn = y * stride + 1;
+    const rowOut = y * width * bpp;
+    for (let x = 0; x < width * bpp; x++) {
+      const a = x >= bpp ? recon[rowOut + x - bpp] : 0;
+      const b = y > 0 ? recon[rowOut - width * bpp + x] : 0;
+      const c = x >= bpp && y > 0 ? recon[rowOut - width * bpp + x - bpp] : 0;
+      let val = raw[rowIn + x];
+      if (ftype === 1) val = (val + a) & 0xff;
+      else if (ftype === 2) val = (val + b) & 0xff;
+      else if (ftype === 3) val = (val + Math.floor((a + b) / 2)) & 0xff;
+      else if (ftype === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+        val = (val + pr) & 0xff;
+      }
+      recon[rowOut + x] = val;
+    }
+  }
+
+  const x0 = Math.max(0, Math.floor(cropRect.left));
+  const y0 = Math.max(0, Math.floor(cropRect.top));
+  const x1 = Math.min(width, Math.floor(cropRect.left + cropRect.width));
+  const y1 = Math.min(height, Math.floor(cropRect.top + cropRect.height));
+  const distinct = new Set();
+  for (let y = y0; y < y1; y += 2) {
+    for (let x = x0; x < x1; x += 2) {
+      const idx = (y * width + x) * bpp;
+      distinct.add(`${recon[idx]},${recon[idx + 1]},${recon[idx + 2]}`);
+      if (distinct.size > 120) return { width, height, distinctColors: distinct.size };
+    }
+  }
+  return { width, height, distinctColors: distinct.size, bitDepth };
+}
+
+const root = path.resolve(import.meta.dirname, '..', '..');
+const distDir = path.join(root, 'dist');
+const pyBin = fs.existsSync(path.join(root, '.venv', 'bin', 'python'))
+  ? path.join(root, '.venv', 'bin', 'python')
+  : 'python3';
+
+function findChrome() {
+  const candidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+function buildPayload(inputRel, cliSubCmd = 'load', extraArgs = []) {
+  const tmpFile = path.join(os.tmpdir(), `fwb-e2e-${Date.now()}-${Math.random().toString(16).slice(2)}.fwb`);
+  execFileSync(
+    pyBin,
+    ['-m', 'fem_workbench_core', cliSubCmd, path.join(root, inputRel), '--out', tmpFile, ...extraArgs],
+    {
+      cwd: root,
+      env: { ...process.env, PYTHONPATH: path.join(root, 'python') },
+      stdio: 'pipe',
+    }
+  );
+  const bytes = fs.readFileSync(tmpFile);
+  fs.unlinkSync(tmpFile);
+  return bytes;
+}
+
+async function createCdpClient(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+
+  let seq = 1;
+  const pending = new Map();
+  const consoleErrors = [];
+  const exceptions = [];
+
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+      consoleErrors.push(JSON.stringify(msg.params.args));
+    } else if (msg.method === 'Runtime.exceptionThrown') {
+      exceptions.push(JSON.stringify(msg.params.exceptionDetails));
+    }
+  });
+
+  const call = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = seq++;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+  const evalJs = async (expression) => {
+    const res = await call('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`Browser eval exception: ${JSON.stringify(res.exceptionDetails)}`);
+    }
+    return res.result?.value;
+  };
+
+  return { ws, call, evalJs, consoleErrors, exceptions };
+}
+
+async function main() {
+  const chromePath = findChrome();
+  if (!chromePath) {
+    console.error('Google Chrome not found; skipping Chrome WebGL E2E verification.');
+    process.exit(1);
+  }
+
+  // Generate real FWB1 payloads for VTU, Gmsh live Python script, Abaqus INP, and ANSYS CDB
+  const payloads = {
+    vtu: buildPayload('examples/cantilever_beam.vtu', 'load'),
+    vtu_z: buildPayload('examples/cantilever_beam.vtu', 'load', ['--compress', 'always']),
+    gmsh: buildPayload('examples/gmsh_pipe_flange.py', 'gmsh'),
+    inp: buildPayload('examples/abaqus_bracket.inp', 'load'),
+    cdb: buildPayload('examples/ansys_beam.cdb', 'load'),
+  };
+  assert.equal(payloads.vtu_z.subarray(0, 4).toString('ascii'), 'FWBZ');
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/webview.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      fs.createReadStream(path.join(distDir, 'webview.js')).pipe(res);
+      return;
+    }
+    if (req.url === '/webview.css') {
+      res.writeHead(200, { 'Content-Type': 'text/css' });
+      fs.createReadStream(path.join(distDir, 'webview.css')).pipe(res);
+      return;
+    }
+    if (req.url?.startsWith('/payload/')) {
+      const key = req.url.split('/').pop();
+      const buf = payloads[key];
+      if (!buf) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(buf);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <link rel="stylesheet" href="/webview.css" />
+  <script>
+    window.__hostOutbound = [];
+    window.acquireVsCodeApi = () => ({
+      postMessage: (m) => window.__hostOutbound.push(m),
+    });
+    window.__streamFwb = async (key, name, kind = 'dataset') => {
+      const resp = await fetch('/payload/' + key);
+      const ab = await resp.arrayBuffer();
+      const bytes = new Uint8Array(ab);
+      const id = 'e2e-' + key + '-' + Date.now();
+      window.postMessage({ type: 'loadStart', transferId: id, totalBytes: bytes.byteLength, fileName: name, warnings: [], kind }, '*');
+      window.postMessage({ type: 'loadChunk', transferId: id, offset: 0, chunk: bytes }, '*');
+      window.postMessage({ type: 'loadComplete', transferId: id, kind }, '*');
+    };
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script src="/webview.js"></script>
+</body>
+</html>`);
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const pageUrl = `http://127.0.0.1:${port}/`;
+
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-chrome-'));
+  const chrome = spawn(
+    chromePath,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu-sandbox',
+      '--enable-webgl',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${userDataDir}`,
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  try {
+    const devToolsWsBase = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Chrome DevTools timeout')), 12000);
+      const onData = (chunk) => {
+        const text = chunk.toString('utf8');
+        const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(text);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      };
+      chrome.stderr.on('data', onData);
+      chrome.stdout.on('data', onData);
+    });
+
+    const devHost = new URL(devToolsWsBase).host;
+    const targets = await (await fetch(`http://${devHost}/json`)).json();
+    const pageTarget = targets.find((t) => t.type === 'page');
+    assert.ok(pageTarget?.webSocketDebuggerUrl, 'No CDP page target found');
+
+    const cdp = await createCdpClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.call('Runtime.enable');
+    await cdp.call('Page.enable');
+    await cdp.call('Page.navigate', { url: pageUrl });
+
+    // Wait for webview ready (retry across initial navigation commit)
+    const startWait = Date.now();
+    while (Date.now() - startWait < 10000) {
+      try {
+        const ready = await cdp.evalJs(`Boolean(document.getElementById('lbl-filename'))`);
+        if (ready) break;
+      } catch {
+        // Ignore execution context reset during initial Page.navigate
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    for (const [key, fname, expectSolver] of [
+      ['vtu', 'cantilever_beam.vtu', 'VTK · VTU'],
+      ['gmsh', 'gmsh_pipe_flange.py', 'GMSH · PY'],
+      ['inp', 'abaqus_bracket.inp', 'ABAQUS · INP'],
+      ['cdb', 'ansys_beam.cdb', 'ANSYS · CDB'],
+    ]) {
+      await cdp.evalJs(`window.__streamFwb('${key}', '${fname}')`);
+      await cdp.evalJs(`new Promise((res, rej) => {
+        const t0 = Date.now();
+        const poll = () => {
+          const badge = document.getElementById('lbl-solver')?.textContent || '';
+          const overlayHidden = document.getElementById('status-overlay')?.classList.contains('hidden');
+          if (overlayHidden && badge.includes('${expectSolver}')) return res(true);
+          if (Date.now() - t0 > 8000) return rej(new Error('Timeout loading ${key}, badge=' + badge));
+          setTimeout(poll, 50);
+        };
+        poll();
+      })`);
+
+      // Verify WebGL canvas exists, has non-zero dimensions, and compositor screenshot contains rendered mesh colors
+      const canvasRect = await cdp.evalJs(`(async () => {
+        const c = document.querySelector('#viewport canvas');
+        if (!c) return { ok: false, reason: 'no canvas' };
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const r = c.getBoundingClientRect();
+        const gmshVis = getComputedStyle(document.getElementById('gmsh-section')).display !== 'none';
+        const qualityVis = getComputedStyle(document.getElementById('quality-section')).display !== 'none';
+        return {
+          ok: r.width > 100 && r.height > 100,
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+          gmshVis,
+          qualityVis,
+          stats: document.getElementById('lbl-stats')?.textContent,
+        };
+      })()`);
+      assert.ok(canvasRect.ok, `Canvas bounding rect invalid for ${key}: ${JSON.stringify(canvasRect)}`);
+      if (key === 'gmsh') {
+        assert.equal(canvasRect.gmshVis, true, 'Gmsh Desktop Studio should be visible for Gmsh models');
+        assert.equal(canvasRect.qualityVis, true, 'Mesh Quality section should be visible for Gmsh models');
+        const gmshStageCheck = await cdp.evalJs(`(() => {
+          window.__hostOutbound.length = 0;
+          const histBars = document.querySelectorAll('#quality-histogram rect').length;
+          const badBtnText = document.getElementById('btn-isolate-bad-q')?.textContent || '';
+          const summaryText = document.getElementById('gmsh-quality-summary')?.textContent || '';
+          const topoText = document.getElementById('lbl-topo-status')?.textContent || '';
+          document.getElementById('btn-gmsh-q-gamma')?.click();
+          const selectedAfterGamma = document.getElementById('sel-field')?.value || '';
+
+          const autoRemesh = document.getElementById('chk-gmsh-autoremesh');
+          autoRemesh?.click();
+          const inpSmooth = document.getElementById('inp-gmsh-smooth');
+          inpSmooth.value = '3';
+          const chkCurv = document.getElementById('chk-gmsh-curvature');
+          chkCurv.checked = true;
+          const selOpt = document.getElementById('sel-gmsh-optimize');
+          selOpt.value = 'Netgen';
+          document.getElementById('btn-gmsh-1d')?.click();
+          document.getElementById('btn-gmsh-export')?.click();
+
+          // CAD Entities chip -> inspect CAD surface -> + Phys Surf snippet IPC
+          const cadChip = document.querySelector('#gmsh-entities-list button.fw-chip');
+          cadChip?.click();
+          const cadInspectorOpen = !document.getElementById('gmsh-cad-inspector')?.classList.contains('hidden');
+          document.getElementById('btn-cad-add-surf')?.click();
+          document.getElementById('btn-gmsh-pick-cad')?.click();
+          const pickCadActive = document.getElementById('btn-gmsh-pick-cad')?.classList.contains('active');
+          if (pickCadActive) document.getElementById('btn-gmsh-pick-cad')?.click();
+
+          const groupBtn = document.querySelector('#group-chips button.fw-chip[data-group-name]');
+          groupBtn?.click();
+          const groupName = groupBtn?.getAttribute('data-group-name') || '';
+          if (groupName) {
+            window.postMessage({ type: 'highlightGroup', name: groupName }, '*');
+          }
+          return {
+            histBars,
+            badBtnText,
+            summaryText,
+            topoText,
+            selectedAfterGamma,
+            cadInspectorOpen,
+            pickCadActive,
+            outbound: window.__hostOutbound.slice(),
+            hasActiveChip: !!document.querySelector('#group-chips button.fw-chip.active[data-group-name]'),
+          };
+        })()`);
+        assert.equal(gmshStageCheck.histBars, 10, 'Quality histogram should render 10 bins');
+        assert.ok(
+          gmshStageCheck.badBtnText.includes('SICN'),
+          `Isolate bad button should report SICN status, got: ${gmshStageCheck.badBtnText}`
+        );
+        assert.ok(
+          gmshStageCheck.summaryText.includes('Gamma min='),
+          `Quality summary should report Gamma min, got: ${gmshStageCheck.summaryText}`
+        );
+        assert.equal(gmshStageCheck.topoText, 'Watertight Closed', `Gmsh solid should be watertight, got: ${gmshStageCheck.topoText}`);
+        assert.equal(gmshStageCheck.selectedAfterGamma, 'Quality_Gamma', 'Gamma button should select Quality_Gamma');
+        assert.equal(gmshStageCheck.cadInspectorOpen, true, 'CAD Entity chip click should open CAD inspector card');
+        assert.equal(gmshStageCheck.pickCadActive, true, 'Pick CAD button should toggle active');
+        assert.ok(
+          gmshStageCheck.outbound.some((m) => m.type === 'setAutoRemesh' && m.enabled === true),
+          'Expected setAutoRemesh outbound message'
+        );
+        assert.ok(
+          gmshStageCheck.outbound.some((m) => m.type === 'revealGroupInSource'),
+          'Expected revealGroupInSource outbound message'
+        );
+        assert.ok(
+          gmshStageCheck.outbound.some(
+            (m) =>
+              m.type === 'requestGmshRemesh' &&
+              m.options?.meshDim === 1 &&
+              m.options?.smoothSteps === 3 &&
+              m.options?.curvatureAdapt === true &&
+              m.options?.optimizeMethod === 'Netgen'
+          ),
+          `Expected requestGmshRemesh with Iteration 1 options, got: ${JSON.stringify(gmshStageCheck.outbound)}`
+        );
+        assert.ok(
+          gmshStageCheck.outbound.some((m) => m.type === 'insertGmshSnippet' && m.snippetType === 'physicalSurface'),
+          `Expected insertGmshSnippet outbound message, got: ${JSON.stringify(gmshStageCheck.outbound)}`
+        );
+        assert.ok(
+          gmshStageCheck.outbound.some((m) => m.type === 'requestGmshExport'),
+          `Expected requestGmshExport outbound message, got: ${JSON.stringify(gmshStageCheck.outbound)}`
+        );
+        assert.equal(gmshStageCheck.hasActiveChip, true, 'Group chip should stay active');
+      } else {
+        assert.equal(canvasRect.gmshVis, false, `Gmsh Desktop Studio must stay hidden for ${key}`);
+      }
+
+      if (key === 'inp' || key === 'cdb') {
+        assert.equal(canvasRect.qualityVis, true, `Mesh Quality section should be visible for ${key}`);
+        const groupCheck = await cdp.evalJs(`(() => {
+          const btns = Array.from(document.querySelectorAll('#group-chips button.fw-chip'));
+          const infoBadges = Array.from(document.querySelectorAll('#group-chips span.fw-chip.info'));
+          if (btns.length < 2) return { ok: false, reason: 'expected >= 2 buttons', btns: btns.length };
+          const groupBtn = btns.find((b) => !b.textContent.startsWith('All'));
+          if (!groupBtn) return { ok: false, reason: 'no group button found' };
+          groupBtn.click();
+          const threshAfterClick = document.getElementById('chk-thresh')?.checked;
+          const activeAfterClick = groupBtn.classList.contains('active');
+          btns[0].click(); // All (Show Full Mesh)
+          const threshAfterReset = document.getElementById('chk-thresh')?.checked;
+          let instancedMatch = false;
+          if (document.getElementById('lbl-solver')?.textContent?.includes('ABAQUS')) {
+            window.postMessage({ type: 'highlightGroup', name: 'WEB_SECTION' }, '*');
+            instancedMatch = true;
+          }
+          return {
+            ok: true,
+            infoCount: infoBadges.length,
+            threshAfterClick,
+            activeAfterClick,
+            threshAfterReset,
+            instancedMatch,
+          };
+        })()`);
+        if (key === 'inp') {
+          await cdp.evalJs(`new Promise((r) => setTimeout(r, 40))`);
+          const inpActive = await cdp.evalJs(`(() => {
+            const active = document.querySelector('#group-chips button.fw-chip.active')?.getAttribute('data-group-name') || '';
+            document.querySelector('#group-chips button.fw-chip')?.click(); // reset to All
+            return active;
+          })()`);
+          assert.ok(inpActive.endsWith('WEB_SECTION'), `Expected unprefixed WEB_SECTION highlight to activate instanced chip, got: ${inpActive}`);
+        }
+        assert.ok(groupCheck.ok, `Group chip check failed for ${key}: ${JSON.stringify(groupCheck)}`);
+        assert.equal(groupCheck.threshAfterClick, true, `${key} group chip click should activate threshold filter`);
+        assert.equal(groupCheck.activeAfterClick, true, `${key} group chip click should set active class`);
+        assert.equal(groupCheck.threshAfterReset, false, `${key} reset chip should clear threshold filter`);
+        if (key === 'inp') {
+          assert.ok(groupCheck.infoCount >= 1, 'Abaqus NSET should render as non-clickable span.fw-chip.info badge');
+        }
+        const bcCheck = await cdp.evalJs(`(() => {
+          const barVis = getComputedStyle(document.getElementById('bc-load-bar')).display !== 'none';
+          const badge = document.getElementById('bc-load-badge')?.textContent || '';
+          const chk = document.getElementById('chk-bc-symbols');
+          chk?.click();
+          const offInPipe = Array.from(document.querySelectorAll('#pipeline-list .fw-pipe-item')).find((r) =>
+            r.textContent?.includes('BC / Load Symbols')
+          )?.querySelector('button')?.textContent;
+          chk?.click();
+          return { barVis, badge, offInPipe };
+        })()`);
+        assert.equal(bcCheck.barVis, true, `${key} BC/Load 3D toggle bar should be visible`);
+        assert.equal(bcCheck.badge, 'BC: 4 · Load: 2', `${key} BC/Load badge mismatch: ${bcCheck.badge}`);
+        assert.equal(bcCheck.offInPipe, 'OFF', 'Toggling BC symbols off should sync Pipeline Browser pill');
+      }
+
+      const shot = await cdp.call('Page.captureScreenshot', { format: 'png' });
+      const pxCheck = samplePngDistinctColors(shot.data, canvasRect);
+      assert.ok(
+        pxCheck.distinctColors >= 8,
+        `WebGL render check failed for ${key} (expected >= 8 distinct mesh/colormap pixels): ${JSON.stringify(pxCheck)}`
+      );
+      console.log(`✔ Chrome WebGL rendered ${fname}: ${canvasRect.stats} (${pxCheck.distinctColors}+ distinct colors)`);
+    }
+
+    // Exercise interactive Quality & Threshold controls on CDB scene
+    await cdp.evalJs(`(() => {
+      document.getElementById('btn-gmsh-q-sicn')?.click();
+      document.getElementById('chk-thresh')?.click();
+      document.getElementById('chk-thresh')?.click();
+      return true;
+    })()`);
+
+    // Exercise Calculator, Deform, Glyph3D, Slice, PlotOverLine + Pipeline Browser sync on VTU scene
+    await cdp.evalJs(`window.__streamFwb('vtu', 'cantilever_beam.vtu')`);
+    await cdp.evalJs(`new Promise((res, rej) => {
+      const t0 = Date.now();
+      const poll = () => {
+        const badge = document.getElementById('lbl-solver')?.textContent || '';
+        const overlayHidden = document.getElementById('status-overlay')?.classList.contains('hidden');
+        if (overlayHidden && badge.includes('VTK · VTU')) return res(true);
+        if (Date.now() - t0 > 8000) return rej(new Error('Timeout reloading vtu'));
+        setTimeout(poll, 50);
+      };
+      poll();
+    })`);
+    const postProcCheck = await cdp.evalJs(`(() => {
+      const nameInp = document.getElementById('inp-calc-name');
+      const exprInp = document.getElementById('inp-calc-expr');
+      nameInp.value = 'DispMm';
+      exprInp.value = 'mag(DEPL) * 1000';
+      document.getElementById('btn-calc-apply')?.click();
+      const calcErr = document.getElementById('calc-error')?.textContent || '';
+      const selFieldVal = document.getElementById('sel-field')?.value;
+
+      document.getElementById('chk-deform')?.click();
+      document.getElementById('chk-glyph')?.click();
+      const sel = document.getElementById('sel-slice-mode');
+      sel.value = 'slice';
+      sel.dispatchEvent(new Event('change'));
+
+      const btnPlot = document.getElementById('btn-plot-line');
+      btnPlot?.click();
+      const plotBtnActiveOn = btnPlot?.classList.contains('active');
+      const drawerHiddenOn = document.getElementById('chart-drawer')?.classList.contains('hidden');
+      const polyPts = document.querySelector('#chart-svg polyline')?.getAttribute('points') || '';
+
+      // Toggle PlotOverLine off via Pipeline Browser eye button to verify #btn-plot-line .active sync
+      const pipeRows = Array.from(document.querySelectorAll('#pipeline-list .fw-pipe-item'));
+      const plotRow = pipeRows.find((r) => r.textContent?.includes('PlotOverLine'));
+      plotRow?.querySelector('button')?.click();
+      const plotBtnActiveAfterPipe = document.getElementById('btn-plot-line')?.classList.contains('active');
+
+      return {
+        calcErr,
+        selFieldVal,
+        plotBtnActiveOn,
+        drawerHiddenOn,
+        hasPolyline: polyPts.length > 5,
+        plotBtnActiveAfterPipe,
+      };
+    })()`);
+    assert.equal(postProcCheck.calcErr, '', `Calculator error: ${postProcCheck.calcErr}`);
+    assert.equal(postProcCheck.selFieldVal, 'DispMm', 'Calculator should select derived DispMm field');
+    assert.equal(postProcCheck.plotBtnActiveOn, true, 'Plot Line button should be active');
+    assert.equal(postProcCheck.drawerHiddenOn, false, 'Chart drawer should open on Plot Line');
+    assert.equal(postProcCheck.hasPolyline, true, 'PlotOverLine SVG should contain polyline points');
+    assert.equal(postProcCheck.plotBtnActiveAfterPipe, false, 'Toggling PlotOverLine in Pipeline Browser must sync btn-plot-line active class');
+
+    // Verify Stage 1-3 UX upgrades on VTU: Tabs, Focus HUD, CAD shortcuts, ViewCube, Colorbar Bands/Log/Yield, Slice Gizmo, Min/Max Pins, Bookmark, Screenshot, Diagnostics
+    const vtuRect = await cdp.evalJs(`(() => {
+      const r = document.querySelector('#viewport canvas').getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    })()`);
+
+    // Stage 1: Tabs, Focus HUD, Shortcuts, Colorbar engineering controls
+    const stage1Check = await cdp.evalJs(`(() => {
+      document.querySelector('.fw-tab-btn[data-tab="color"]')?.click();
+      const filtersHidden = getComputedStyle(document.getElementById('acc-warp')).display === 'none';
+      document.querySelector('.fw-tab-btn[data-tab="all"]')?.click();
+
+      document.getElementById('btn-focus-hud')?.click();
+      const focusOn = document.getElementById('fw-root')?.classList.contains('focus-hud');
+      document.getElementById('btn-exit-focus')?.click();
+      const focusOff = !document.getElementById('fw-root')?.classList.contains('focus-hud');
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w' }));
+      const reprAfterW = document.getElementById('sel-repr')?.value;
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
+
+      const bandsSel = document.getElementById('sel-cmap-bands');
+      bandsSel.value = '8';
+      bandsSel.dispatchEvent(new Event('change'));
+      const scaleSel = document.getElementById('sel-cmap-scale');
+      scaleSel.value = 'log10';
+      scaleSel.dispatchEvent(new Event('change'));
+      const yieldChk = document.getElementById('chk-yield-clamp');
+      const yieldLim = document.getElementById('inp-yield-limit');
+      yieldLim.value = '5000';
+      yieldLim.dispatchEvent(new Event('change'));
+      yieldChk.click();
+      const cbMaxText = document.getElementById('cb-max')?.textContent || '';
+
+      // Restore smooth linear for subsequent pin/slice checks
+      yieldChk.click();
+      bandsSel.value = '256';
+      bandsSel.dispatchEvent(new Event('change'));
+      scaleSel.value = 'linear';
+      scaleSel.dispatchEvent(new Event('change'));
+
+      return { filtersHidden, focusOn, focusOff, reprAfterW, cbMaxText };
+    })()`);
+    assert.equal(stage1Check.filtersHidden, true, 'Switching to Color tab should hide filter accordions');
+    assert.equal(stage1Check.focusOn, true, 'Focus HUD should activate .focus-hud');
+    assert.equal(stage1Check.focusOff, true, 'Exit Focus pill should restore chrome');
+    assert.equal(stage1Check.reprAfterW, 'surface', 'Shortcut W should cycle representation mode');
+    assert.ok(stage1Check.cbMaxText.includes('Re'), 'Yield clamp should annotate colorbar max with (Re)');
+
+    // Stage 2: Custom normal Slice Gizmo & Min/Max 3D pins + Measure distance via real CDP clicks
+    const stage2UiCheck = await cdp.evalJs(`(() => {
+      document.querySelector('#viewcube .cam-preset[data-view="-x"]')?.click();
+      document.getElementById('btn-minmax')?.click();
+      const sliceAxis = document.getElementById('sel-slice-axis');
+      sliceAxis.value = 'diag';
+      sliceAxis.dispatchEvent(new Event('change'));
+      const pinMaxVis = !document.getElementById('pin-max')?.classList.contains('hidden');
+      const pinMinVis = !document.getElementById('pin-min')?.classList.contains('hidden');
+      const pinMaxText = document.getElementById('pin-max')?.textContent || '';
+
+      // Switch slice back off so mesh fills viewport for Measure / Pick-Line CDP clicks
+      const sliceMode = document.getElementById('sel-slice-mode');
+      sliceMode.value = 'off';
+      sliceMode.dispatchEvent(new Event('change'));
+      document.querySelector('#viewcube .cam-preset[data-view="iso"]')?.click();
+      document.getElementById('btn-reset-cam')?.click();
+      document.getElementById('btn-measure')?.click();
+      return { pinMaxVis, pinMinVis, pinMaxText };
+    })()`);
+    assert.equal(stage2UiCheck.pinMaxVis, true, 'Min/Max button should project MAX 3D pin onto viewport');
+    assert.equal(stage2UiCheck.pinMinVis, true, 'Min/Max button should project MIN 3D pin onto viewport');
+    assert.ok(stage2UiCheck.pinMaxText.startsWith('MAX '), 'MAX pin should render formatted value');
+
+    // Click two points near mesh center via CDP to verify real WebGL 2-point distance measurement
+    for (const fracX of [0.46, 0.56]) {
+      const mx = Math.round(vtuRect.left + vtuRect.width * fracX);
+      const my = Math.round(vtuRect.top + vtuRect.height * 0.5);
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, button: 'none' });
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: mx, y: my, button: 'left', clickCount: 1 });
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: mx, y: my, button: 'left', clickCount: 1 });
+    }
+    const measureCardText = await cdp.evalJs(`document.getElementById('measure-card')?.textContent || ''`);
+    assert.ok(measureCardText.includes('d ='), `Measure card should compute distance d =, got: ${measureCardText}`);
+
+    // Turn Measure off and verify Picked A->B Plot Over Line via two CDP clicks
+    await cdp.evalJs(`(() => {
+      document.getElementById('btn-measure')?.click();
+      document.getElementById('btn-plot-line')?.click();
+      const selAxis = document.getElementById('sel-plot-axis');
+      selAxis.value = 'picked';
+      selAxis.dispatchEvent(new Event('change'));
+    })()`);
+    for (const fracX of [0.46, 0.56]) {
+      const mx = Math.round(vtuRect.left + vtuRect.width * fracX);
+      const my = Math.round(vtuRect.top + vtuRect.height * 0.5);
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, button: 'none' });
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: mx, y: my, button: 'left', clickCount: 1 });
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: mx, y: my, button: 'left', clickCount: 1 });
+    }
+    const pickedCheck = await cdp.evalJs(`(() => {
+      const title = document.getElementById('chart-title')?.textContent || '';
+      const poly = document.querySelector('#chart-svg polyline')?.getAttribute('points') || '';
+      return { title, hasPoly: poly.length > 5 };
+    })()`);
+    assert.ok(pickedCheck.title.includes('picked A → B'), `Expected picked line title, got: ${pickedCheck.title}`);
+    assert.equal(pickedCheck.hasPoly, true, 'Picked A->B PlotOverLine should draw SVG polyline');
+
+    // Stage 3: View Bookmark Save/Restore, Report 2x PNG export, and Interactive Diagnostic Card
+    const stage3Check = await cdp.evalJs(`(async () => {
+      window.__hostOutbound.length = 0;
+      document.getElementById('btn-save-view')?.click();
+      const saveMsg = window.__hostOutbound.find((m) => m.type === 'saveViewBookmark');
+
+      const selRepr = document.getElementById('sel-repr');
+      selRepr.value = 'wireframe';
+      selRepr.dispatchEvent(new Event('change'));
+      if (saveMsg) {
+        window.postMessage({ type: 'applyViewBookmark', json: saveMsg.json }, '*');
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      document.getElementById('btn-shot-report')?.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const shotMsg = window.__hostOutbound.find((m) => m.type === 'saveScreenshotPng');
+
+      window.postMessage({ type: 'error', message: 'Cannot visualize offline', details: 'job.odb SIMULIA Abaqus' }, '*');
+      await new Promise((r) => setTimeout(r, 50));
+      const diagTitle = document.querySelector('.fw-diag-card strong')?.textContent || '';
+      document.getElementById('btn-diag-env')?.click();
+      const envCmd = window.__hostOutbound.find((m) => m.type === 'runHostCommand');
+
+      // Verify invalid bookmark JSON surfaces explicit error instead of silent swallow
+      window.postMessage({ type: 'applyViewBookmark', json: '{invalid' }, '*');
+      await new Promise((r) => setTimeout(r, 50));
+      const invalidBmErr = document.querySelector('.fw-error-box strong')?.textContent || '';
+
+      return {
+        hasBookmark: Boolean(saveMsg && JSON.parse(saveMsg.json).version === 1),
+        restoredRepr: document.getElementById('sel-repr')?.value,
+        hasPng: Boolean(shotMsg && shotMsg.pngBase64.startsWith('data:image/png;base64,')),
+        diagTitle,
+        hasEnvCmd: envCmd?.command === 'femWorkbench.checkEnvironments',
+        invalidBmErr,
+      };
+    })()`);
+    assert.equal(stage3Check.hasBookmark, true, 'Save View should serialize v1 bookmark');
+    assert.equal(stage3Check.restoredRepr, 'surface', 'applyViewBookmark should restore representation mode');
+    assert.equal(stage3Check.hasPng, true, 'Report 2x screenshot should emit PNG base64 to host');
+    assert.ok(stage3Check.diagTitle.includes('Abaqus'), `Expected Abaqus diagnostic card, got: ${stage3Check.diagTitle}`);
+    assert.equal(stage3Check.hasEnvCmd, true, 'Diagnostic card should trigger Inspect FEM Environments');
+    assert.ok(stage3Check.invalidBmErr.includes('Invalid view bookmark'), `Expected bookmark error overlay, got: ${stage3Check.invalidBmErr}`);
+
+    // Iteration 1: Element Shrink, Free Boundary Edges, and Harmonic Modal Warp Animation
+    const iter1Check = await cdp.evalJs(`(async () => {
+      const rngShrink = document.getElementById('rng-shrink');
+      rngShrink.value = '0.75';
+      rngShrink.dispatchEvent(new Event('input'));
+      const shrinkLabel = document.getElementById('lbl-shrink')?.textContent || '';
+      rngShrink.value = '1';
+      rngShrink.dispatchEvent(new Event('input'));
+
+      document.getElementById('btn-free-edges')?.click();
+      const freeActive = document.getElementById('btn-free-edges')?.classList.contains('active');
+      const freePipeText = Array.from(document.querySelectorAll('#pipeline-list .fw-pipe-item')).find((r) =>
+        r.textContent?.includes('Free Boundary Edges')
+      )?.querySelector('button')?.textContent;
+      document.getElementById('btn-free-edges')?.click();
+
+      const chkHarmonic = document.getElementById('chk-warp-harmonic');
+      chkHarmonic?.click();
+      const playBtn = document.getElementById('btn-warp-play');
+      const playEnabled = !playBtn?.disabled;
+      playBtn?.click();
+      const playRunningText = playBtn?.textContent || '';
+      await new Promise((r) => setTimeout(r, 90));
+      playBtn?.click();
+      const playStoppedText = playBtn?.textContent || '';
+      return { shrinkLabel, freeActive, freePipeText, playEnabled, playRunningText, playStoppedText };
+    })()`);
+    assert.equal(iter1Check.shrinkLabel, '0.75', `Shrink label should read 0.75, got: ${iter1Check.shrinkLabel}`);
+    assert.equal(iter1Check.freeActive, true, 'Free Edges button should toggle active');
+    assert.equal(iter1Check.freePipeText, 'ON', 'Pipeline Browser should sync Free Boundary Edges ON');
+    assert.equal(iter1Check.playEnabled, true, 'Animate Mode button should enable when Warp + Harmonic checked');
+    assert.equal(iter1Check.playRunningText, 'Stop Mode', 'Animate Mode should show Stop Mode while running');
+    assert.equal(iter1Check.playStoppedText, 'Animate Mode', 'Animate Mode should restore label when stopped');
+
+    // Loops 2 & 3: FWBZ browser DecompressionStream, Table SpreadSheet, Point Over Time, Orbit LOD, and Split Compare (A/B + Diff)
+    await cdp.evalJs(`(() => {
+      document.getElementById('lbl-filename').textContent = '__loading__';
+      document.getElementById('status-overlay').innerHTML = '<div id="status-text">Loading FWBZ...</div>';
+      window.__streamFwb('vtu_z', 'cantilever_compressed.vtu');
+    })()`);
+    await cdp.evalJs(`new Promise((res, rej) => {
+      const t0 = Date.now();
+      const poll = () => {
+        const fn = document.getElementById('lbl-filename')?.textContent || '';
+        const err = document.querySelector('.fw-error-box')?.textContent || '';
+        if (err) return rej(new Error('Webview error after FWBZ: ' + err));
+        const overlayHidden = document.getElementById('status-overlay')?.classList.contains('hidden');
+        if (overlayHidden && fn.includes('cantilever_beam.vtu')) return res(true);
+        if (Date.now() - t0 > 8000) return rej(new Error('Timeout decoding FWBZ payload, fn=' + fn));
+        setTimeout(poll, 50);
+      };
+      poll();
+    })`);
+    const loops23Check = await cdp.evalJs(`(async () => {
+      window.__hostOutbound.length = 0;
+      document.getElementById('btn-table')?.click();
+      const rowCount = document.querySelectorAll('#extreme-table-body tr').length;
+      document.querySelector('#extreme-table-body tr')?.click();
+      const probeOpenAfterRow = !document.getElementById('probe-card')?.classList.contains('hidden');
+
+      document.getElementById('btn-plot-line')?.click();
+      const selAxis = document.getElementById('sel-plot-axis');
+      selAxis.value = 'overTime';
+      selAxis.dispatchEvent(new Event('change'));
+      const timeTitle = document.getElementById('chart-title')?.textContent || '';
+      const timeHasPoly = (document.querySelector('#chart-svg polyline')?.getAttribute('points') || '').length > 0;
+
+      const chkLod = document.getElementById('chk-lod');
+      chkLod?.click();
+      const lodChecked = Boolean(chkLod?.checked);
+
+      document.getElementById('btn-compare')?.click();
+      const sentCompareReq = window.__hostOutbound.some((m) => m.type === 'requestCompareFile');
+      await window.__streamFwb('vtu', 'compare_beam.vtu', 'compare');
+      await new Promise((r) => setTimeout(r, 120));
+      const compareVisible = !document.getElementById('compare-pane')?.classList.contains('hidden');
+      const hasCompareCanvas = Boolean(document.querySelector('#compare-viewport canvas'));
+
+      const chkDiff = document.getElementById('chk-compare-diff');
+      chkDiff?.click();
+      const diffTitle = document.getElementById('lbl-compare-title')?.textContent || '';
+      document.getElementById('btn-compare-close')?.click();
+      const compareClosed = document.getElementById('compare-pane')?.classList.contains('hidden');
+
+      return {
+        rowCount,
+        probeOpenAfterRow,
+        timeTitle,
+        timeHasPoly,
+        lodChecked,
+        sentCompareReq,
+        compareVisible,
+        hasCompareCanvas,
+        diffTitle,
+        compareClosed,
+      };
+    })()`);
+    assert.equal(loops23Check.rowCount, 25, `Top-25 table should render 25 rows, got ${loops23Check.rowCount}`);
+    assert.equal(loops23Check.probeOpenAfterRow, true, 'Clicking table row should show probe card');
+    assert.ok(loops23Check.timeTitle.includes('Over Time'), `Expected Over Time title, got: ${loops23Check.timeTitle}`);
+    assert.equal(loops23Check.timeHasPoly, true, 'Point Over Time chart should draw polyline');
+    assert.equal(loops23Check.lodChecked, true, 'Orbit LOD checkbox should toggle cleanly');
+    assert.equal(loops23Check.sentCompareReq, true, 'Compare button should emit requestCompareFile');
+    assert.equal(loops23Check.compareVisible, true, 'Compare pane should become visible on compare stream');
+    assert.equal(loops23Check.hasCompareCanvas, true, 'Compare pane should render second WebGL canvas');
+    assert.ok(loops23Check.diffTitle.includes('Diff (B−A)'), `Diff toggle should compute Diff (B−A), got: ${loops23Check.diffTitle}`);
+    assert.equal(loops23Check.compareClosed, true, 'Close Compare button should hide compare pane');
+
+    assert.equal(cdp.consoleErrors.length, 0, `Console errors: ${cdp.consoleErrors.join('; ')}`);
+    assert.equal(cdp.exceptions.length, 0, `Uncaught exceptions: ${cdp.exceptions.join('; ')}`);
+    console.log('✔ Chrome WebGL E2E passed with 0 console errors and 0 uncaught exceptions.');
+
+    cdp.ws.close();
+  } finally {
+    chrome.kill('SIGKILL');
+    await new Promise((r) => chrome.once('exit', r));
+    server.close();
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Ignore macOS temp dir cleanup race
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

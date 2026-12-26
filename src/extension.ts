@@ -1,0 +1,286 @@
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { PythonBridge } from './backend/pythonBridge.js';
+import { ExportFormEditorProvider } from './editors/exportFormEditor.js';
+import { FemViewerProvider } from './editors/femViewerProvider.js';
+import { CodeAsterRunner } from './solvers/codeAsterRunner.js';
+import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
+import { FenicsxRunner } from './solvers/fenicsxRunner.js';
+import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
+import { FemProjectExplorer } from './views/femProjectExplorer.js';
+
+function resolveTargetUri(arg?: unknown): vscode.Uri | undefined {
+  if (arg instanceof vscode.Uri) return arg;
+  if (arg && typeof arg === 'object' && 'resourceUri' in arg) {
+    const maybe = (arg as { resourceUri?: vscode.Uri }).resourceUri;
+    if (maybe instanceof vscode.Uri) return maybe;
+  }
+  return vscode.window.activeTextEditor?.document.uri;
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  const pythonBridge = new PythonBridge(context);
+  const viewerProvider = new FemViewerProvider(context, pythonBridge);
+  const fenicsxRunner = new FenicsxRunner(pythonBridge, viewerProvider);
+  const codeAsterRunner = new CodeAsterRunner(context);
+  const commSupport = new CodeAsterLanguageSupport(context);
+  const explorer = new FemProjectExplorer(context.extensionUri);
+
+  // Status bar indicator for FEM Workbench environment
+  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  statusBar.text = '$(layers) FEM Workbench';
+  statusBar.tooltip = 'Click to inspect or switch FEM Python / Solver environments';
+  statusBar.command = 'femWorkbench.selectPythonEnvironment';
+  statusBar.show();
+
+  context.subscriptions.push(
+    statusBar,
+    ...FemViewerProvider.register(context, pythonBridge),
+    ExportFormEditorProvider.register(context),
+    vscode.window.registerTreeDataProvider('femWorkbench.explorer', explorer),
+
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      FemViewerProvider.triggerAutoRemeshForUri(doc.uri);
+    }),
+
+    vscode.window.onDidChangeTextEditorSelection((ev) => {
+      const doc = ev.textEditor.document;
+      if (!/\.(geo|py|inp|cdb|comm)$/i.test(doc.uri.fsPath)) return;
+      const lineText = doc.lineAt(ev.selections[0].active.line).text;
+      const matchers = [
+        /Physical\s+\w+\s*\(\s*["']([^"']+)["']/i,
+        /addPhysicalGroup\([^)]*["']([^"']+)["']/i,
+        /(?:ELSET|NSET)\s*=\s*([A-Za-z0-9_.-]+)/i,
+        /(?:\*INSTANCE|\*PART)[^,\r\n]*,\s*NAME\s*=\s*([A-Za-z0-9_.-]+)/i,
+        /GROUP_M[AN]\s*=\s*["']([^"']+)["']/i,
+        /^\s*CMBLOCK\s*,\s*([A-Za-z0-9_.-]+)/i,
+      ];
+      for (const re of matchers) {
+        const m = re.exec(lineText);
+        if (m && m[1]) {
+          FemViewerProvider.notifyGroupSelection(doc.uri, m[1]);
+          break;
+        }
+      }
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.refreshExplorer', () => explorer.refresh()),
+
+    vscode.commands.registerCommand('femWorkbench.openInViewer', async (arg?: unknown) => {
+      let uri = resolveTargetUri(arg);
+      if (!uri) {
+        const picked = await vscode.window.showOpenDialog({
+          canSelectMany: false,
+          filters: {
+            'FEM Meshes & Results': [
+              'vtu',
+              'vtp',
+              'vtk',
+              'pvd',
+              'med',
+              'rmed',
+              'xdmf',
+              'xmf',
+              'msh',
+              'geo',
+              'inp',
+              'cdb',
+              'npz',
+              'odb',
+              'rst',
+              'rth',
+            ],
+          },
+          title: 'Open FEM File in 3D Viewer',
+        });
+        uri = picked?.[0];
+      }
+      if (!uri) return;
+      const ext = path.extname(uri.fsPath).toLowerCase();
+      if (ext === '.bp' || ext === '.py' || ext === '.geo') {
+        await viewerProvider.openProgrammaticPanel(uri);
+      } else if (ext === '.npz') {
+        await vscode.commands.executeCommand('vscode.openWith', uri, FemViewerProvider.npzViewType);
+      } else {
+        await vscode.commands.executeCommand('vscode.openWith', uri, FemViewerProvider.viewType);
+      }
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.openInGmshStudio', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg);
+      if (!uri) {
+        vscode.window.showWarningMessage('Open or select a .geo, .msh, or Python gmsh script first.');
+        return;
+      }
+      await viewerProvider.openProgrammaticPanel(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.openAdiosDirectory', async () => {
+      const picked = await vscode.window.showOpenDialog({
+        canSelectFiles: false,
+        canSelectFolders: true,
+        canSelectMany: false,
+        title: 'Select ADIOS2 (.bp) Result Folder',
+      });
+      if (!picked || picked.length === 0) return;
+      await viewerProvider.openProgrammaticPanel(picked[0]);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.selectPythonEnvironment', async () => {
+      await fenicsxRunner.selectEnvironmentInteractive();
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.checkEnvironments', async () => {
+      await fenicsxRunner.inspectEnvironment();
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.runFenicsx', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg);
+      if (!uri) {
+        vscode.window.showWarningMessage('Open or select a FEniCSx Python script first.');
+        return;
+      }
+      await fenicsxRunner.runSimulation(uri, false);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.runFenicsxMpi', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg);
+      if (!uri) {
+        vscode.window.showWarningMessage('Open or select a FEniCSx Python script first.');
+        return;
+      }
+      await fenicsxRunner.runSimulation(uri, true);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.runCodeAster', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.export')) {
+        vscode.window.showWarningMessage('Open or select a Code_Aster .export file first.');
+        return;
+      }
+      await codeAsterRunner.runStudy(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.validateCodeAsterStudy', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg);
+      if (!uri) return;
+      if (uri.fsPath.toLowerCase().endsWith('.export')) {
+        await commSupport.validateExportStudy(uri);
+      } else if (uri.fsPath.toLowerCase().endsWith('.comm')) {
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await commSupport.validateCommDocument(doc);
+        vscode.window.showInformationMessage('Validated .comm file (see Problems panel for any issues).');
+      } else {
+        vscode.window.showWarningMessage('Select a Code_Aster .export or .comm file to validate.');
+      }
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.extractCodeAsterCatalog', async () => {
+      await commSupport.extractCatalogFromPython(pythonBridge);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.openMessConvergence', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.mess')) {
+        vscode.window.showWarningMessage('Open or select a Code_Aster .mess log file first.');
+        return;
+      }
+      await codeAsterRunner.openMessConvergenceMonitor(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.generateStudy', async () => {
+      await generateSimulationStudyInteractive(() => explorer.refresh());
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.convertToVtu', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg);
+      if (!uri) return;
+      const defaultOut = uri.fsPath.replace(/\.[^.]+$/, '') + '.converted.vtu';
+      const saveUri = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(defaultOut),
+        filters: { 'VTK Unstructured Grid': ['vtu'] },
+        title: 'Export Converted VTU File',
+      });
+      if (!saveUri) return;
+
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `Converting ${path.basename(uri.fsPath)} to VTU...`,
+          cancellable: true,
+        },
+        async (_progress, token) => {
+          try {
+            await pythonBridge.convertToVtu(uri.fsPath, saveUri.fsPath, 0, token);
+            const choice = await vscode.window.showInformationMessage(
+              `Converted to ${path.basename(saveUri.fsPath)}`,
+              'Open in FEM Viewer'
+            );
+            if (choice === 'Open in FEM Viewer') {
+              await vscode.commands.executeCommand(
+                'vscode.openWith',
+                saveUri,
+                FemViewerProvider.viewType
+              );
+            }
+          } catch (err) {
+            vscode.window.showErrorMessage(`Conversion failed: ${String(err)}`);
+          }
+        }
+      );
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.inspectNpz', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg);
+      if (!uri) return;
+      try {
+        const info = await pythonBridge.inspectFile(uri.fsPath);
+        const doc = await vscode.workspace.openTextDocument({
+          language: 'json',
+          content: JSON.stringify(info, null, 2),
+        });
+        await vscode.window.showTextDocument(doc, { preview: true });
+      } catch (err) {
+        vscode.window.showErrorMessage(`NPZ inspection failed: ${String(err)}`);
+      }
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.createProjectManifest', async () => {
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      if (!folder) {
+        vscode.window.showWarningMessage('Open a workspace folder before initializing fem-workbench.json.');
+        return;
+      }
+      const target = path.join(folder.uri.fsPath, 'fem-workbench.json');
+      try {
+        await fs.access(target);
+        const doc = await vscode.workspace.openTextDocument(target);
+        await vscode.window.showTextDocument(doc);
+        return;
+      } catch {
+        // Create new manifest
+      }
+      const template = {
+        name: path.basename(folder.uri.fsPath),
+        solver: 'mixed',
+        mesh: ['mesh.med', 'mesh.xdmf'],
+        materials: [{ name: 'Steel_S355', E: 210e9, nu: 0.3, rho: 7850 }],
+        boundaryConditions: [{ name: 'Clamp_Base', group: 'BASE', type: 'Dirichlet', value: [0, 0, 0] }],
+        solverConfig: {
+          fenicsxScript: 'simulation.py',
+          mpiProcesses: 4,
+          codeAsterExport: 'study.export',
+        },
+        results: ['resultats.rmed', 'solution.vtu'],
+        logs: ['message.mess'],
+      };
+      await fs.writeFile(target, JSON.stringify(template, null, 2) + '\n', 'utf8');
+      explorer.refresh();
+      const doc = await vscode.workspace.openTextDocument(target);
+      await vscode.window.showTextDocument(doc);
+    })
+  );
+}
+
+export function deactivate(): void {}

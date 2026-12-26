@@ -1,0 +1,446 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as zlib from 'node:zlib';
+import { validateCommText } from '../src/parsers/commValidator.js';
+import {
+  parseCodeAsterExport,
+  parseCodeAsterMessConvergence,
+  parseCodeAsterMessDiagnostics,
+  serializeCodeAsterExport,
+  validateCodeAsterExport,
+} from '../src/parsers/exportParser.js';
+import { decodeFwb1, decodeFwbAny, encodeFwb1 } from '../src/parsers/fwbCodec.js';
+import { parsePvdEntries } from '../src/parsers/pvdParser.js';
+import {
+  computeVonMisesFromBuffer,
+  extractSurfaceAndWireframe,
+  parseVtkFileBuffer,
+} from '../src/parsers/vtkParser.js';
+import {
+  buildLodDecimatedPolys,
+  buildShrunkPolysAndPoints,
+  computeFieldDifference,
+  computeHistogramBins,
+  computeMinMaxLocations,
+  computeSlicePlaneGeometry,
+  computeSurfaceTopologyDiagnostics,
+  extractTopKTuples,
+  getDiagnosticGuide,
+  parseViewBookmark,
+  serializeViewBookmark,
+} from '../src/webview/caeHelpers.js';
+import {
+  evaluateCalculatorExpression,
+  FieldLookupEntry,
+  filterPolysByThreshold,
+  sampleScalarAlongLine,
+} from '../src/webview/filters.js';
+
+function packZlibBlock(buf: Buffer): Buffer {
+  const comp = zlib.deflateSync(buf);
+  const hdr = Buffer.alloc(16);
+  hdr.writeUInt32LE(1, 0);
+  hdr.writeUInt32LE(buf.length, 4);
+  hdr.writeUInt32LE(buf.length, 8);
+  hdr.writeUInt32LE(comp.length, 12);
+  return Buffer.concat([hdr, comp]);
+}
+
+test('pure-TS VTU ASCII parser extracts outer skin, cell data, and Von Mises', () => {
+  const vtu = `<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="5" NumberOfCells="2">
+      <Points>
+        <DataArray type="Float32" NumberOfComponents="3" format="ascii">
+          0 0 0  1 0 0  0 1 0  0 0 1  0 0 -1
+        </DataArray>
+      </Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">
+          0 1 2 3  0 2 1 4
+        </DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">
+          4 8
+        </DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">
+          10 10
+        </DataArray>
+      </Cells>
+      <PointData>
+        <DataArray type="Float32" Name="DEPL" NumberOfComponents="3" format="ascii">
+          0 0 0  0.1 0 0  0 0.2 0  0 0 0.3  0 0 -0.1
+        </DataArray>
+      </PointData>
+      <CellData>
+        <DataArray type="Float32" Name="SIGM" NumberOfComponents="6" ComponentName0="SIXX" ComponentName1="SIYY" ComponentName2="SIZZ" ComponentName3="SIXY" ComponentName4="SIXZ" ComponentName5="SIYZ" format="ascii">
+          100 0 0 0 0 0  200 0 0 0 0 0
+        </DataArray>
+      </CellData>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>`;
+
+  const parsed = parseVtkFileBuffer(new TextEncoder().encode(vtu), 'beam.vtu');
+  assert.equal(parsed.format, 'vtu');
+  assert.equal(parsed.timesteps.length, 1);
+  const ts = parsed.timesteps[0];
+  assert.equal(ts.numVolumeCells, 2);
+  assert.equal(ts.numSurfaceCells, 6);
+
+  const vmField = ts.fields.find((f) => f.name === 'SIGM_VonMises');
+  assert.ok(vmField);
+  assert.equal(vmField.provenance, 'derived');
+  assert.equal(vmField.data.length, 6);
+
+  // Roundtrip through aligned FWB1 binary wire codec
+  const bytes = encodeFwb1(parsed);
+  const decoded = decodeFwb1(bytes);
+  assert.equal(decoded.header.timesteps.length, 1);
+  const pts = decoded.sliceFloat32(decoded.header.timesteps[0].pointsBuffer);
+  assert.equal(pts.length, 15);
+  assert.equal(pts[3], 1);
+});
+
+test('pure-TS VTU appended + vtkZLibDataCompressor parser decodes hexahedron', () => {
+  const pts = Buffer.from(
+    new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1]).buffer
+  );
+  const conn = Buffer.from(new Int32Array([0, 1, 2, 3, 4, 5, 6, 7]).buffer);
+  const offsets = Buffer.from(new Int32Array([8]).buffer);
+  const types = Buffer.from(new Uint8Array([12]).buffer);
+
+  const blocks = [packZlibBlock(pts), packZlibBlock(conn), packZlibBlock(offsets), packZlibBlock(types)];
+  const byteOffsets: number[] = [];
+  let cur = 0;
+  for (const b of blocks) {
+    byteOffsets.push(cur);
+    cur += b.length;
+  }
+
+  const head = Buffer.from(
+    `<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian" compressor="vtkZLibDataCompressor">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="8" NumberOfCells="1">
+      <Points>
+        <DataArray type="Float32" NumberOfComponents="3" format="appended" offset="${byteOffsets[0]}"/>
+      </Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="appended" offset="${byteOffsets[1]}"/>
+        <DataArray type="Int32" Name="offsets" format="appended" offset="${byteOffsets[2]}"/>
+        <DataArray type="UInt8" Name="types" format="appended" offset="${byteOffsets[3]}"/>
+      </Cells>
+    </Piece>
+  </UnstructuredGrid>
+  <AppendedData encoding="raw">_`,
+    'utf8'
+  );
+  const tail = Buffer.from('\n  </AppendedData>\n</VTKFile>', 'utf8');
+  const full = Buffer.concat([head, ...blocks, tail]);
+
+  const parsed = parseVtkFileBuffer(full, 'hex.vtu');
+  assert.equal(parsed.timesteps[0].numVolumeCells, 1);
+  assert.equal(parsed.timesteps[0].numSurfaceCells, 6);
+});
+
+test('legacy ASCII VTK, PVD parser, and tensor Von Mises ordering', () => {
+  const vtk = `# vtk DataFile Version 3.0
+Test
+ASCII
+DATASET POLYDATA
+POINTS 3 float
+0 0 0
+1 0 0
+0 1 0
+POLYGONS 1 4
+3 0 1 2
+POINT_DATA 3
+VECTORS mode1 float
+0 0 1  0 0 2  0 0 3
+`;
+  const parsed = parseVtkFileBuffer(new TextEncoder().encode(vtk), 'plate.vtk');
+  assert.equal(parsed.format, 'vtk');
+  assert.equal(parsed.timesteps[0].fields[0].name, 'mode1');
+
+  const pvdEntries = parsePvdEntries(`
+    <VTKFile type="Collection">
+      <Collection>
+        <DataSet timestep="1.0" file="s1.vtu"/>
+        <DataSet timestep="0.2" file="s0.vtu"/>
+      </Collection>
+    </VTKFile>
+  `);
+  assert.deepEqual(
+    pvdEntries.map((e) => e.file),
+    ['s0.vtu', 's1.vtu']
+  );
+
+  // Pure shear tau_xy = 50 -> sqrt(3) * 50
+  const caStress = new Float32Array([0, 0, 0, 50, 0, 0]);
+  const vm = computeVonMisesFromBuffer(caStress, 6, ['SIXX', 'SIYY', 'SIZZ', 'SIXY', 'SIXZ', 'SIYZ']);
+  assert.ok(Math.abs(vm[0] - Math.sqrt(3) * 50) < 1e-4);
+
+  const skin = extractSurfaceAndWireframe([
+    { type: 12, nodes: [0, 1, 2, 3, 4, 5, 6, 7] },
+  ]);
+  assert.equal(skin.numSurfaceCells, 6);
+});
+
+test('Code_Aster .export and .mess parsers extract manifest and diagnostics', () => {
+  const exportTxt = `
+P mpi_nbcpu 2
+P memjeveux 1024
+F comm study.comm D 1
+F mmed mesh.med D 20
+F rmed resultats.rmed R 80
+F mess message.mess R 6
+`;
+  const manifest = parseCodeAsterExport(exportTxt);
+  assert.equal(manifest.parameters.mpi_nbcpu, '2');
+  assert.equal(manifest.files.length, 4);
+  assert.equal(manifest.files[2].path, 'resultats.rmed');
+
+  const messTxt = `
+   ! <A> <MODELISA4_9>
+   !   Some alarm message on element orientation.
+   ! <E> <CALCULEL2_63>
+   !   Missing boundary condition on group BASE.
+`;
+  const diags = parseCodeAsterMessDiagnostics(messTxt);
+  assert.equal(diags.length, 2);
+  assert.equal(diags[0].severity, 'warning');
+  assert.equal(diags[1].severity, 'error');
+  assert.ok(diags[1].code.includes('CALCULEL2_63'));
+
+  const serialized = serializeCodeAsterExport(manifest);
+  assert.ok(serialized.includes('F rmed resultats.rmed R 80'));
+  assert.equal(validateCodeAsterExport(manifest).length, 0);
+
+  // Duplicate logical unit detection
+  manifest.files.push({ type: 'libr', path: 'dup.dat', direction: 'D', unit: 80, line: 9 });
+  const issues = validateCodeAsterExport(manifest);
+  assert.ok(issues.some((i) => i.severity === 'error' && i.message.includes('Duplicate logical unit 80')));
+
+  // .comm pre-run validator catches missing FIN() and UNITE mismatch
+  const commIssues = validateCommText(
+    "DEBUT()\nMAIL = LIRE_MAILLAGE(UNITE=99)\nMO = AFFE_MODELE(MAILLAGE=UNKNOWN_MESH)",
+    new Set([1, 20, 80])
+  );
+  assert.ok(commIssues.some((i) => i.message.includes('FIN()')));
+  assert.ok(commIssues.some((i) => i.message.includes('UNKNOWN_MESH')));
+  assert.ok(commIssues.some((i) => i.message.includes('UNITE=99')));
+});
+
+test('ParaView Calculator, Threshold, and Plot-Over-Line filters work cleanly', () => {
+  const pts = new Float32Array([0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 1, 0]);
+  const polys = new Uint32Array([3, 0, 1, 3, 3, 1, 2, 3]);
+  const depl = new Float32Array([0, 0, 0, 0.003, 0.004, 0, 0.006, 0.008, 0, 0, 0, 0]);
+
+  const fieldMap = new Map<string, FieldLookupEntry>([
+    [
+      'DEPL',
+      {
+        meta: {
+          name: 'DEPL',
+          association: 'point',
+          numComponents: 3,
+          componentNames: ['DX', 'DY', 'DZ'],
+          unit: 'm',
+          provenance: 'raw',
+          sourceName: 'DEPL',
+          numTuples: 4,
+          min: 0,
+          max: 0.008,
+          magnitudeMin: 0,
+          magnitudeMax: 0.01,
+          buffer: { byteOffset: 0, byteLength: 0, dtype: 'float32' },
+        },
+        raw: depl,
+      },
+    ],
+  ]);
+
+  const calc = evaluateCalculatorExpression('mag(DEPL) * 1000', pts, fieldMap);
+  assert.equal(calc.association, 'point');
+  assert.ok(Math.abs(calc.values[1] - 5.0) < 1e-4);
+  assert.ok(Math.abs(calc.values[2] - 10.0) < 1e-4);
+
+  const calcX = evaluateCalculatorExpression('DEPL_DX * 1000 + coordsX', pts, fieldMap);
+  assert.ok(Math.abs(calcX.values[1] - 4.0) < 1e-4);
+
+  const thresh = filterPolysByThreshold(polys, calc.values, 'point', 4.0, 20.0);
+  // Cell 0 avg = (0 + 5 + 0)/3 = 1.67 (dropped); Cell 1 avg = (5 + 10 + 0)/3 = 5.0 (kept)
+  assert.equal(thresh.keptCellIndices.length, 1);
+  assert.equal(thresh.keptCellIndices[0], 1);
+
+  const line = sampleScalarAlongLine(pts, polys, calc.values, 'point', [0, 0, 0], [2, 0, 0], 5);
+  assert.equal(line.length, 5);
+  assert.ok(Math.abs(line[0].value - 0.0) < 1e-4);
+  assert.ok(Math.abs(line[2].value - 5.0) < 1e-4);
+  assert.ok(Math.abs(line[4].value - 10.0) < 1e-4);
+});
+
+test('CAE helpers handle bookmarks, arbitrary slice normals, Min/Max, histograms, and diagnostics', () => {
+  const json = serializeViewBookmark({
+    version: 1,
+    activeFieldName: 'SIGM_VonMises',
+    activeComponent: '0',
+    colormapName: 'Viridis (matplotlib)',
+    colorBands: 12,
+    colorScale: 'log10',
+    colorUnit: 'MPa',
+    yieldClampEnabled: true,
+    yieldLimit: 235,
+    autoRange: false,
+    customMin: 1,
+    customMax: 235,
+    globalRangeLocked: true,
+    representationMode: 'surface',
+    opacity: 0.9,
+    bgMode: 'light',
+    mousePreset: 'gmsh',
+    axesEnabled: false,
+    deformEnabled: true,
+    deformScale: 15,
+    sliceMode: 'clip',
+    sliceNormal: [1, 0, 1],
+    slicePercent: 25,
+    sliceFlip: true,
+    camera: { position: [10, 0, 0], focalPoint: [0, 0, 0], viewUp: [0, 0, 1] },
+  });
+  const bm = parseViewBookmark(json);
+  assert.equal(bm.colorBands, 12);
+  assert.equal(bm.colorScale, 'log10');
+  assert.equal(bm.mousePreset, 'gmsh');
+  assert.ok(Math.abs(Math.hypot(...bm.sliceNormal) - 1) < 1e-6);
+
+  const geom = computeSlicePlaneGeometry([0, 2, 0, 2, 0, 2], [1, 0, 1], 50, false);
+  assert.ok(Math.abs(geom.origin[0] - 1) < 1e-5 && Math.abs(geom.origin[2] - 1) < 1e-5);
+  assert.ok(Math.abs(geom.normal[0] - Math.SQRT1_2) < 1e-5);
+
+  const pts = new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 0]);
+  const polys = new Uint32Array([3, 0, 1, 2, 3, 1, 3, 2]);
+  const pointScalars = new Float32Array([5, 42, -3, 10]);
+  const mmPt = computeMinMaxLocations(pts, polys, pointScalars, 'point');
+  assert.ok(mmPt && mmPt.minVal === -3 && mmPt.maxVal === 42);
+  assert.deepEqual(mmPt?.minPos, [0, 2, 0]);
+  assert.deepEqual(mmPt?.maxPos, [2, 0, 0]);
+
+  const cellScalars = new Float32Array([100, 250]);
+  const mmCell = computeMinMaxLocations(pts, polys, cellScalars, 'cell');
+  assert.ok(mmCell && mmCell.minVal === 100 && mmCell.maxVal === 250);
+
+  const hist = computeHistogramBins(new Float32Array([0.05, 0.15, 0.45, 0.8, 0.95]), 5);
+  assert.equal(hist.bins.length, 5);
+  assert.equal(hist.badSicnCount, 2);
+
+  const odbGuide = getDiagnosticGuide('Failed to load job.odb', 'SIMULIA Abaqus odbAccess');
+  assert.ok(odbGuide && odbGuide.commands.length >= 1);
+  const rstGuide = getDiagnosticGuide('Cannot visualize file.rst');
+  assert.ok(rstGuide && rstGuide.commands.some((c) => c.code.includes('dpf')));
+  assert.equal(getDiagnosticGuide('Normal read error'), null);
+});
+
+test('Iteration 1 helpers compute surface topology free edges and shrink meshes with scalar mapping', () => {
+  // Open single quad: 4 edges counted once -> 4 free edges, not watertight
+  const openPts = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]);
+  const openPolys = new Uint32Array([4, 0, 1, 2, 3]);
+  const topoOpen = computeSurfaceTopologyDiagnostics(openPts, openPolys);
+  assert.equal(topoOpen.freeEdgeCount, 4);
+  assert.equal(topoOpen.nonManifoldEdgeCount, 0);
+  assert.equal(topoOpen.isWatertight, false);
+  assert.equal(topoOpen.freeEdgeLines.length, 12);
+
+  // Closed tetrahedron surface: 4 triangles, every edge shared twice -> 0 free edges, watertight
+  const tetPts = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  const tetPolys = new Uint32Array([3, 0, 2, 1, 3, 0, 1, 3, 3, 1, 2, 3, 3, 2, 0, 3]);
+  const topoClosed = computeSurfaceTopologyDiagnostics(tetPts, tetPolys);
+  assert.equal(topoClosed.freeEdgeCount, 0);
+  assert.equal(topoClosed.nonManifoldEdgeCount, 0);
+  assert.equal(topoClosed.isWatertight, true);
+  assert.equal(topoClosed.freeEdgeLines.length, 0);
+
+  // Element shrink = 0.8 moves vertices 80% toward centroid and preserves point & cell scalars
+  const ptScalars = new Float32Array([10, 20, 30, 40]);
+  const shrunkPt = buildShrunkPolysAndPoints(openPts, openPolys, ptScalars, 'point', 0.8);
+  assert.equal(shrunkPt.points.length, 12);
+  // Centroid = (0.5, 0.5, 0); vertex 0 = (0,0,0) -> (0.5 + 0.8*(0 - 0.5)) = 0.1
+  assert.ok(Math.abs(shrunkPt.points[0] - 0.1) < 1e-6);
+  assert.ok(Math.abs(shrunkPt.points[1] - 0.1) < 1e-6);
+  assert.deepEqual(Array.from(shrunkPt.scalars ?? []), [10, 20, 30, 40]);
+
+  const cellScalars = new Float32Array([99.5]);
+  const shrunkCell = buildShrunkPolysAndPoints(openPts, openPolys, cellScalars, 'cell', 0.7);
+  assert.equal(shrunkCell.scalars?.length, 1);
+  assert.equal(shrunkCell.scalars?.[0], 99.5);
+});
+
+test('Loops 2-3: FWBZ decodeFwbAny, INCLUDE/POURSUITE validator, .mess convergence, Diff, Top-K Table, and Orbit LOD', async () => {
+  // 1. FWBZ zlib payload roundtrip through async decodeFwbAny (uses DecompressionStream('deflate'))
+  const rawVtu = `<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+    <UnstructuredGrid><Piece NumberOfPoints="3" NumberOfCells="1">
+      <Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 0 1 0</DataArray></Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">0 1 2</DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">3</DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">5</DataArray>
+      </Cells>
+    </Piece></UnstructuredGrid></VTKFile>`;
+  const fwb1 = encodeFwb1(parseVtkFileBuffer(new TextEncoder().encode(rawVtu), 'tri.vtu'));
+  const deflated = zlib.deflateSync(fwb1);
+  const fwbz = new Uint8Array(8 + deflated.byteLength);
+  fwbz.set(Buffer.from('FWBZ', 'ascii'), 0);
+  new DataView(fwbz.buffer).setUint32(4, fwb1.byteLength, true);
+  fwbz.set(deflated, 8);
+  const decodedZ = await decodeFwbAny(fwbz);
+  assert.equal(decodedZ.header.timesteps[0].numPoints, 3);
+
+  // 2. POURSUITE + preloaded INCLUDE concepts prevent false undefined-concept warnings
+  const poursuiteIssues = validateCommText(
+    "POURSUITE()\nRES2 = CALC_CHAMP(RESULTAT=RES1, CRITERES=('SIEQ_NOEU',))\nFIN()",
+    undefined,
+    { preloadedConcepts: ['RES1'], isContinuationOrInclude: true }
+  );
+  assert.equal(poursuiteIssues.length, 0);
+
+  // 3. STAT_NON_LINE .mess convergence table parser
+  const messLog = `
+   INSTANT DE CALCUL :  2.500000000E-01
+   |   1     | 3.10000E-01 | 1.50000E+04 |
+   |   2     | 1.20000E-07 | 2.10000E-02 |
+   INSTANT DE CALCUL :  5.000000000E-01
+   |   1     | 9.50000E-08 | 1.10000E-02 |
+  `;
+  const convPts = parseCodeAsterMessConvergence(messLog);
+  assert.equal(convPts.length, 3);
+  assert.ok(Math.abs(convPts[0].instant - 0.25) < 1e-6);
+  assert.ok(Math.abs(convPts[2].instant - 0.5) < 1e-6);
+  assert.ok(convPts[1].resiRela < 1e-6);
+
+  // 4. Field Diff (B - A), Top-K Extreme Rows, and Orbit LOD cell decimation
+  const diff = computeFieldDifference(new Float32Array([10, 20, 30]), new Float32Array([12, 15, 30]));
+  assert.deepEqual(Array.from(diff ?? []), [2, -5, 0]);
+  assert.equal(computeFieldDifference(new Float32Array([1, 2]), new Float32Array([1])), null);
+
+  const pts = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]);
+  const polys = new Uint32Array([3, 0, 1, 2, 3, 1, 3, 2]);
+  const topPts = extractTopKTuples(pts, polys, new Float32Array([5, -40, 12, 8]), 'point', 2);
+  assert.equal(topPts.length, 2);
+  assert.equal(topPts[0].id, 1);
+  assert.equal(topPts[0].value, -40);
+
+  const topCells = extractTopKTuples(pts, polys, new Float32Array([100, 250]), 'cell', 5);
+  assert.equal(topCells[0].id, 1);
+  assert.ok(Math.abs(topCells[0].xyz[0] - 2 / 3) < 1e-5);
+
+  const bigPolys = new Uint32Array(20 * 4);
+  for (let i = 0; i < 20; i++) {
+    bigPolys[i * 4] = 3;
+    bigPolys[i * 4 + 1] = 0;
+    bigPolys[i * 4 + 2] = 1;
+    bigPolys[i * 4 + 3] = 2;
+  }
+  const lod = buildLodDecimatedPolys(bigPolys, 5);
+  assert.ok(lod.length < bigPolys.length && lod.length >= 16);
+});

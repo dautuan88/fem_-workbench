@@ -1,0 +1,388 @@
+{
+  "name": "fem-workbench",
+  "displayName": "FEM Workbench",
+  "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and Python.",
+  "version": "0.1.0",
+  "publisher": "fem-workbench",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dautuan88/fem_-workbench.git"
+  },
+  "homepage": "https://github.com/dautuan88/fem_-workbench#readme",
+  "bugs": {
+    "url": "https://github.com/dautuan88/fem_-workbench/issues"
+  },
+  "keywords": [
+    "fem",
+    "fea",
+    "vtk",
+    "vtu",
+    "vtp",
+    "med",
+    "rmed",
+    "xdmf",
+    "code_aster",
+    "fenicsx",
+    "dolfinx",
+    "scientific-visualization",
+    "simulation"
+  ],
+  "categories": [
+    "Visualization",
+    "Data Science",
+    "Programming Languages",
+    "Other"
+  ],
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "activationEvents": [
+    "onView:femWorkbench.explorer"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "code-aster-comm",
+        "aliases": ["Code_Aster (.comm)", "code_aster"],
+        "extensions": [".comm"],
+        "configuration": "./media/comm-language-configuration.json"
+      },
+      {
+        "id": "gmsh-geo",
+        "aliases": ["Gmsh Geometry (.geo)", "gmsh"],
+        "extensions": [".geo"],
+        "configuration": "./media/geo-language-configuration.json"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "femWorkbench.viewer",
+        "displayName": "FEM 3D Viewer",
+        "selector": [
+          { "filenamePattern": "*.vtu" },
+          { "filenamePattern": "*.vtp" },
+          { "filenamePattern": "*.vtk" },
+          { "filenamePattern": "*.pvd" },
+          { "filenamePattern": "*.med" },
+          { "filenamePattern": "*.rmed" },
+          { "filenamePattern": "*.xdmf" },
+          { "filenamePattern": "*.xmf" },
+          { "filenamePattern": "*.msh" },
+          { "filenamePattern": "*.inp" },
+          { "filenamePattern": "*.cdb" }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "femWorkbench.exportForm",
+        "displayName": "Code_Aster Study Form (.export)",
+        "selector": [
+          { "filenamePattern": "*.export" }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "femWorkbench.npzViewer",
+        "displayName": "FEM 3D Viewer (NPZ / CAD / Vendor Diag)",
+        "selector": [
+          { "filenamePattern": "*.npz" },
+          { "filenamePattern": "*.geo" },
+          { "filenamePattern": "*.odb" },
+          { "filenamePattern": "*.rst" },
+          { "filenamePattern": "*.rth" }
+        ],
+        "priority": "option"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "femWorkbench",
+          "title": "FEM Workbench",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "femWorkbench": [
+        {
+          "id": "femWorkbench.explorer",
+          "name": "FEM Project Explorer"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "femWorkbench.openInViewer",
+        "title": "Open in FEM 3D Viewer",
+        "category": "FEM Workbench",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "femWorkbench.openInGmshStudio",
+        "title": "Open / Mesh in Gmsh 3D Studio",
+        "category": "FEM Workbench",
+        "icon": "$(symbol-ruler)"
+      },
+      {
+        "command": "femWorkbench.openAdiosDirectory",
+        "title": "Open ADIOS2 (.bp) Result Folder",
+        "category": "FEM Workbench",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "femWorkbench.selectPythonEnvironment",
+        "title": "Select FEM Python Environment",
+        "category": "FEM Workbench",
+        "icon": "$(python)"
+      },
+      {
+        "command": "femWorkbench.checkEnvironments",
+        "title": "Inspect FEniCSx / Code_Aster / Python Environments",
+        "category": "FEM Workbench",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "femWorkbench.runFenicsx",
+        "title": "Run FEniCSx Simulation",
+        "category": "FEM Workbench",
+        "icon": "$(play)"
+      },
+      {
+        "command": "femWorkbench.runFenicsxMpi",
+        "title": "Run FEniCSx Simulation (MPI)",
+        "category": "FEM Workbench",
+        "icon": "$(server-process)"
+      },
+      {
+        "command": "femWorkbench.runCodeAster",
+        "title": "Run Code_Aster Study (.export)",
+        "category": "FEM Workbench",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "femWorkbench.validateCodeAsterStudy",
+        "title": "Validate Code_Aster Study (.comm / .export)",
+        "category": "FEM Workbench",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "femWorkbench.extractCodeAsterCatalog",
+        "title": "Extract Code_Aster Catalog Schema (Live Python)",
+        "category": "FEM Workbench",
+        "icon": "$(symbol-namespace)"
+      },
+      {
+        "command": "femWorkbench.openMessConvergence",
+        "title": "Show Code_Aster .mess Convergence Monitor",
+        "category": "FEM Workbench",
+        "icon": "$(graph-line)"
+      },
+      {
+        "command": "femWorkbench.generateStudy",
+        "title": "Generate Simulation Study (Code_Aster / FEniCSx)",
+        "category": "FEM Workbench",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "femWorkbench.convertToVtu",
+        "title": "Convert FEM File to VTU",
+        "category": "FEM Workbench",
+        "icon": "$(export)"
+      },
+      {
+        "command": "femWorkbench.inspectNpz",
+        "title": "Inspect NPZ Structure",
+        "category": "FEM Workbench",
+        "icon": "$(inspect)"
+      },
+      {
+        "command": "femWorkbench.createProjectManifest",
+        "title": "Initialize fem-workbench.json",
+        "category": "FEM Workbench",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "femWorkbench.refreshExplorer",
+        "title": "Refresh FEM Project Explorer",
+        "category": "FEM Workbench",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "femWorkbench.openInViewer",
+          "when": "resourceExtname =~ /\\.(vtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geo|inp|cdb|npz|odb|rst|rth)$/i",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.openInGmshStudio",
+          "when": "resourceExtname =~ /\\.(geo|msh|py|step|stp|brep)$/i",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.convertToVtu",
+          "when": "resourceExtname =~ /\\.(med|rmed|xdmf|xmf|pvd|vtk|vtp|msh|inp|cdb|npz)$/i",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.inspectNpz",
+          "when": "resourceExtname == .npz",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runFenicsx",
+          "when": "resourceExtname == .py",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runFenicsxMpi",
+          "when": "resourceExtname == .py",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runCodeAster",
+          "when": "resourceExtname == .export",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.validateCodeAsterStudy",
+          "when": "resourceExtname =~ /\\.(export|comm)$/i",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.openMessConvergence",
+          "when": "resourceExtname == .mess",
+          "group": "navigation"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "femWorkbench.openInGmshStudio",
+          "when": "resourceExtname =~ /\\.(geo|py)$/i",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runFenicsx",
+          "when": "resourceExtname == .py",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runCodeAster",
+          "when": "resourceExtname == .export",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.validateCodeAsterStudy",
+          "when": "resourceExtname =~ /\\.(export|comm)$/i",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.openMessConvergence",
+          "when": "resourceExtname == .mess",
+          "group": "navigation"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "femWorkbench.refreshExplorer",
+          "when": "view == femWorkbench.explorer",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.generateStudy",
+          "when": "view == femWorkbench.explorer",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.checkEnvironments",
+          "when": "view == femWorkbench.explorer",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.createProjectManifest",
+          "when": "view == femWorkbench.explorer",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "FEM Workbench",
+      "properties": {
+        "femWorkbench.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to Python interpreter with fem-workbench-core / FEniCSx / VTK dependencies (empty = auto-detect)."
+        },
+        "femWorkbench.backendMode": {
+          "type": "string",
+          "enum": ["auto", "typescript-only", "python-preferred"],
+          "default": "auto",
+          "description": "auto: use fast TypeScript parser for VTU/VTP/VTK/PVD and Python backend for MED/RMED/XDMF/BP/NPZ or huge meshes; typescript-only: never invoke Python for viewing; python-preferred: always delegate to Python backend when available."
+        },
+        "femWorkbench.maxDirectFileSizeMB": {
+          "type": "number",
+          "default": 64,
+          "description": "Threshold (MB) above which the viewer warns or prefers surface decimation / Python backend streaming."
+        },
+        "femWorkbench.fastSkinOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Skip volumetric cell cache when loading huge meshes so outer surface previews load faster over Remote SSH."
+        },
+        "femWorkbench.compressWirePayload": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically zlib-compress binary FWB payloads over 512 KB (FWBZ) for faster Remote SSH streaming."
+        },
+        "femWorkbench.fenicsx.mpiProcesses": {
+          "type": "number",
+          "default": 4,
+          "minimum": 1,
+          "description": "Default number of MPI ranks when running FEniCSx simulations with MPI."
+        },
+        "femWorkbench.fenicsx.mpiCommand": {
+          "type": "string",
+          "default": "mpirun",
+          "description": "MPI launcher binary (mpirun or mpiexec)."
+        },
+        "femWorkbench.codeAster.runner": {
+          "type": "string",
+          "default": "auto",
+          "description": "Code_Aster runner command: 'auto' (detects run_aster, as_run, or cave), 'run_aster', 'as_run', 'cave', or custom path."
+        },
+        "femWorkbench.autoOpenResults": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically open declared or generated simulation result files in the FEM 3D Viewer after a successful solver run."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "node esbuild.js --production",
+    "watch": "node esbuild.js --watch",
+    "check-types": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "test:ts": "node test/runTests.mjs",
+    "test:py": "node -e \"const fs=require('node:fs'); const py=fs.existsSync('.venv/bin/python')?'.venv/bin/python':(process.platform==='win32'?'python':'python3'); require('node:child_process').execFileSync(py, ['-m', 'pytest', 'python/tests', '-v'], { stdio: 'inherit', env: { ...process.env, PYTHONPATH: 'python' } })\"",
+    "test:e2e": "node test/e2e/verifyWebviewChrome.mjs",
+    "test:vscode": "node test/runExtensionHostTests.mjs",
+    "test": "npm run check-types && npm run test:ts && npm run test:py",
+    "package": "npx @vscode/vsce package"
+  },
+  "dependencies": {
+    "@kitware/vtk.js": "^38.3.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.96.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.3"
+  }
+}

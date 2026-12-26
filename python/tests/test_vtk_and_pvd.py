@@ -1,0 +1,221 @@
+"""Tests for VTU/VTP/VTK (ASCII, base64, appended+zlib) and PVD readers."""
+
+from __future__ import annotations
+
+import base64
+import struct
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+from fem_workbench_core import load_fem_dataset
+from fem_workbench_core.schema import encode_fwb1
+
+
+def _write_tetra_vtu_ascii(path: Path) -> None:
+    # Single tetrahedron + second tetrahedron sharing face (0,1,2)
+    xml = """<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="5" NumberOfCells="2">
+      <Points>
+        <DataArray type="Float32" NumberOfComponents="3" format="ascii">
+          0 0 0  1 0 0  0 1 0  0 0 1  0 0 -1
+        </DataArray>
+      </Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">
+          0 1 2 3  0 2 1 4
+        </DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">
+          4 8
+        </DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">
+          10 10
+        </DataArray>
+      </Cells>
+      <PointData>
+        <DataArray type="Float32" Name="DEPL" NumberOfComponents="3" ComponentName0="DX" ComponentName1="DY" ComponentName2="DZ" format="ascii">
+          0 0 0  0.1 0 0  0 0.2 0  0 0 0.3  0 0 -0.1
+        </DataArray>
+      </PointData>
+      <CellData>
+        <DataArray type="Float32" Name="SIGM" NumberOfComponents="6" ComponentName0="SIXX" ComponentName1="SIYY" ComponentName2="SIZZ" ComponentName3="SIXY" ComponentName4="SIXZ" ComponentName5="SIYZ" format="ascii">
+          100 0 0 0 0 0  200 0 0 0 0 0
+        </DataArray>
+      </CellData>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>
+"""
+    path.write_text(xml, encoding="utf-8")
+
+
+def _encode_vtk_zlib_block(arr: np.ndarray) -> bytes:
+    raw = arr.tobytes()
+    comp = zlib.compress(raw)
+    # VTK zlib header: [num_blocks=1, block_size=len(raw), last_block_size=len(raw), compressed_size]
+    hdr = struct.pack("<4I", 1, len(raw), len(raw), len(comp))
+    return hdr + comp
+
+
+def test_vtu_ascii_surface_extraction_and_von_mises(tmp_path: Path) -> None:
+    p = tmp_path / "two_tets.vtu"
+    _write_tetra_vtu_ascii(p)
+    ds = load_fem_dataset(p)
+    assert ds.format_name == "vtu"
+    assert len(ds.timesteps) == 1
+    ts = ds.timesteps[0]
+    assert ts.num_points == 5
+    assert ts.num_volume_cells == 2
+    # Two tets sharing 1 interior face -> 8 - 2 = 6 outer boundary triangles
+    assert ts.num_surface_cells == 6
+    assert "DEPL" in ts.fields
+    assert "SIGM" in ts.fields
+    assert "SIGM_VonMises" in ts.fields
+    vm = ts.fields["SIGM_VonMises"].data
+    assert vm.shape == (6,)
+    assert set(np.round(vm, 3).tolist()) == {100.0, 200.0}
+
+    fwb = encode_fwb1(ds)
+    assert fwb[:4] == b"FWB1"
+
+
+def test_vtu_appended_zlib(tmp_path: Path) -> None:
+    pts = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], dtype="<f4")
+    conn = np.arange(8, dtype="<i4")
+    offsets = np.array([8], dtype="<i4")
+    types = np.array([12], dtype="<u1")  # VTK_HEXAHEDRON
+    temp = np.linspace(20.0, 90.0, 8, dtype="<f4")
+
+    blocks = [
+        _encode_vtk_zlib_block(pts),
+        _encode_vtk_zlib_block(conn),
+        _encode_vtk_zlib_block(offsets),
+        _encode_vtk_zlib_block(types),
+        _encode_vtk_zlib_block(temp),
+    ]
+    offsets_bytes = []
+    pos = 0
+    for b in blocks:
+        offsets_bytes.append(pos)
+        pos += len(b)
+
+    xml = f"""<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian" compressor="vtkZLibDataCompressor">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="8" NumberOfCells="1">
+      <Points>
+        <DataArray type="Float32" NumberOfComponents="3" format="appended" offset="{offsets_bytes[0]}"/>
+      </Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="appended" offset="{offsets_bytes[1]}"/>
+        <DataArray type="Int32" Name="offsets" format="appended" offset="{offsets_bytes[2]}"/>
+        <DataArray type="UInt8" Name="types" format="appended" offset="{offsets_bytes[3]}"/>
+      </Cells>
+      <PointData>
+        <DataArray type="Float32" Name="Temperature" format="appended" offset="{offsets_bytes[4]}"/>
+      </PointData>
+    </Piece>
+  </UnstructuredGrid>
+  <AppendedData encoding="raw">
+   _""".encode("utf-8") + b"".join(blocks) + b"\n  </AppendedData>\n</VTKFile>\n"
+
+    p = tmp_path / "hex_zlib.vtu"
+    p.write_bytes(xml)
+
+    ds = load_fem_dataset(p)
+    ts = ds.timesteps[0]
+    assert ts.num_points == 8
+    assert ts.num_volume_cells == 1
+    assert ts.num_surface_cells == 6
+    assert np.allclose(ts.fields["Temperature"].data, temp)
+
+
+def test_vtp_inline_base64_and_legacy_vtk_and_pvd(tmp_path: Path) -> None:
+    pts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype="<f4")
+    conn = np.array([0, 1, 2], dtype="<i4")
+    offsets = np.array([3], dtype="<i4")
+
+    def b64(a: np.ndarray) -> str:
+        raw = a.tobytes()
+        return base64.b64encode(struct.pack("<I", len(raw)) + raw).decode("ascii")
+
+    vtp = tmp_path / "tri.vtp"
+    vtp.write_text(
+        f"""<?xml version="1.0"?>
+<VTKFile type="PolyData" version="0.1" byte_order="LittleEndian">
+  <PolyData>
+    <Piece NumberOfPoints="3" NumberOfPolys="1">
+      <Points><DataArray type="Float32" NumberOfComponents="3" format="binary">{b64(pts)}</DataArray></Points>
+      <Polys>
+        <DataArray type="Int32" Name="connectivity" format="binary">{b64(conn)}</DataArray>
+        <DataArray type="Int32" Name="offsets" format="binary">{b64(offsets)}</DataArray>
+      </Polys>
+    </Piece>
+  </PolyData>
+</VTKFile>""",
+        encoding="utf-8",
+    )
+    ds_vtp = load_fem_dataset(vtp)
+    assert ds_vtp.timesteps[0].num_surface_cells == 1
+
+    vtk_p = tmp_path / "plate.vtk"
+    vtk_p.write_text(
+        """# vtk DataFile Version 3.0
+Plate
+ASCII
+DATASET POLYDATA
+POINTS 3 float
+0 0 0
+1 0 0
+0 1 0
+POLYGONS 1 4
+3 0 1 2
+POINT_DATA 3
+SCALARS Pressure float 1
+LOOKUP_TABLE default
+10.0 20.0 30.0
+""",
+        encoding="utf-8",
+    )
+    ds_vtk = load_fem_dataset(vtk_p)
+    assert np.allclose(ds_vtk.timesteps[0].fields["Pressure"].data, [10.0, 20.0, 30.0])
+
+    # PVD collection
+    t0 = tmp_path / "step0.vtu"
+    t1 = tmp_path / "step1.vtu"
+    _write_tetra_vtu_ascii(t0)
+    _write_tetra_vtu_ascii(t1)
+    pvd = tmp_path / "series.pvd"
+    pvd.write_text(
+        """<?xml version="1.0"?>
+<VTKFile type="Collection" version="0.1">
+  <Collection>
+    <DataSet timestep="0.0" file="step0.vtu"/>
+    <DataSet timestep="0.5" file="step1.vtu"/>
+  </Collection>
+</VTKFile>""",
+        encoding="utf-8",
+    )
+    ds_pvd = load_fem_dataset(pvd)
+    assert len(ds_pvd.timesteps) == 2
+    assert ds_pvd.timesteps[1].time_value == 0.5
+
+
+def test_cli_skin_only_flag_strips_volume_cache(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    vtu = tmp_path / "vol.vtu"
+    _write_tetra_vtu_ascii(vtu)
+    out_fwb = tmp_path / "skin.fwb"
+    proc = subprocess.run(
+        [sys.executable, "-m", "fem_workbench_core", "load", str(vtu), "--out", str(out_fwb), "--skin-only"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert out_fwb.exists()
+    assert "Fast Skin Only mode enabled" in proc.stdout

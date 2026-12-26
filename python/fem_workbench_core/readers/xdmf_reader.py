@@ -1,0 +1,244 @@
+"""FEniCSx / DOLFINx XDMF + HDF5 reader supporting static and temporal Grid collections."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import h5py
+import numpy as np
+
+from ..derived import compute_von_mises
+from ..schema import FemDataset, FemField, FemTimeStep
+from ..surface import extract_surface_and_wireframe
+
+_XDMF_TO_VTK: dict[str, tuple[int, int]] = {
+    "polyvertex": (1, 1),
+    "polyline": (3, 2),
+    "triangle": (5, 3),
+    "quadrilateral": (9, 4),
+    "tetrahedron": (10, 4),
+    "hexahedron": (12, 8),
+    "wedge": (13, 6),
+    "pyramid": (14, 5),
+    "edge_3": (21, 3),
+    "triangle_6": (22, 6),
+    "quadrilateral_8": (23, 8),
+    "quadrilateral_9": (23, 9),
+    "tetrahedron_10": (24, 10),
+    "hexahedron_20": (25, 20),
+}
+
+_XDMF_MIXED_CODE_TO_VTK: dict[int, tuple[int, int]] = {
+    1: (1, 1),
+    2: (3, 2),
+    4: (5, 3),
+    5: (9, 4),
+    6: (10, 4),
+    7: (13, 6),
+    8: (12, 8),
+    9: (14, 5),
+    34: (21, 3),
+    36: (22, 6),
+    37: (23, 8),
+    38: (24, 10),
+    48: (25, 20),
+}
+
+
+def _load_data_item(
+    elem: ET.Element,
+    base_dir: Path,
+    h5_cache: dict[Path, h5py.File],
+) -> np.ndarray:
+    fmt = elem.attrib.get("Format", "XML").upper()
+    dims_str = elem.attrib.get("Dimensions", "").strip()
+    dims = tuple(int(x) for x in dims_str.split()) if dims_str else None
+    text = (elem.text or "").strip()
+
+    if fmt == "HDF":
+        if ":" not in text:
+            raise ValueError(f"Expected 'file.h5:/dataset' in HDF DataItem, got: {text}")
+        rel_h5, h5_path = text.split(":", 1)
+        h5_file_path = (base_dir / rel_h5).resolve()
+        if h5_file_path not in h5_cache:
+            h5_cache[h5_file_path] = h5py.File(str(h5_file_path), "r")
+        arr = np.asarray(h5_cache[h5_file_path][h5_path][:])
+    elif fmt == "XML":
+        num_type = elem.attrib.get("NumberType", "Float").lower()
+        dtype = np.int64 if "int" in num_type else np.float32
+        arr = np.fromstring(text, sep=" ", dtype=dtype)
+        if dims is not None and arr.size == int(np.prod(dims)):
+            arr = arr.reshape(dims)
+    else:
+        raise ValueError(f"Unsupported XDMF DataItem format: {fmt}")
+
+    if dims is not None and arr.shape != dims and arr.size == int(np.prod(dims)):
+        arr = arr.reshape(dims)
+    return arr
+
+
+def _parse_grid(
+    grid: ET.Element,
+    base_dir: Path,
+    h5_cache: dict[Path, h5py.File],
+    step_idx: int,
+    warnings: list[str],
+    cached_geom: tuple[np.ndarray, list[tuple[int, np.ndarray]]] | None = None,
+) -> tuple[FemTimeStep, tuple[np.ndarray, list[tuple[int, np.ndarray]]]]:
+    time_elem = grid.find("Time")
+    tval = float(time_elem.attrib.get("Value", step_idx)) if time_elem is not None else float(step_idx)
+
+    geom_elem = grid.find("Geometry")
+    topo_elem = grid.find("Topology")
+
+    if geom_elem is not None and topo_elem is not None:
+        di = geom_elem.find("DataItem")
+        if di is None:
+            raise ValueError("XDMF <Geometry> missing <DataItem>")
+        pts = np.asarray(_load_data_item(di, base_dir, h5_cache), dtype=np.float32)
+        if pts.ndim == 1:
+            gtype = geom_elem.attrib.get("GeometryType", "XYZ").upper()
+            ncols = 2 if gtype == "XY" else 3
+            pts = pts.reshape(-1, ncols)
+        if pts.shape[1] == 2:
+            pts = np.column_stack([pts, np.zeros(pts.shape[0], dtype=np.float32)])
+
+        topo_di = topo_elem.find("DataItem")
+        if topo_di is None:
+            raise ValueError("XDMF <Topology> missing <DataItem>")
+        topo_arr = np.asarray(_load_data_item(topo_di, base_dir, h5_cache), dtype=np.int64)
+        ttype = topo_elem.attrib.get("TopologyType", "").strip().lower()
+
+        cells: list[tuple[int, np.ndarray]] = []
+        if ttype == "mixed":
+            flat = topo_arr.reshape(-1)
+            k = 0
+            while k < len(flat):
+                code = int(flat[k])
+                k += 1
+                vtype, n_nodes = _XDMF_MIXED_CODE_TO_VTK.get(code, (7, 3))
+                cells.append((vtype, flat[k : k + n_nodes]))
+                k += n_nodes
+        else:
+            vtype, n_nodes = _XDMF_TO_VTK.get(ttype, (5, 3))
+            if topo_arr.ndim == 1:
+                topo_arr = topo_arr.reshape(-1, n_nodes)
+            for row in topo_arr:
+                cells.append((vtype, row))
+        cached_geom = (pts, cells)
+    elif cached_geom is not None:
+        pts, cells = cached_geom
+    else:
+        raise ValueError("XDMF Grid missing Geometry/Topology")
+
+    polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(cells)
+    fields: dict[str, FemField] = {}
+    raw_vol_cell_fields: dict[str, np.ndarray] = {}
+
+    for attr in grid.findall("Attribute"):
+        name = attr.attrib.get("Name", "Field")
+        center = attr.attrib.get("Center", "Node").lower()
+        assoc = "cell" if center == "cell" else "point"
+        di = attr.find("DataItem")
+        if di is None:
+            continue
+        arr = np.asarray(_load_data_item(di, base_dir, h5_cache), dtype=np.float32)
+        if assoc == "cell" and len(surf_to_cell) > 0 and arr.shape[0] == len(cells):
+            raw_vol_cell_fields[name] = arr
+            arr = arr[surf_to_cell]
+        fields[name] = FemField(
+            name=name,
+            association=assoc,  # type: ignore[arg-type]
+            data=arr,
+            provenance="raw",
+            source_name=name,
+        )
+
+    if not any("mises" in k.lower() for k in fields):
+        for f in list(fields.values()):
+            if f.num_components in (6, 9) and ("stress" in f.name.lower() or "sigm" in f.name.lower()):
+                try:
+                    vm = compute_von_mises(f.data, component_names=f.component_names)
+                    fields[f"{f.name}_VonMises"] = FemField(
+                        name=f"{f.name}_VonMises",
+                        association=f.association,
+                        data=vm,
+                        component_names=["VonMises"],
+                        provenance="derived",
+                        source_name=f.name,
+                    )
+                    if f.name in raw_vol_cell_fields:
+                        raw_vol_cell_fields[f"{f.name}_VonMises"] = compute_von_mises(
+                            raw_vol_cell_fields[f.name], component_names=f.component_names
+                        )
+                except Exception as exc:
+                    warnings.append(f"Skipped Von Mises derivation for '{f.name}': {exc}")
+
+    vol_conn = np.concatenate([c[1] for c in cells]).astype(np.int64) if cells else np.zeros((0,), dtype=np.int64)
+    vol_types = np.asarray([c[0] for c in cells], dtype=np.int32)
+    vol_offsets = np.cumsum([len(c[1]) for c in cells], dtype=np.int64) if cells else np.zeros((0,), dtype=np.int64)
+
+    ts = FemTimeStep(
+        step_index=step_idx,
+        time_value=tval,
+        label=f"t = {tval:g}",
+        points=pts,
+        polys=polys,
+        lines=lines,
+        fields=fields,
+        num_volume_cells=num_vol,
+        num_surface_cells=num_surf,
+        cell_types_summary=summary,
+        volume_points=pts,
+        volume_connectivity=vol_conn,
+        volume_cell_types=vol_types,
+        volume_offsets=vol_offsets,
+        raw_volume_cell_fields=raw_vol_cell_fields,
+        surface_to_volume_cell=surf_to_cell,
+    )
+    return ts, cached_geom
+
+
+def read_xdmf(path: str | Path) -> FemDataset:
+    """Read an .xdmf / .xmf file with linked HDF5 data into FemDataset."""
+    p = Path(path)
+    root = ET.fromstring(p.read_text(encoding="utf-8", errors="replace"))
+    domain = root.find("Domain")
+    if domain is None:
+        raise ValueError(f"Missing <Domain> in {p}")
+
+    h5_cache: dict[Path, h5py.File] = {}
+    timesteps: list[FemTimeStep] = []
+    warnings: list[str] = []
+    cached_geom: tuple[np.ndarray, list[tuple[int, np.ndarray]]] | None = None
+
+    try:
+        top_grids = domain.findall("Grid")
+        for g in top_grids:
+            gtype = g.attrib.get("GridType", "Uniform")
+            if gtype == "Collection":
+                sub_grids = g.findall("Grid")
+                for sub in sub_grids:
+                    ts, cached_geom = _parse_grid(sub, p.parent, h5_cache, len(timesteps), warnings, cached_geom)
+                    timesteps.append(ts)
+            else:
+                ts, cached_geom = _parse_grid(g, p.parent, h5_cache, len(timesteps), warnings, cached_geom)
+                timesteps.append(ts)
+    finally:
+        for h5f in h5_cache.values():
+            try:
+                h5f.close()
+            except Exception as exc:
+                warnings.append(f"Failed to close HDF5 handle cleanly: {exc}")
+
+    if not timesteps:
+        raise ValueError(f"No readable <Grid> elements in {p}")
+
+    return FemDataset(
+        source_path=str(p),
+        format_name="xdmf",
+        solver_hint="fenicsx",
+        timesteps=timesteps,
+        warnings=warnings,
+    )

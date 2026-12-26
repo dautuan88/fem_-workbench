@@ -1,0 +1,92 @@
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+function findVsCodeExecutable() {
+  if (process.env.VSCODE_EXECUTABLE_PATH && fs.existsSync(process.env.VSCODE_EXECUTABLE_PATH)) {
+    return process.env.VSCODE_EXECUTABLE_PATH;
+  }
+  const macElectron = '/Applications/Visual Studio Code.app/Contents/MacOS/Electron';
+  if (process.platform === 'darwin' && fs.existsSync(macElectron)) {
+    return macElectron;
+  }
+  const candidates = ['/usr/bin/code', '/usr/share/code/code', '/snap/bin/code'];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+async function main() {
+  const exe = findVsCodeExecutable();
+  if (!exe) {
+    console.error('VS Code executable not found. Install VS Code or set VSCODE_EXECUTABLE_PATH.');
+    process.exit(1);
+  }
+
+  const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-vscode-test-'));
+  const userDataDir = path.join(testDir, 'user-data');
+  const extDir = path.join(testDir, 'extensions');
+  fs.mkdirSync(userDataDir, { recursive: true });
+  fs.mkdirSync(extDir, { recursive: true });
+
+  const args = [
+    path.join(repoRoot, 'examples'),
+    `--extensionDevelopmentPath=${repoRoot}`,
+    `--extensionTestsPath=${path.join(repoRoot, 'test', 'suite', 'extensionHost.test.js')}`,
+    `--user-data-dir=${userDataDir}`,
+    `--extensions-dir=${extDir}`,
+    '--disable-extensions',
+    '--skip-welcome',
+    '--skip-release-notes',
+    '--disable-workspace-trust',
+    '--no-sandbox',
+  ];
+
+  const child = spawn(exe, args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
+  });
+
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => {
+    const text = d.toString();
+    stdout += text;
+    process.stdout.write(text);
+  });
+  child.stderr.on('data', (d) => {
+    const text = d.toString();
+    stderr += text;
+  });
+
+  const timeout = setTimeout(() => {
+    child.kill('SIGKILL');
+  }, 45_000);
+
+  const code = await new Promise((resolve) => {
+    child.on('exit', (exitCode) => resolve(exitCode ?? 1));
+  });
+  clearTimeout(timeout);
+
+  try {
+    fs.rmSync(testDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch {
+    // Ignore macOS temp cleanup lock
+  }
+
+  if (code !== 0) {
+    console.error(`VS Code Extension Host exited with code ${code}\n${stderr}\n${stdout}`);
+    process.exit(code);
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

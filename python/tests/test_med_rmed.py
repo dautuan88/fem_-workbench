@@ -1,0 +1,205 @@
+"""Tests for Code_Aster MED / RMED HDF5 reader (NOEU, ELGA, ELNO, timesteps, VTU conversion)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import h5py
+import numpy as np
+
+from fem_workbench_core import convert_to_vtu, load_fem_dataset
+
+
+def _create_synthetic_rmed(path: Path) -> None:
+    with h5py.File(str(path), "w") as f:
+        ens = f.create_group("ENS_MAA")
+        mesh = ens.create_group("MESH")
+        mesh.attrs["ESP"] = 3
+
+        noe = mesh.create_group("NOE")
+        # 4 nodes of a single tetrahedron, stored non-interlaced [x0..x3, y0..y3, z0..z3]
+        coords = np.array(
+            [
+                0.0, 1.0, 0.0, 0.0,  # X
+                0.0, 0.0, 1.0, 0.0,  # Y
+                0.0, 0.0, 0.0, 1.0,  # Z
+            ],
+            dtype=np.float64,
+        )
+        coo_ds = noe.create_dataset("COO", data=coords)
+        coo_ds.attrs["NBR"] = 4
+
+        mai = mesh.create_group("MAI")
+        te4 = mai.create_group("TE4")
+        # 1 tetrahedron with 1-based nodes [1, 2, 3, 4]
+        nod_ds = te4.create_dataset("NOD", data=np.array([1, 2, 3, 4], dtype=np.int64))
+        nod_ds.attrs["NBR"] = 1
+        te4.create_dataset("FAM", data=np.array([-3], dtype=np.int32))
+
+        fas = mesh.create_group("FAS")
+        ele = fas.create_group("ELEME")
+        g_body = ele.create_group("BODY_3D")
+        g_body.attrs["NUM"] = -3
+
+        cha = f.create_group("CHA")
+        # 1. Nodal displacement DEPL (NOE)
+        depl = cha.create_group("RESU____DEPL")
+        depl.attrs["NCO"] = 3
+        depl.attrs["NOM"] = b"DX              DY              DZ              "
+        depl.attrs["UNI"] = b"m               m               m               "
+        s0 = depl.create_group("0000000000000000000100000000000000000001")
+        s0.attrs["NDT"] = 1
+        s0.attrs["PDT"] = 0.25
+        s0_noe = s0.create_group("NOE")
+        s0_noe.attrs["NBR"] = 4
+        # non-interlaced: 4 DX, 4 DY, 4 DZ
+        s0_noe.create_dataset(
+            "CO",
+            data=np.array([0.0, 0.1, 0.0, 0.0, 0, 0, 0.05, 0, 0, 0, 0, 0.02], dtype=np.float64),
+        )
+
+        # 2. Gauss-point stress SIGM_ELGA (NGA=4 Gauss points, 6 components)
+        sigm = cha.create_group("RESU____SIGM_ELGA")
+        sigm.attrs["NCO"] = 6
+        sigm.attrs["NOM"] = (
+            b"SIXX            SIYY            SIZZ            "
+            b"SIXY            SIXZ            SIYZ            "
+        )
+        sigm.attrs["UNI"] = b"Pa              " * 6
+        sg0 = sigm.create_group("0000000000000000000100000000000000000001")
+        sg0.attrs["NDT"] = 1
+        sg0.attrs["PDT"] = 0.25
+        sg_te4 = sg0.create_group("MAI.TE4")
+        sg_te4.attrs["NBR"] = 1
+        sg_te4.attrs["NGA"] = 4
+        # SIXX at 4 Gauss points = [80, 100, 120, 100] -> average = 100; others 0
+        co_vals = np.zeros(6 * 4, dtype=np.float64)
+        co_vals[:4] = [80.0, 100.0, 120.0, 100.0]
+        sg_te4.create_dataset("CO", data=co_vals)
+
+
+def test_rmed_reader_noeu_and_elga_and_vtu_export(tmp_path: Path) -> None:
+    rmed = tmp_path / "study.rmed"
+    _create_synthetic_rmed(rmed)
+
+    ds = load_fem_dataset(rmed)
+    assert ds.solver_hint == "code_aster"
+    assert ds.format_name == "rmed"
+    assert len(ds.timesteps) == 1
+    assert any(g["name"] == "BODY_3D" for g in ds.groups)
+    assert any("ELGA" in w for w in ds.warnings)
+
+    ts = ds.timesteps[0]
+    assert abs(ts.time_value - 0.25) < 1e-6
+    assert ts.num_points == 4
+    assert ts.num_volume_cells == 1
+    assert ts.num_surface_cells == 4
+
+    assert "RESU____DEPL" in ts.fields
+    depl = ts.fields["RESU____DEPL"]
+    assert depl.association == "point"
+    assert depl.provenance == "raw"
+    assert np.isclose(depl.data[1, 0], 0.1)
+
+    sigm = ts.fields["RESU____SIGM_ELGA"]
+    assert sigm.association == "gauss"
+    assert sigm.provenance == "cell_averaged_from_elga"
+    assert np.allclose(sigm.data[:, 0], 100.0)
+
+    assert "RESU____SIGM_ELGA_VMIS" in ts.fields
+    assert "MED_ElementFamily" in ts.fields
+    assert np.allclose(ts.fields["MED_ElementFamily"].data, -3.0)
+    vm = ts.fields["RESU____SIGM_ELGA_VMIS"]
+    assert vm.provenance == "derived"
+    assert np.allclose(vm.data, 100.0)
+
+    out_vtu = tmp_path / "converted.vtu"
+    res = convert_to_vtu(rmed, out_vtu)
+    assert Path(res["outputPath"]).exists()
+    ds_back = load_fem_dataset(out_vtu)
+    assert ds_back.timesteps[0].num_surface_cells == 4
+
+    # Loop 2: verify exact ELGA Gauss Point Cloud preservation
+    clouds = ts.metadata.get("elgaClouds", {})
+    assert "RESU____SIGM_ELGA" in clouds
+    g_cloud = clouds["RESU____SIGM_ELGA"]
+    assert g_cloud["numPoints"] == 4
+    assert np.allclose(g_cloud["values"], [80.0, 100.0, 120.0, 100.0])
+
+
+def test_rmed_elno_extrapolation_fwbz_and_aster_catalog(tmp_path: Path) -> None:
+    import sys
+    import types
+    import zlib
+    from fem_workbench_core import encode_fwb1
+    from fem_workbench_core.aster_catalog import extract_code_aster_catalog
+
+    rmed = tmp_path / "elno_study.rmed"
+    with h5py.File(str(rmed), "w") as f:
+        ens = f.create_group("ENS_MAA")
+        mesh = ens.create_group("MESH")
+        mesh.attrs["ESP"] = 3
+        noe = mesh.create_group("NOE")
+        coords = np.array([0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], dtype=np.float64)
+        noe.create_dataset("COO", data=coords).attrs["NBR"] = 4
+        mai = mesh.create_group("MAI")
+        te4 = mai.create_group("TE4")
+        te4.create_dataset("NOD", data=np.array([1, 2, 3, 4], dtype=np.int64)).attrs["NBR"] = 1
+        cha = f.create_group("CHA")
+        elno = cha.create_group("RESU____SIGM_ELNO")
+        elno.attrs["NCO"] = 1
+        elno.attrs["NOM"] = b"SIXX            "
+        elno.attrs["UNI"] = b"Pa              "
+        sg = elno.create_group("0000000000000000000100000000000000000001")
+        sg.attrs["NDT"] = 1
+        sg.attrs["PDT"] = 1.0
+        mt = sg.create_group("MAI.TE4")
+        mt.attrs["NBR"] = 1
+        mt.attrs["NGA"] = 4
+        mt.create_dataset("CO", data=np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float64))
+
+    ds = load_fem_dataset(rmed)
+    ts = ds.timesteps[0]
+    assert "RESU____SIGM_ELNO_NOEU" in ts.fields
+    noeu = ts.fields["RESU____SIGM_ELNO_NOEU"]
+    assert noeu.association == "point"
+    assert noeu.provenance == "extrapolated"
+    assert np.allclose(noeu.data, [10.0, 20.0, 30.0, 40.0])
+
+    # Loop 3: verify FWBZ zlib compression roundtrips identically to FWB1
+    raw_fwb1 = encode_fwb1(ds, compress=False)
+    comp_fwbz = encode_fwb1(ds, compress=True)
+    assert comp_fwbz[:4] == b"FWBZ"
+    assert zlib.decompress(comp_fwbz[8:]) == raw_fwb1
+
+    # Loop 2: offline honest catalog check + synthetic code_aster.Cata introspection test
+    offline_res = extract_code_aster_catalog()
+    if not offline_res["installed"]:
+        assert offline_res["commands"] == []
+        assert "not installed" in offline_res["reason"]
+
+    fake_pkg = types.ModuleType("code_aster")
+    fake_cata = types.ModuleType("code_aster.Cata")
+    fake_cmds = types.ModuleType("code_aster.Cata.Commands")
+
+    class _DummyOp:
+        class _Def:
+            fr = "Dummy nonlinear static solver."
+            entites = {"MODELE": type("KW", (), {"statut": "o", "typ": object, "fr": "Model"})()}
+        definition = _Def()
+
+    fake_cmds.STAT_NON_LINE = _DummyOp()
+    saved = {k: sys.modules.get(k) for k in ("code_aster", "code_aster.Cata", "code_aster.Cata.Commands")}
+    try:
+        sys.modules["code_aster"] = fake_pkg
+        sys.modules["code_aster.Cata"] = fake_cata
+        sys.modules["code_aster.Cata.Commands"] = fake_cmds
+        live_res = extract_code_aster_catalog()
+        assert live_res["installed"] is True
+        assert any(c["name"] == "STAT_NON_LINE" for c in live_res["commands"])
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v

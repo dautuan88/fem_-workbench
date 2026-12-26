@@ -1,0 +1,799 @@
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { PythonBridge } from '../backend/pythonBridge.js';
+import { encodeFwb1 } from '../parsers/fwbCodec.js';
+import { parsePvdEntries } from '../parsers/pvdParser.js';
+import { parseVtkFileBuffer } from '../parsers/vtkParser.js';
+import {
+  GmshRemeshOptions,
+  HostToWebviewMessage,
+  ParsedTimestepInput,
+  WebviewToHostMessage,
+} from '../types/fem.js';
+
+const CHUNK_SIZE_BYTES = 2 * 1024 * 1024; // 2 MiB chunks keep IPC smooth on Remote SSH
+
+export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
+  public static readonly viewType = 'femWorkbench.viewer';
+  public static readonly npzViewType = 'femWorkbench.npzViewer';
+
+  private static readonly activePanels = new Map<string, vscode.WebviewPanel>();
+  private static readonly allPanels = new Map<
+    vscode.WebviewPanel,
+    {
+      uri: vscode.Uri;
+      autoRemesh: boolean;
+      lastOptions: GmshRemeshOptions;
+      remeshTimer?: ReturnType<typeof setTimeout>;
+      lastAutoRemeshAt: number;
+      inflightCts?: vscode.CancellationTokenSource;
+      runRemesh?: () => Promise<void>;
+    }
+  >();
+
+  public static notifyGroupSelection(docUri: vscode.Uri, groupName: string): void {
+    const docDir = path.dirname(docUri.fsPath);
+    const docStr = docUri.toString();
+    for (const [panel, state] of FemViewerProvider.allPanels.entries()) {
+      if (state.uri.toString() === docStr || path.dirname(state.uri.fsPath) === docDir) {
+        void panel.webview.postMessage({ type: 'highlightGroup', name: groupName });
+      }
+    }
+  }
+
+  public static triggerAutoRemeshForUri(docUri: vscode.Uri): void {
+    const docStr = docUri.toString();
+    for (const state of FemViewerProvider.allPanels.values()) {
+      if (state.uri.toString() === docStr && state.autoRemesh && state.runRemesh) {
+        state.lastAutoRemeshAt = Date.now();
+        if (state.remeshTimer) clearTimeout(state.remeshTimer);
+        state.remeshTimer = setTimeout(() => {
+          void state.runRemesh?.();
+        }, 350);
+      }
+    }
+  }
+
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly pythonBridge: PythonBridge
+  ) {}
+
+  public static register(
+    context: vscode.ExtensionContext,
+    pythonBridge: PythonBridge
+  ): vscode.Disposable[] {
+    const provider = new FemViewerProvider(context, pythonBridge);
+    return [
+      vscode.window.registerCustomEditorProvider(FemViewerProvider.viewType, provider, {
+        webviewOptions: { retainContextWhenHidden: true },
+        supportsMultipleEditorsPerDocument: true,
+      }),
+      vscode.window.registerCustomEditorProvider(FemViewerProvider.npzViewType, provider, {
+        webviewOptions: { retainContextWhenHidden: true },
+        supportsMultipleEditorsPerDocument: true,
+      }),
+    ];
+  }
+
+  public async openCustomDocument(
+    uri: vscode.Uri
+  ): Promise<vscode.CustomDocument> {
+    return { uri, dispose: () => {} };
+  }
+
+  public async resolveCustomEditor(
+    document: vscode.CustomDocument,
+    webviewPanel: vscode.WebviewPanel,
+    token: vscode.CancellationToken
+  ): Promise<void> {
+    await this.setupPanel(document.uri, webviewPanel, token);
+  }
+
+  public async openProgrammaticPanel(uri: vscode.Uri): Promise<void> {
+    const key = uri.toString();
+    const existing = FemViewerProvider.activePanels.get(key);
+    if (existing) {
+      existing.reveal(vscode.ViewColumn.Beside);
+      await this.loadAndStream(uri, existing);
+      return;
+    }
+
+    const panel = vscode.window.createWebviewPanel(
+      'femWorkbench.programmaticViewer',
+      `FEM: ${path.basename(uri.fsPath)}`,
+      vscode.ViewColumn.Beside,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')],
+      }
+    );
+    FemViewerProvider.activePanels.set(key, panel);
+    panel.onDidDispose(() => FemViewerProvider.activePanels.delete(key));
+    await this.setupPanel(uri, panel);
+  }
+
+  private async setupPanel(
+    uri: vscode.Uri,
+    webviewPanel: vscode.WebviewPanel,
+    token?: vscode.CancellationToken
+  ): Promise<void> {
+    webviewPanel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')],
+    };
+    webviewPanel.webview.html = this.getWebviewHtml(webviewPanel.webview);
+
+    let webviewReady = false;
+
+    const panelState = {
+      uri,
+      autoRemesh: false,
+      lastOptions: {} as GmshRemeshOptions,
+      remeshTimer: undefined as ReturnType<typeof setTimeout> | undefined,
+      lastAutoRemeshAt: 0,
+      inflightCts: undefined as vscode.CancellationTokenSource | undefined,
+      runRemesh: undefined as (() => Promise<void>) | undefined,
+    };
+    FemViewerProvider.allPanels.set(webviewPanel, panelState);
+
+    const newOperationToken = (): vscode.CancellationToken => {
+      panelState.inflightCts?.cancel();
+      panelState.inflightCts?.dispose();
+      const cts = new vscode.CancellationTokenSource();
+      panelState.inflightCts = cts;
+      token?.onCancellationRequested(() => cts.cancel());
+      return cts.token;
+    };
+
+    const runDebouncedGmshRemesh = async () => {
+      const opToken = newOperationToken();
+      await this.handleGmshRemesh(uri, webviewPanel, panelState.lastOptions, opToken);
+    };
+    panelState.runRemesh = runDebouncedGmshRemesh;
+
+    const triggerLoad = async () => {
+      if (!webviewReady) {
+        return;
+      }
+      if (panelState.autoRemesh && /\.(geo|py|step|stp|brep|iges|igs)$/i.test(uri.fsPath)) {
+        // Avoid scheduling a redundant watcher remesh right after onDidSaveTextDocument
+        if (Date.now() - panelState.lastAutoRemeshAt < 1500) {
+          return;
+        }
+        if (panelState.remeshTimer) clearTimeout(panelState.remeshTimer);
+        panelState.remeshTimer = setTimeout(() => void runDebouncedGmshRemesh(), 350);
+        return;
+      }
+      await this.loadAndStream(uri, webviewPanel, newOperationToken());
+    };
+
+    const msgSub = webviewPanel.webview.onDidReceiveMessage(async (msg: WebviewToHostMessage) => {
+      if (msg.type === 'ready') {
+        webviewReady = true;
+        await this.loadAndStream(uri, webviewPanel, newOperationToken());
+        await this.trySendSiblingBookmark(uri, webviewPanel);
+      } else if (msg.type === 'requestReload') {
+        await this.loadAndStream(uri, webviewPanel, newOperationToken());
+      } else if (msg.type === 'cancelOperation') {
+        panelState.inflightCts?.cancel();
+        await this.postMsg(webviewPanel, { type: 'status', message: 'Operation cancelled.' });
+        setTimeout(() => void this.postMsg(webviewPanel, { type: 'status', message: '__hide__' }), 900);
+      } else if (msg.type === 'requestVolumeSlice') {
+        await this.streamVolumeSlice(
+          uri,
+          webviewPanel,
+          msg.requestId,
+          msg.timestepIndex,
+          msg.origin,
+          msg.normal,
+          newOperationToken()
+        );
+      } else if (msg.type === 'requestGmshRemesh') {
+        panelState.lastOptions = msg.options;
+        await this.handleGmshRemesh(uri, webviewPanel, msg.options, newOperationToken());
+      } else if (msg.type === 'requestGmshExport') {
+        panelState.lastOptions = msg.options;
+        await this.handleGmshExport(uri, webviewPanel, msg.format, msg.options, newOperationToken());
+      } else if (msg.type === 'setAutoRemesh') {
+        panelState.autoRemesh = msg.enabled;
+      } else if (msg.type === 'revealGroupInSource') {
+        await this.revealGroupInSource(uri, msg.name);
+      } else if (msg.type === 'insertGmshSnippet') {
+        await this.insertGmshSnippet(uri, msg.snippetType, msg.tag, msg.value);
+      } else if (msg.type === 'saveViewBookmark') {
+        await this.handleSaveBookmark(uri, msg.json);
+      } else if (msg.type === 'loadViewBookmark') {
+        await this.handleLoadBookmark(uri, webviewPanel);
+      } else if (msg.type === 'saveScreenshotPng') {
+        await this.handleSaveScreenshot(uri, msg.suggestedName, msg.pngBase64);
+      } else if (msg.type === 'runHostCommand') {
+        await vscode.commands.executeCommand(msg.command);
+      } else if (msg.type === 'requestCompareFile') {
+        await this.handleCompareFilePick(uri, webviewPanel, newOperationToken());
+      } else if (msg.type === 'logError') {
+        vscode.window.showErrorMessage(`FEM Viewer WebGL error: ${msg.message}`);
+      }
+    });
+
+    const watcher = vscode.workspace.createFileSystemWatcher(uri.fsPath);
+    const onFsChange = watcher.onDidChange(() => {
+      void triggerLoad();
+    });
+
+    webviewPanel.onDidDispose(() => {
+      if (panelState.remeshTimer) clearTimeout(panelState.remeshTimer);
+      panelState.inflightCts?.dispose();
+      FemViewerProvider.allPanels.delete(webviewPanel);
+      msgSub.dispose();
+      onFsChange.dispose();
+      watcher.dispose();
+    });
+  }
+
+  private async revealGroupInSource(baseUri: vscode.Uri, groupName: string): Promise<void> {
+    if (!groupName) return;
+    const rawName = groupName.includes(':') ? groupName.split(':').pop()!.trim() : groupName.trim();
+    const candidates = Array.from(new Set([groupName.trim(), rawName])).filter(Boolean);
+    const patterns: RegExp[] = [];
+    for (const cand of candidates) {
+      const escaped = cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      patterns.push(
+        new RegExp(`Physical\\s+\\w+\\s*\\(\\s*["']${escaped}["']`, 'i'),
+        new RegExp(`addPhysicalGroup\\([^)]*["']${escaped}["']`, 'i'),
+        new RegExp(`(?:ELSET|NSET)\\s*=\\s*${escaped}\\b`, 'i'),
+        new RegExp(`(?:\\*INSTANCE|\\*PART)[^,\\r\\n]*,\\s*NAME\\s*=\\s*${escaped}\\b`, 'i'),
+        new RegExp(`GROUP_M[AN]\\s*=\\s*["']${escaped}["']`, 'i'),
+        new RegExp(`^\\s*CMBLOCK\\s*,\\s*${escaped}\\b`, 'i')
+      );
+    }
+    const dir = path.dirname(baseUri.fsPath);
+    const candidatePaths = new Set<string>([baseUri.fsPath]);
+    for (const ed of vscode.window.visibleTextEditors) {
+      if (path.dirname(ed.document.uri.fsPath) === dir) {
+        candidatePaths.add(ed.document.uri.fsPath);
+      }
+    }
+    try {
+      const entries = await fs.readdir(dir);
+      for (const f of entries) {
+        if (/\.(geo|py|inp|cdb|comm)$/i.test(f)) {
+          candidatePaths.add(path.join(dir, f));
+        }
+      }
+    } catch {
+      // Optional folder scan
+    }
+
+    for (const p of candidatePaths) {
+      if (!/\.(geo|py|inp|cdb|comm)$/i.test(p)) continue;
+      try {
+        const text = await fs.readFile(p, 'utf8');
+        const lines = text.split(/\r?\n/);
+        const idx = lines.findIndex((ln) => patterns.some((re) => re.test(ln)));
+        if (idx >= 0) {
+          const doc = await vscode.workspace.openTextDocument(p);
+          const pos = new vscode.Position(idx, 0);
+          const existingEd = vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath === p);
+          await vscode.window.showTextDocument(doc, {
+            viewColumn: existingEd?.viewColumn ?? vscode.ViewColumn.One,
+            preserveFocus: true,
+            selection: new vscode.Range(pos, new vscode.Position(idx, lines[idx].length)),
+          });
+          return;
+        }
+      } catch {
+        // Ignore unreadable file
+      }
+    }
+  }
+
+  private async insertGmshSnippet(
+    baseUri: vscode.Uri,
+    snippetType: 'physicalSurface' | 'physicalVolume' | 'meshSize',
+    tag: number,
+    value?: number
+  ): Promise<void> {
+    const dir = path.dirname(baseUri.fsPath);
+    const candidateFiles: string[] = [];
+    if (/\.(geo|py)$/i.test(baseUri.fsPath)) {
+      candidateFiles.push(baseUri.fsPath);
+    }
+    for (const ed of vscode.window.visibleTextEditors) {
+      if (path.dirname(ed.document.uri.fsPath) === dir && /\.(geo|py)$/i.test(ed.document.uri.fsPath)) {
+        if (!candidateFiles.includes(ed.document.uri.fsPath)) {
+          candidateFiles.push(ed.document.uri.fsPath);
+        }
+      }
+    }
+    try {
+      const entries = await fs.readdir(dir);
+      const baseStem = path.basename(baseUri.fsPath, path.extname(baseUri.fsPath));
+      const sameStem = entries.filter((f) => path.basename(f, path.extname(f)) === baseStem && /\.(geo|py)$/i.test(f));
+      const others = entries.filter((f) => /\.(geo|py)$/i.test(f));
+      for (const f of [...sameStem, ...others]) {
+        const full = path.join(dir, f);
+        if (!candidateFiles.includes(full)) candidateFiles.push(full);
+      }
+    } catch {
+      // Optional folder scan
+    }
+
+    const targetPath = candidateFiles[0];
+    if (!targetPath) {
+      vscode.window.showWarningMessage(
+        'No .geo or .py Gmsh script found next to this model to insert the CAD snippet.'
+      );
+      return;
+    }
+
+    const doc = await vscode.workspace.openTextDocument(targetPath);
+    const isPy = targetPath.toLowerCase().endsWith('.py');
+    const sizeVal = value !== undefined && Number.isFinite(value) && value > 0 ? Number(value.toPrecision(3)) : 0.05;
+    let snippet = '';
+    if (isPy) {
+      if (snippetType === 'physicalSurface') {
+        snippet = `gmsh.model.addPhysicalGroup(2, [${tag}], name="Surface_${tag}")`;
+      } else if (snippetType === 'physicalVolume') {
+        snippet = `gmsh.model.addPhysicalGroup(3, [${tag}], name="Volume_${tag}")`;
+      } else {
+        snippet = `gmsh.model.mesh.setSize(gmsh.model.getBoundary([(2, ${tag})], oriented=False, recursive=True), ${sizeVal})`;
+      }
+    } else {
+      if (snippetType === 'physicalSurface') {
+        snippet = `Physical Surface("Surface_${tag}") = {${tag}};`;
+      } else if (snippetType === 'physicalVolume') {
+        snippet = `Physical Volume("Volume_${tag}") = {${tag}};`;
+      } else {
+        snippet = `MeshSize{ PointsOf{ Surface{${tag}}; } } = ${sizeVal};`;
+      }
+    }
+
+    const lines = doc.getText().split(/\r?\n/);
+    let insertLine = doc.lineCount;
+    let indent = '';
+    if (isPy) {
+      const genIdx = lines.findIndex((ln) => /gmsh\.model\.mesh\.generate\s*\(/.test(ln));
+      const finIdx = lines.findIndex((ln) => /gmsh\.finalize\s*\(/.test(ln));
+      const anchor = genIdx >= 0 ? genIdx : finIdx;
+      if (anchor >= 0) {
+        insertLine = anchor;
+        const m = /^(\s*)/.exec(lines[anchor]);
+        indent = m ? m[1] : '';
+      }
+    }
+
+    const edit = new vscode.WorkspaceEdit();
+    const pos =
+      insertLine < doc.lineCount
+        ? new vscode.Position(insertLine, 0)
+        : doc.lineAt(Math.max(0, doc.lineCount - 1)).range.end;
+    const prefix = insertLine < doc.lineCount ? '' : '\n';
+    const suffix = insertLine < doc.lineCount ? '\n' : '';
+    edit.insert(doc.uri, pos, `${prefix}${indent}${snippet}${suffix}`);
+    await vscode.workspace.applyEdit(edit);
+
+    const existingEd = vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath === targetPath);
+    const targetCol = existingEd?.viewColumn ?? vscode.ViewColumn.One;
+    const revealLine = insertLine < doc.lineCount ? insertLine : Math.max(0, doc.lineCount - 1);
+    await vscode.window.showTextDocument(doc, {
+      viewColumn: targetCol,
+      preserveFocus: true,
+      selection: new vscode.Range(revealLine, 0, revealLine, (indent + snippet).length),
+    });
+  }
+
+  private async trySendSiblingBookmark(uri: vscode.Uri, panel: vscode.WebviewPanel): Promise<void> {
+    const bookmarkPath = `${uri.fsPath}.fwb-view.json`;
+    try {
+      const json = await fs.readFile(bookmarkPath, 'utf8');
+      await this.postMsg(panel, { type: 'applyViewBookmark', json });
+    } catch {
+      // No sibling view bookmark saved yet
+    }
+  }
+
+  private async handleSaveBookmark(uri: vscode.Uri, json: string): Promise<void> {
+    const defaultPath = `${uri.fsPath}.fwb-view.json`;
+    const saveUri = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(defaultPath),
+      filters: { 'FEM Workbench View Bookmark': ['json'] },
+      title: 'Save FEM View Bookmark',
+    });
+    if (!saveUri) return;
+    await fs.writeFile(saveUri.fsPath, json, 'utf8');
+    vscode.window.showInformationMessage(`Saved view bookmark: ${path.basename(saveUri.fsPath)}`);
+  }
+
+  private async handleLoadBookmark(uri: vscode.Uri, panel: vscode.WebviewPanel): Promise<void> {
+    const picked = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      defaultUri: vscode.Uri.file(path.dirname(uri.fsPath)),
+      filters: { 'FEM Workbench View Bookmark': ['json'] },
+      title: 'Load FEM View Bookmark',
+    });
+    if (!picked || !picked[0]) return;
+    try {
+      const json = await fs.readFile(picked[0].fsPath, 'utf8');
+      await this.postMsg(panel, { type: 'applyViewBookmark', json });
+    } catch (err: unknown) {
+      vscode.window.showErrorMessage(`Failed to read view bookmark: ${String(err)}`);
+    }
+  }
+
+  private async handleSaveScreenshot(uri: vscode.Uri, suggestedName: string, pngBase64: string): Promise<void> {
+    const defaultPath = path.join(path.dirname(uri.fsPath), suggestedName || 'fem_report.png');
+    const saveUri = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(defaultPath),
+      filters: { 'PNG Image': ['png'] },
+      title: 'Save FEM Report Screenshot',
+    });
+    if (!saveUri) return;
+    const rawBase64 = pngBase64.replace(/^data:image\/png;base64,/, '');
+    await fs.writeFile(saveUri.fsPath, Buffer.from(rawBase64, 'base64'));
+    vscode.window.showInformationMessage(`Saved screenshot: ${path.basename(saveUri.fsPath)}`);
+  }
+
+  private postMsg(panel: vscode.WebviewPanel, msg: HostToWebviewMessage): Thenable<boolean> {
+    return panel.webview.postMessage(msg);
+  }
+
+  private async handleCompareFilePick(
+    baseUri: vscode.Uri,
+    panel: vscode.WebviewPanel,
+    token?: vscode.CancellationToken
+  ): Promise<void> {
+    const picked = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      defaultUri: vscode.Uri.file(path.dirname(baseUri.fsPath)),
+      filters: {
+        'FEM Meshes & Results': [
+          'vtu',
+          'vtp',
+          'vtk',
+          'pvd',
+          'med',
+          'rmed',
+          'xdmf',
+          'xmf',
+          'msh',
+          'geo',
+          'inp',
+          'cdb',
+          'npz',
+        ],
+      },
+      title: 'Select Secondary FEM File to Compare (B)',
+    });
+    if (!picked || !picked[0]) return;
+    const compareUri = picked[0];
+    const fileName = path.basename(compareUri.fsPath);
+    try {
+      await this.postMsg(panel, { type: 'status', message: `Loading compare file ${fileName}...`, cancellable: true });
+      const payloadBytes = await this.buildFwbPayload(compareUri, panel, token);
+      await this.streamPayloadBytes(panel, payloadBytes, fileName, 'compare', token);
+      await this.postMsg(panel, { type: 'status', message: '__hide__' });
+    } catch (err: unknown) {
+      if (token?.isCancellationRequested) return;
+      const message = err instanceof Error ? err.message : String(err);
+      await this.postMsg(panel, {
+        type: 'error',
+        message: `Compare load failed for ${fileName}`,
+        details: message,
+      });
+    }
+  }
+
+  private async streamPayloadBytes(
+    panel: vscode.WebviewPanel,
+    payloadBytes: Uint8Array,
+    fileName: string,
+    kind: 'dataset' | 'slice' | 'compare',
+    token?: vscode.CancellationToken
+  ): Promise<void> {
+    const transferId = crypto.randomUUID();
+    await this.postMsg(panel, {
+      type: 'loadStart',
+      transferId,
+      totalBytes: payloadBytes.byteLength,
+      fileName,
+      warnings: [],
+      kind,
+    });
+
+    for (let offset = 0; offset < payloadBytes.byteLength; offset += CHUNK_SIZE_BYTES) {
+      if (token?.isCancellationRequested) {
+        await this.postMsg(panel, { type: 'status', message: '__hide__' });
+        return;
+      }
+      const slice = payloadBytes.subarray(
+        offset,
+        Math.min(offset + CHUNK_SIZE_BYTES, payloadBytes.byteLength)
+      );
+      await this.postMsg(panel, {
+        type: 'loadChunk',
+        transferId,
+        offset,
+        chunk: slice,
+      });
+    }
+
+    await this.postMsg(panel, { type: 'loadComplete', transferId, kind });
+  }
+
+  private async streamVolumeSlice(
+    uri: vscode.Uri,
+    panel: vscode.WebviewPanel,
+    requestId: string,
+    timestepIndex: number,
+    origin: [number, number, number],
+    normal: [number, number, number],
+    token?: vscode.CancellationToken
+  ): Promise<void> {
+    try {
+      const res = await this.pythonBridge.sliceFwbPayload(
+        uri.fsPath,
+        origin,
+        normal,
+        timestepIndex,
+        token
+      );
+      await this.streamPayloadBytes(panel, res.bytes, path.basename(uri.fsPath), 'slice', token);
+    } catch (err: unknown) {
+      if (token?.isCancellationRequested) return;
+      const message = err instanceof Error ? err.message : String(err);
+      await this.postMsg(panel, { type: 'sliceError', requestId, message });
+    }
+  }
+
+  private async handleGmshRemesh(
+    uri: vscode.Uri,
+    panel: vscode.WebviewPanel,
+    options: GmshRemeshOptions,
+    token?: vscode.CancellationToken
+  ): Promise<void> {
+    const fileName = path.basename(uri.fsPath);
+    try {
+      await this.postMsg(panel, {
+        type: 'status',
+        message: `Running Gmsh mesher on ${fileName}...`,
+        cancellable: true,
+      });
+      const res = await this.pythonBridge.runGmshPayload(uri.fsPath, options, token);
+      await this.streamPayloadBytes(panel, res.bytes, fileName, 'dataset', token);
+    } catch (err: unknown) {
+      if (token?.isCancellationRequested) return;
+      const message = err instanceof Error ? err.message : String(err);
+      await this.postMsg(panel, {
+        type: 'error',
+        message: `Gmsh meshing failed for ${fileName}`,
+        details: message,
+      });
+    }
+  }
+
+  private async handleGmshExport(
+    uri: vscode.Uri,
+    panel: vscode.WebviewPanel,
+    format: 'msh' | 'med' | 'vtu' | 'inp' | 'stl',
+    options: GmshRemeshOptions,
+    token?: vscode.CancellationToken
+  ): Promise<void> {
+    const defaultOut = uri.fsPath.replace(/\.[^.]+$/, '') + `.${format}`;
+    const saveUri = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(defaultOut),
+      filters: { [`Gmsh Export (.${format})`]: [format] },
+      title: `Export Gmsh Mesh as .${format}`,
+    });
+    if (!saveUri) return;
+
+    try {
+      await this.postMsg(panel, {
+        type: 'status',
+        message: `Exporting Gmsh mesh to ${path.basename(saveUri.fsPath)}...`,
+        cancellable: true,
+      });
+      const res = await this.pythonBridge.runGmshPayload(
+        uri.fsPath,
+        { ...options, exportPath: saveUri.fsPath },
+        token
+      );
+      await this.streamPayloadBytes(panel, res.bytes, path.basename(uri.fsPath), 'dataset', token);
+      await this.postMsg(panel, { type: 'gmshExportDone', outputPath: saveUri.fsPath });
+      const canOpenInViewer = !saveUri.fsPath.toLowerCase().endsWith('.stl');
+      if (canOpenInViewer) {
+        const openChoice = await vscode.window.showInformationMessage(
+          `Exported mesh to ${path.basename(saveUri.fsPath)}`,
+          'Open Exported File'
+        );
+        if (openChoice === 'Open Exported File') {
+          await vscode.commands.executeCommand('vscode.openWith', saveUri, FemViewerProvider.viewType);
+        }
+      } else {
+        void vscode.window.showInformationMessage(
+          `Exported STL surface to ${path.basename(saveUri.fsPath)} (3D surface STL; viewer opens VTK/VTU/MED/MSH/INP/CDB)`
+        );
+      }
+    } catch (err: unknown) {
+      if (token?.isCancellationRequested) return;
+      const message = err instanceof Error ? err.message : String(err);
+      await this.postMsg(panel, {
+        type: 'error',
+        message: `Gmsh export failed`,
+        details: message,
+      });
+    }
+  }
+
+  private async loadAndStream(
+    uri: vscode.Uri,
+    panel: vscode.WebviewPanel,
+    token?: vscode.CancellationToken
+  ): Promise<void> {
+    const fileName = path.basename(uri.fsPath);
+    try {
+      await this.postMsg(panel, { type: 'status', message: `Loading ${fileName}...`, cancellable: true });
+      const payloadBytes = await this.buildFwbPayload(uri, panel, token);
+      await this.streamPayloadBytes(panel, payloadBytes, fileName, 'dataset', token);
+    } catch (err: unknown) {
+      if (token?.isCancellationRequested) return;
+      const message = err instanceof Error ? err.message : String(err);
+      await this.postMsg(panel, {
+        type: 'error',
+        message: `Failed to load ${fileName}`,
+        details: message,
+      });
+    }
+  }
+
+  private async buildFwbPayload(
+    uri: vscode.Uri,
+    panel: vscode.WebviewPanel,
+    token?: vscode.CancellationToken
+  ): Promise<Uint8Array> {
+    const ext = path.extname(uri.fsPath).toLowerCase();
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    const backendMode = cfg.get<string>('backendMode', 'auto');
+    const maxDirectMB = cfg.get<number>('maxDirectFileSizeMB', 64);
+
+    let fileSizeMB = 0;
+    try {
+      const stat = await vscode.workspace.fs.stat(uri);
+      fileSizeMB = stat.size / (1024 * 1024);
+      if (fileSizeMB > maxDirectMB && stat.type !== vscode.FileType.Directory) {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Large mesh (${fileSizeMB.toFixed(1)} MB) — extracting outer surface & streaming binary buffers...`,
+        });
+      }
+    } catch {
+      // Stat optional
+    }
+
+    const pythonOnlyExts = new Set([
+      '.med',
+      '.rmed',
+      '.xdmf',
+      '.xmf',
+      '.bp',
+      '.npz',
+      '.msh',
+      '.geo',
+      '.brep',
+      '.step',
+      '.stp',
+      '.iges',
+      '.igs',
+      '.inp',
+      '.cdb',
+      '.dat',
+      '.odb',
+      '.rst',
+      '.rth',
+    ]);
+    const usePython =
+      pythonOnlyExts.has(ext) ||
+      ext === '.py' ||
+      (backendMode === 'python-preferred') ||
+      (backendMode === 'auto' && fileSizeMB > maxDirectMB);
+
+    if (usePython) {
+      if (backendMode === 'typescript-only' && (pythonOnlyExts.has(ext) || ext === '.py')) {
+        throw new Error(
+          `Format '${ext}' requires the Python FEM backend, but femWorkbench.backendMode is set to 'typescript-only'.`
+        );
+      }
+      if (ext === '.py') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Executing Python Gmsh script ${path.basename(uri.fsPath)}...`,
+          cancellable: true,
+        });
+        const res = await this.pythonBridge.runGmshPayload(uri.fsPath, {}, token);
+        return res.bytes;
+      }
+      const fastSkinOnly = cfg.get<boolean>('fastSkinOnly', false);
+      await this.postMsg(panel, {
+        type: 'status',
+        message: `Running Python FEM backend (fem-workbench-core) for ${path.basename(uri.fsPath)}...`,
+        cancellable: true,
+      });
+      const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token, fastSkinOnly);
+      return res.bytes;
+    }
+
+    // Pure-TypeScript zero-Python path (ideal for MVP, offline, VTU/VTP/VTK/PVD, Remote SSH)
+    if (ext === '.pvd') {
+      const pvdBytes = await vscode.workspace.fs.readFile(uri);
+      const xmlText = new TextDecoder('utf-8').decode(pvdBytes);
+      const entries = parsePvdEntries(xmlText);
+      if (entries.length === 0) {
+        throw new Error(`No <DataSet> entries found in ${path.basename(uri.fsPath)}`);
+      }
+      const pvdDir = vscode.Uri.file(path.dirname(uri.fsPath));
+      const timesteps: ParsedTimestepInput[] = [];
+      const warnings: string[] = [];
+      for (const entry of entries) {
+        const targetUri = vscode.Uri.joinPath(pvdDir, entry.file);
+        try {
+          const stepBytes = await vscode.workspace.fs.readFile(targetUri);
+          const parsed = parseVtkFileBuffer(stepBytes, targetUri.fsPath);
+          for (const ts of parsed.timesteps) {
+            timesteps.push({
+              ...ts,
+              index: timesteps.length,
+              timeValue: entry.timestep,
+              label: `t = ${entry.timestep}`,
+            });
+          }
+          if (parsed.warnings) warnings.push(...parsed.warnings);
+        } catch (err) {
+          warnings.push(`Skipped missing step file '${entry.file}': ${String(err)}`);
+        }
+      }
+      if (timesteps.length === 0) {
+        throw new Error(`None of the dataset files in ${path.basename(uri.fsPath)} could be loaded.`);
+      }
+      return encodeFwb1({
+        sourcePath: uri.fsPath,
+        format: 'pvd',
+        solverHint: 'fenicsx',
+        warnings,
+        timesteps,
+      });
+    }
+
+    const rawBytes = await vscode.workspace.fs.readFile(uri);
+    const parsed = parseVtkFileBuffer(rawBytes, uri.fsPath);
+    return encodeFwb1(parsed);
+  }
+
+  private getWebviewHtml(webview: vscode.Webview): string {
+    const scriptUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview.js')
+    );
+    const styleUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview.css')
+    );
+    const nonce = crypto.randomBytes(16).toString('base64');
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data: blob:; font-src ${webview.cspSource};" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FEM 3D Viewer</title>
+  <link rel="stylesheet" href="${styleUri}" />
+</head>
+<body>
+  <div id="app"></div>
+  <script nonce="${nonce}" src="${scriptUri}"></script>
+</body>
+</html>`;
+  }
+}

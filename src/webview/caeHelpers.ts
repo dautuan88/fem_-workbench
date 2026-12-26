@@ -1,0 +1,611 @@
+import { FieldAssociation } from '../types/fem.js';
+
+export type MousePreset = 'paraview' | 'gmsh' | 'abaqus' | 'macTrackpad';
+export type ColorScaleMode = 'linear' | 'log10';
+
+export interface ViewBookmark {
+  version: 1;
+  activeFieldName: string;
+  activeComponent: string;
+  colormapName: string;
+  colorBands: number;
+  colorScale: ColorScaleMode;
+  colorUnit: string;
+  yieldClampEnabled: boolean;
+  yieldLimit: number;
+  autoRange: boolean;
+  customMin: number;
+  customMax: number;
+  globalRangeLocked: boolean;
+  representationMode: 'surface' | 'surfaceEdges' | 'wireframe' | 'points';
+  opacity: number;
+  bgMode: 'slate' | 'light' | 'navy';
+  mousePreset: MousePreset;
+  axesEnabled: boolean;
+  deformEnabled: boolean;
+  deformScale: number;
+  sliceMode: 'off' | 'clip' | 'slice' | 'volumeSlice';
+  sliceNormal: [number, number, number];
+  slicePercent: number;
+  sliceFlip: boolean;
+  camera?: {
+    position: [number, number, number];
+    focalPoint: [number, number, number];
+    viewUp: [number, number, number];
+  };
+}
+
+export function serializeViewBookmark(bookmark: ViewBookmark): string {
+  return JSON.stringify(bookmark, null, 2) + '\n';
+}
+
+export function parseViewBookmark(raw: string): ViewBookmark {
+  const parsed = JSON.parse(raw) as Partial<ViewBookmark>;
+  if (!parsed || parsed.version !== 1 || typeof parsed.activeFieldName !== 'string') {
+    throw new Error('Invalid .fwb-view.json bookmark format (expected version 1).');
+  }
+  return {
+    version: 1,
+    activeFieldName: parsed.activeFieldName,
+    activeComponent: typeof parsed.activeComponent === 'string' ? parsed.activeComponent : '__magnitude__',
+    colormapName: typeof parsed.colormapName === 'string' ? parsed.colormapName : 'Cool to Warm',
+    colorBands: typeof parsed.colorBands === 'number' && parsed.colorBands >= 0 ? parsed.colorBands : 256,
+    colorScale: parsed.colorScale === 'log10' ? 'log10' : 'linear',
+    colorUnit: typeof parsed.colorUnit === 'string' ? parsed.colorUnit : '',
+    yieldClampEnabled: Boolean(parsed.yieldClampEnabled),
+    yieldLimit: typeof parsed.yieldLimit === 'number' && Number.isFinite(parsed.yieldLimit) ? parsed.yieldLimit : 250,
+    autoRange: parsed.autoRange !== false,
+    customMin: typeof parsed.customMin === 'number' && Number.isFinite(parsed.customMin) ? parsed.customMin : 0,
+    customMax: typeof parsed.customMax === 'number' && Number.isFinite(parsed.customMax) ? parsed.customMax : 1,
+    globalRangeLocked: Boolean(parsed.globalRangeLocked),
+    representationMode:
+      parsed.representationMode === 'surface' ||
+      parsed.representationMode === 'wireframe' ||
+      parsed.representationMode === 'points'
+        ? parsed.representationMode
+        : 'surfaceEdges',
+    opacity: typeof parsed.opacity === 'number' ? Math.max(0.1, Math.min(1, parsed.opacity)) : 1.0,
+    bgMode: parsed.bgMode === 'light' || parsed.bgMode === 'navy' ? parsed.bgMode : 'slate',
+    mousePreset:
+      parsed.mousePreset === 'gmsh' ||
+      parsed.mousePreset === 'abaqus' ||
+      parsed.mousePreset === 'macTrackpad'
+        ? parsed.mousePreset
+        : 'paraview',
+    axesEnabled: parsed.axesEnabled !== false,
+    deformEnabled: Boolean(parsed.deformEnabled),
+    deformScale: typeof parsed.deformScale === 'number' && Number.isFinite(parsed.deformScale) ? parsed.deformScale : 1.0,
+    sliceMode:
+      parsed.sliceMode === 'clip' ||
+      parsed.sliceMode === 'slice' ||
+      parsed.sliceMode === 'volumeSlice'
+        ? parsed.sliceMode
+        : 'off',
+    sliceNormal:
+      Array.isArray(parsed.sliceNormal) && parsed.sliceNormal.length === 3
+        ? normalizeVec3(parsed.sliceNormal[0], parsed.sliceNormal[1], parsed.sliceNormal[2])
+        : [0, 0, 1],
+    slicePercent: typeof parsed.slicePercent === 'number' ? Math.max(0, Math.min(100, parsed.slicePercent)) : 50,
+    sliceFlip: Boolean(parsed.sliceFlip),
+    camera: parsed.camera,
+  };
+}
+
+export function normalizeVec3(nx: number, ny: number, nz: number): [number, number, number] {
+  const len = Math.hypot(nx, ny, nz);
+  if (!Number.isFinite(len) || len <= 1e-12) return [0, 0, 1];
+  return [nx / len, ny / len, nz / len];
+}
+
+/**
+ * Compute plane origin & orthonormal corner vectors covering a bounding box for arbitrary normals.
+ */
+export function computeSlicePlaneGeometry(
+  bounds: readonly number[],
+  normalInput: [number, number, number],
+  percent: number,
+  flip: boolean
+): {
+  origin: [number, number, number];
+  normal: [number, number, number];
+  quadOrigin: [number, number, number];
+  quadPoint1: [number, number, number];
+  quadPoint2: [number, number, number];
+} {
+  const unit = normalizeVec3(normalInput[0], normalInput[1], normalInput[2]);
+  const sign = flip ? -1 : 1;
+  const normal: [number, number, number] = [unit[0] * sign, unit[1] * sign, unit[2] * sign];
+
+  const cx = 0.5 * (bounds[0] + bounds[1]);
+  const cy = 0.5 * (bounds[2] + bounds[3]);
+  const cz = 0.5 * (bounds[4] + bounds[5]);
+
+  // Project box corners onto unit normal so offset 0..100% spans exact extent along arbitrary normal
+  let sMin = Infinity;
+  let sMax = -Infinity;
+  for (const x of [bounds[0], bounds[1]]) {
+    for (const y of [bounds[2], bounds[3]]) {
+      for (const z of [bounds[4], bounds[5]]) {
+        const s = (x - cx) * unit[0] + (y - cy) * unit[1] + (z - cz) * unit[2];
+        if (s < sMin) sMin = s;
+        if (s > sMax) sMax = s;
+      }
+    }
+  }
+  const frac = Math.max(0, Math.min(100, percent)) / 100;
+  const sPos = sMin + frac * (sMax - sMin);
+  const origin: [number, number, number] = [
+    cx + sPos * unit[0],
+    cy + sPos * unit[1],
+    cz + sPos * unit[2],
+  ];
+
+  // Build orthonormal tangent basis u, v orthogonal to unit normal
+  const ref: [number, number, number] = Math.abs(unit[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const uRaw: [number, number, number] = [
+    ref[1] * unit[2] - ref[2] * unit[1],
+    ref[2] * unit[0] - ref[0] * unit[2],
+    ref[0] * unit[1] - ref[1] * unit[0],
+  ];
+  const u = normalizeVec3(uRaw[0], uRaw[1], uRaw[2]);
+  const v: [number, number, number] = [
+    unit[1] * u[2] - unit[2] * u[1],
+    unit[2] * u[0] - unit[0] * u[2],
+    unit[0] * u[1] - unit[1] * u[0],
+  ];
+
+  const halfSpan = Math.max(1e-3, Math.hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]) * 0.62);
+  const quadOrigin: [number, number, number] = [
+    origin[0] - halfSpan * (u[0] + v[0]),
+    origin[1] - halfSpan * (u[1] + v[1]),
+    origin[2] - halfSpan * (u[2] + v[2]),
+  ];
+  const quadPoint1: [number, number, number] = [
+    quadOrigin[0] + 2 * halfSpan * u[0],
+    quadOrigin[1] + 2 * halfSpan * u[1],
+    quadOrigin[2] + 2 * halfSpan * u[2],
+  ];
+  const quadPoint2: [number, number, number] = [
+    quadOrigin[0] + 2 * halfSpan * v[0],
+    quadOrigin[1] + 2 * halfSpan * v[1],
+    quadOrigin[2] + 2 * halfSpan * v[2],
+  ];
+
+  return { origin, normal, quadOrigin, quadPoint1, quadPoint2 };
+}
+
+export interface MinMaxLocations {
+  minVal: number;
+  maxVal: number;
+  minPos: [number, number, number];
+  maxPos: [number, number, number];
+}
+
+export function computeMinMaxLocations(
+  points: Float32Array,
+  polys: Uint32Array,
+  scalars: Float32Array,
+  assoc: FieldAssociation
+): MinMaxLocations | null {
+  if (points.length === 0 || scalars.length === 0) return null;
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  let minPos: [number, number, number] = [0, 0, 0];
+  let maxPos: [number, number, number] = [0, 0, 0];
+
+  if (assoc === 'point') {
+    const count = Math.min(Math.floor(points.length / 3), scalars.length);
+    for (let i = 0; i < count; i++) {
+      const val = scalars[i];
+      if (!Number.isFinite(val)) continue;
+      if (val < minVal) {
+        minVal = val;
+        minPos = [points[i * 3], points[i * 3 + 1], points[i * 3 + 2]];
+      }
+      if (val > maxVal) {
+        maxVal = val;
+        maxPos = [points[i * 3], points[i * 3 + 1], points[i * 3 + 2]];
+      }
+    }
+  } else {
+    let ptr = 0;
+    let cellIdx = 0;
+    while (ptr < polys.length && cellIdx < scalars.length) {
+      const n = polys[ptr++];
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      for (let k = 0; k < n; k++) {
+        const pid = polys[ptr++];
+        cx += points[pid * 3] ?? 0;
+        cy += points[pid * 3 + 1] ?? 0;
+        cz += points[pid * 3 + 2] ?? 0;
+      }
+      if (n > 0) {
+        const val = scalars[cellIdx];
+        if (Number.isFinite(val)) {
+          const pos: [number, number, number] = [cx / n, cy / n, cz / n];
+          if (val < minVal) {
+            minVal = val;
+            minPos = pos;
+          }
+          if (val > maxVal) {
+            maxVal = val;
+            maxPos = pos;
+          }
+        }
+      }
+      cellIdx++;
+    }
+  }
+
+  if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return null;
+  return { minVal, maxVal, minPos, maxPos };
+}
+
+export interface HistogramSummary {
+  min: number;
+  max: number;
+  bins: Array<{ from: number; to: number; count: number; frac: number }>;
+  badSicnCount: number;
+}
+
+export function computeHistogramBins(values: Float32Array, numBins = 10): HistogramSummary {
+  let min = Infinity;
+  let max = -Infinity;
+  let badSicnCount = 0;
+  let validCount = 0;
+
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (!Number.isFinite(v)) continue;
+    validCount++;
+    if (v < 0.2) badSicnCount++;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+
+  if (validCount === 0) {
+    return { min: 0, max: 1, bins: [], badSicnCount: 0 };
+  }
+  const span = max > min ? max - min : 1e-6;
+  const counts = new Array<number>(numBins).fill(0);
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (!Number.isFinite(v)) continue;
+    const norm = Math.max(0, Math.min(0.999999, (v - min) / span));
+    counts[Math.floor(norm * numBins)]++;
+  }
+  const peak = Math.max(1, ...counts);
+  const bins = counts.map((c, idx) => ({
+    from: min + (idx / numBins) * span,
+    to: min + ((idx + 1) / numBins) * span,
+    count: c,
+    frac: c / peak,
+  }));
+  return { min, max, bins, badSicnCount };
+}
+
+export interface DiagnosticGuide {
+  title: string;
+  explanation: string;
+  commands: Array<{ label: string; code: string }>;
+}
+
+export function getDiagnosticGuide(message: string, details?: string): DiagnosticGuide | null {
+  const combined = `${message}\n${details ?? ''}`;
+  if (/\.odb\b|SIMULIA Abaqus|odbAccess/i.test(combined)) {
+    return {
+      title: 'Abaqus Binary Result (.odb) Requires Abaqus Python Runtime',
+      explanation:
+        'Abaqus .odb files use a closed proprietary format and cannot be decoded offline without Abaqus installed. Export fields to .vtu or view the input .inp mesh directly:',
+      commands: [
+        {
+          label: 'Export displacements & stress from Abaqus CAE/Python to VTU/CSV',
+          code: 'abaqus python -c "from odbAccess import openOdb; odb=openOdb(\'job.odb\'); print(list(odb.steps.keys()))"',
+        },
+        {
+          label: 'Or convert via meshio / vtk after exporting ASCII results',
+          code: 'abaqus viewer noGUI=export_vtu.py',
+        },
+      ],
+    };
+  }
+  if (/\.rst\b|\.rth\b|ANSYS|dpf/i.test(combined)) {
+    return {
+      title: 'ANSYS Binary Result (.rst/.rth) Requires ANSYS / PyDPF Runtime',
+      explanation:
+        'ANSYS binary result files require the local ANSYS installation or ansys-dpf-core runtime. For offline viewing without ANSYS, open the .cdb/.dat archive or export VTK via PyDPF:',
+      commands: [
+        {
+          label: 'Export ANSYS .rst mesh + displacement to VTK using ansys-dpf-core',
+          code: 'python -c "import ansys.dpf.core as dpf; m=dpf.Model(\'file.rst\'); m.metadata.meshed_region.grid.save(\'out.vtu\')"',
+        },
+        {
+          label: 'Export MAPDL ASCII mesh (.cdb) inside ANSYS APDL',
+          code: 'CDWRITE, ALL, model, cdb',
+        },
+      ],
+    };
+  }
+  if (/adios2|\.bp\b/i.test(combined)) {
+    return {
+      title: 'ADIOS2 (.bp) Archive Requires adios2 Python Package',
+      explanation:
+        'Select your FEniCSx / DOLFINx Conda or Docker Python environment (which includes adios2), or write XDMF/VTU from DOLFINx:',
+      commands: [
+        {
+          label: 'Write XDMF/HDF5 in DOLFINx for cross-platform viewing',
+          code: 'with dolfinx.io.XDMFFile(mesh.comm, "out.xdmf", "w") as xdmf:\n    xdmf.write_mesh(mesh)\n    xdmf.write_function(uh)',
+        },
+      ],
+    };
+  }
+  return null;
+}
+
+export interface TopologyDiagnostics {
+  freeEdgeLines: Uint32Array;
+  freeEdgeCount: number;
+  nonManifoldEdgeCount: number;
+  isWatertight: boolean;
+  totalBoundaryEdges: number;
+}
+
+export function computeSurfaceTopologyDiagnostics(
+  points: Float32Array,
+  polys: Uint32Array
+): TopologyDiagnostics {
+  if (points.length === 0 || polys.length === 0) {
+    return {
+      freeEdgeLines: new Uint32Array(0),
+      freeEdgeCount: 0,
+      nonManifoldEdgeCount: 0,
+      isWatertight: false,
+      totalBoundaryEdges: 0,
+    };
+  }
+  const edgeMap = new Map<string, { count: number; a: number; b: number }>();
+  let idx = 0;
+  while (idx < polys.length) {
+    const n = polys[idx];
+    if (idx + n >= polys.length) break;
+    for (let k = 0; k < n; k++) {
+      const a = polys[idx + 1 + k];
+      const b = polys[idx + 1 + ((k + 1) % n)];
+      if (a === b) continue;
+      const lo = a < b ? a : b;
+      const hi = a < b ? b : a;
+      const key = `${lo}_${hi}`;
+      const prev = edgeMap.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        edgeMap.set(key, { count: 1, a, b });
+      }
+    }
+    idx += n + 1;
+  }
+
+  let freeEdgeCount = 0;
+  let nonManifoldEdgeCount = 0;
+  const lineEdges: Array<[number, number]> = [];
+  for (const entry of edgeMap.values()) {
+    if (entry.count === 1) {
+      freeEdgeCount += 1;
+      lineEdges.push([entry.a, entry.b]);
+    } else if (entry.count > 2) {
+      nonManifoldEdgeCount += 1;
+      lineEdges.push([entry.a, entry.b]);
+    }
+  }
+
+  const freeEdgeLines = new Uint32Array(lineEdges.length * 3);
+  for (let i = 0; i < lineEdges.length; i++) {
+    freeEdgeLines[i * 3] = 2;
+    freeEdgeLines[i * 3 + 1] = lineEdges[i][0];
+    freeEdgeLines[i * 3 + 2] = lineEdges[i][1];
+  }
+
+  return {
+    freeEdgeLines,
+    freeEdgeCount,
+    nonManifoldEdgeCount,
+    isWatertight: edgeMap.size > 0 && freeEdgeCount === 0 && nonManifoldEdgeCount === 0,
+    totalBoundaryEdges: edgeMap.size,
+  };
+}
+
+export interface ShrunkMeshData {
+  points: Float32Array;
+  polys: Uint32Array;
+  scalars: Float32Array | null;
+}
+
+export function buildShrunkPolysAndPoints(
+  points: Float32Array,
+  polys: Uint32Array,
+  scalars: Float32Array | null,
+  assoc: FieldAssociation,
+  shrinkFactor: number
+): ShrunkMeshData {
+  const f = Math.max(0.1, Math.min(1.0, shrinkFactor));
+  if (f >= 0.9999 || points.length === 0 || polys.length === 0) {
+    return { points, polys, scalars };
+  }
+
+  let totalCorners = 0;
+  let numCells = 0;
+  let scanIdx = 0;
+  while (scanIdx < polys.length) {
+    const n = polys[scanIdx];
+    if (scanIdx + n >= polys.length) break;
+    totalCorners += n;
+    numCells += 1;
+    scanIdx += n + 1;
+  }
+  if (totalCorners === 0 || numCells === 0) {
+    return { points, polys, scalars };
+  }
+
+  const outPoints = new Float32Array(totalCorners * 3);
+  const outPolys = new Uint32Array(polys.length);
+  let outScalars: Float32Array | null = null;
+  if (scalars && scalars.length > 0) {
+    outScalars = new Float32Array(assoc === 'point' ? totalCorners : numCells);
+  }
+
+  let readIdx = 0;
+  let outPolyIdx = 0;
+  let outPtIdx = 0;
+  let cellIdx = 0;
+  while (readIdx < polys.length) {
+    const n = polys[readIdx];
+    if (readIdx + n >= polys.length) break;
+
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (let k = 0; k < n; k++) {
+      const vid = polys[readIdx + 1 + k];
+      cx += points[vid * 3] ?? 0;
+      cy += points[vid * 3 + 1] ?? 0;
+      cz += points[vid * 3 + 2] ?? 0;
+    }
+    cx /= n;
+    cy /= n;
+    cz /= n;
+
+    outPolys[outPolyIdx++] = n;
+    for (let k = 0; k < n; k++) {
+      const vid = polys[readIdx + 1 + k];
+      const px = points[vid * 3] ?? 0;
+      const py = points[vid * 3 + 1] ?? 0;
+      const pz = points[vid * 3 + 2] ?? 0;
+      outPoints[outPtIdx * 3] = cx + f * (px - cx);
+      outPoints[outPtIdx * 3 + 1] = cy + f * (py - cy);
+      outPoints[outPtIdx * 3 + 2] = cz + f * (pz - cz);
+      if (outScalars && assoc === 'point') {
+        outScalars[outPtIdx] = vid < scalars!.length ? scalars![vid] : 0;
+      }
+      outPolys[outPolyIdx++] = outPtIdx;
+      outPtIdx += 1;
+    }
+
+    if (outScalars && assoc !== 'point') {
+      outScalars[cellIdx] = cellIdx < scalars!.length ? scalars![cellIdx] : 0;
+    }
+
+    cellIdx += 1;
+    readIdx += n + 1;
+  }
+
+  return { points: outPoints, polys: outPolys, scalars: outScalars };
+}
+
+export function computeFieldDifference(
+  primary: Float32Array,
+  secondary: Float32Array
+): Float32Array | null {
+  if (primary.length === 0 || primary.length !== secondary.length) return null;
+  const out = new Float32Array(primary.length);
+  for (let i = 0; i < primary.length; i++) {
+    out[i] = secondary[i] - primary[i];
+  }
+  return out;
+}
+
+export interface ExtremeTupleRow {
+  id: number;
+  value: number;
+  absValue: number;
+  xyz: [number, number, number];
+}
+
+export function extractTopKTuples(
+  points: Float32Array,
+  polys: Uint32Array,
+  scalars: Float32Array,
+  assoc: FieldAssociation,
+  limit = 25
+): ExtremeTupleRow[] {
+  if (points.length === 0 || scalars.length === 0 || limit <= 0) return [];
+  const rows: ExtremeTupleRow[] = [];
+
+  if (assoc === 'point') {
+    const count = Math.min(Math.floor(points.length / 3), scalars.length);
+    for (let i = 0; i < count; i++) {
+      const val = scalars[i];
+      if (!Number.isFinite(val)) continue;
+      rows.push({
+        id: i,
+        value: val,
+        absValue: Math.abs(val),
+        xyz: [points[i * 3], points[i * 3 + 1], points[i * 3 + 2]],
+      });
+    }
+  } else {
+    let idx = 0;
+    let cellIdx = 0;
+    while (idx < polys.length && cellIdx < scalars.length) {
+      const n = polys[idx];
+      if (idx + n >= polys.length) break;
+      const val = scalars[cellIdx];
+      if (n > 0 && Number.isFinite(val)) {
+        let sx = 0;
+        let sy = 0;
+        let sz = 0;
+        for (let k = 0; k < n; k++) {
+          const vid = polys[idx + 1 + k];
+          sx += points[vid * 3] ?? 0;
+          sy += points[vid * 3 + 1] ?? 0;
+          sz += points[vid * 3 + 2] ?? 0;
+        }
+        rows.push({
+          id: cellIdx,
+          value: val,
+          absValue: Math.abs(val),
+          xyz: [sx / n, sy / n, sz / n],
+        });
+      }
+      cellIdx++;
+      idx += n + 1;
+    }
+  }
+
+  rows.sort((a, b) => b.absValue - a.absValue);
+  return rows.slice(0, limit);
+}
+
+export function buildLodDecimatedPolys(
+  polys: Uint32Array,
+  targetMaxCells = 12000
+): Uint32Array {
+  if (polys.length === 0 || targetMaxCells <= 0) return polys;
+  let cellCount = 0;
+  let idx = 0;
+  while (idx < polys.length) {
+    const n = polys[idx];
+    if (idx + n >= polys.length) break;
+    cellCount++;
+    idx += n + 1;
+  }
+  if (cellCount <= targetMaxCells) return polys;
+
+  const stride = Math.max(2, Math.ceil(cellCount / targetMaxCells));
+  const kept: number[] = [];
+  idx = 0;
+  let cIdx = 0;
+  while (idx < polys.length) {
+    const n = polys[idx];
+    if (idx + n >= polys.length) break;
+    if (cIdx % stride === 0) {
+      for (let k = 0; k <= n; k++) {
+        kept.push(polys[idx + k]);
+      }
+    }
+    cIdx++;
+    idx += n + 1;
+  }
+  return Uint32Array.from(kept);
+}

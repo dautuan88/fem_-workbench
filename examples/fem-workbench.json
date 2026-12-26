@@ -1,0 +1,44 @@
+{
+  "name": "FEM Workbench Demo Workspace",
+  "solver": "mixed",
+  "mesh": [
+    "cantilever_beam.vtu",
+    "pressure_vessel.vtp",
+    "modal_plate.vtk"
+  ],
+  "materials": [
+    {
+      "name": "Structural_Steel_S355",
+      "E": 210000000000.0,
+      "nu": 0.3,
+      "rho": 7850
+    }
+  ],
+  "boundaryConditions": [
+    {
+      "name": "Clamped_Root",
+      "group": "FACE_LEFT",
+      "type": "Dirichlet",
+      "value": [0.0, 0.0, 0.0]
+    },
+    {
+      "name": "Tip_Shear_Load",
+      "group": "FACE_RIGHT",
+      "type": "Neumann",
+      "value": [0.0, -500000.0, 0.0]
+    }
+  ],
+  "solverConfig": {
+    "fenicsxScript": "fenicsx_demo.py",
+    "mpiProcesses": 4,
+    "codeAsterExport": "code_aster_demo.export"
+  },
+  "results": [
+    "cantilever_beam.vtu",
+    "pressure_vessel.vtp",
+    "modal_plate.vtk"
+  ],
+  "logs": [
+    "code_aster_demo.mess"
+  ]
+}

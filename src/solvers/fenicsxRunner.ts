@@ -1,0 +1,181 @@
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { PythonBridge } from '../backend/pythonBridge.js';
+import { FemViewerProvider } from '../editors/femViewerProvider.js';
+import { FemProjectManifest } from '../types/fem.js';
+
+export class FenicsxRunner {
+  constructor(
+    private readonly pythonBridge: PythonBridge,
+    private readonly viewerProvider: FemViewerProvider
+  ) {}
+
+  public async selectEnvironmentInteractive(): Promise<string | undefined> {
+    const candidates = await this.pythonBridge.discoverPythonCandidates();
+    const items: Array<vscode.QuickPickItem & { pythonPath?: string }> = candidates.map((c) => ({
+      label: c.label,
+      description: c.pythonPath,
+      pythonPath: c.pythonPath,
+    }));
+    items.push({
+      label: '$(folder-opened) Browse Python executable...',
+      description: 'Specify a custom Python path (venv, conda, container wrapper)',
+    });
+
+    const picked = await vscode.window.showQuickPick(items, {
+      placeHolder: 'Select Python environment for FEM Workbench (FEniCSx / VTK / MED)',
+    });
+    if (!picked) return undefined;
+
+    let chosen = picked.pythonPath;
+    if (!chosen) {
+      const browsed = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        canSelectFiles: true,
+        title: 'Select Python Executable',
+      });
+      if (!browsed || browsed.length === 0) return undefined;
+      chosen = browsed[0].fsPath;
+    }
+
+    await this.pythonBridge.setSelectedPython(chosen);
+    await this.inspectEnvironment(chosen);
+    return chosen;
+  }
+
+  public async inspectEnvironment(pythonOverride?: string): Promise<void> {
+    try {
+      const probe = await this.pythonBridge.probeEnvironment(pythonOverride);
+      const pkgs = Object.entries(probe.packages)
+        .map(([k, v]) => `${v.installed ? '✅' : '❌'} ${k}${v.version ? ` (${v.version})` : ''}`)
+        .join('\n');
+      const execs = Object.entries(probe.executables)
+        .map(([k, v]) => `${v ? '✅' : '❌'} ${k}${v ? `: ${v}` : ''}`)
+        .join('\n');
+
+      const doc = await vscode.workspace.openTextDocument({
+        language: 'markdown',
+        content: `# FEM Workbench Environment Diagnostics\n\n- **Python**: \`${probe.pythonExecutable}\` (${probe.pythonVersion})\n- **FEniCSx (DOLFINx) Ready**: ${probe.fenicsxReady ? 'Yes' : 'No'}\n- **Gmsh Python/CLI Ready**: ${probe.gmshReady ? 'Yes' : 'No'}\n- **MPI Ready**: ${probe.mpiReady ? 'Yes' : 'No'}\n- **Code_Aster Ready (run_aster / as_run / cave)**: ${probe.codeAsterReady ? 'Yes' : 'No'}\n\n> Note: FEM Workbench only inspects environments read-only and never automatically installs or alters packages.\n\n## Python Packages\n\n${pkgs}\n\n## Solver, MPI & Container Executables\n\n${execs}\n`,
+      });
+      await vscode.window.showTextDocument(doc, { preview: true });
+    } catch (err) {
+      vscode.window.showErrorMessage(`Environment inspection failed: ${String(err)}`);
+    }
+  }
+
+  public async runSimulation(scriptUri: vscode.Uri, useMpi: boolean): Promise<void> {
+    const py = await this.pythonBridge.resolvePythonPath();
+    const probe = await this.pythonBridge.probeEnvironment(py).catch(() => null);
+
+    if (probe && !probe.fenicsxReady) {
+      const action = await vscode.window.showWarningMessage(
+        `DOLFINx was not detected in '${probe.pythonExecutable}'. Run anyway or select another environment?`,
+        'Run Anyway',
+        'Select Environment',
+        'Cancel'
+      );
+      if (action === 'Select Environment') {
+        await this.selectEnvironmentInteractive();
+        return;
+      }
+      if (action !== 'Run Anyway') return;
+    }
+
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    let ranks = cfg.get<number>('fenicsx.mpiProcesses', 4);
+    const mpiCmd = cfg.get<string>('fenicsx.mpiCommand', 'mpirun');
+
+    if (useMpi) {
+      const entered = await vscode.window.showInputBox({
+        prompt: 'Number of MPI processes',
+        value: String(ranks),
+        validateInput: (v) => (/^[1-9]\d*$/.test(v.trim()) ? null : 'Enter a positive integer'),
+      });
+      if (!entered) return;
+      ranks = parseInt(entered.trim(), 10);
+    }
+
+    const cwd = path.dirname(scriptUri.fsPath);
+    const scriptName = path.basename(scriptUri.fsPath);
+    const exec = useMpi
+      ? new vscode.ShellExecution(mpiCmd, ['-np', String(ranks), py, scriptName], { cwd })
+      : new vscode.ShellExecution(py, [scriptName], { cwd });
+
+    const task = new vscode.Task(
+      { type: 'femWorkbench', solver: 'fenicsx', script: scriptUri.fsPath },
+      vscode.TaskScope.Workspace,
+      useMpi ? `FEniCSx (MPI x${ranks}): ${scriptName}` : `FEniCSx: ${scriptName}`,
+      'FEM Workbench',
+      exec
+    );
+
+    const startTime = Date.now();
+    const execution = await vscode.tasks.executeTask(task);
+
+    const sub = vscode.tasks.onDidEndTaskProcess(async (e) => {
+      if (e.execution !== execution) return;
+      sub.dispose();
+      if (e.exitCode !== 0) {
+        vscode.window.showErrorMessage(
+          `FEniCSx simulation '${scriptName}' exited with code ${e.exitCode ?? 'unknown'}.`
+        );
+        return;
+      }
+      vscode.window.showInformationMessage(`FEniCSx simulation '${scriptName}' completed.`);
+      if (cfg.get<boolean>('autoOpenResults', true)) {
+        await this.autoOpenGeneratedResults(scriptUri, startTime);
+      }
+    });
+  }
+
+  private async autoOpenGeneratedResults(scriptUri: vscode.Uri, sinceMs: number): Promise<void> {
+    const dir = path.dirname(scriptUri.fsPath);
+    const candidates: Array<{ uri: vscode.Uri; mtime: number }> = [];
+
+    // 1. Check fem-workbench.json manifest declared results if present
+    try {
+      const manifestRaw = await fs.readFile(path.join(dir, 'fem-workbench.json'), 'utf8');
+      const manifest = JSON.parse(manifestRaw) as FemProjectManifest;
+      for (const rel of manifest.results ?? []) {
+        const full = path.resolve(dir, rel);
+        try {
+          const st = await fs.stat(full);
+          candidates.push({ uri: vscode.Uri.file(full), mtime: st.mtimeMs });
+        } catch {
+          // Not produced
+        }
+      }
+    } catch {
+      // No manifest
+    }
+
+    // 2. Also scan script directory for recently written result files
+    const resultExts = new Set(['.pvd', '.xdmf', '.vtu', '.vtp', '.vtk', '.rmed']);
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const ent of entries) {
+        const full = path.join(dir, ent.name);
+        const ext = path.extname(ent.name).toLowerCase();
+        if (resultExts.has(ext) || (ent.isDirectory() && ext === '.bp')) {
+          const st = await fs.stat(full);
+          if (st.mtimeMs >= sinceMs - 2000) {
+            candidates.push({ uri: vscode.Uri.file(full), mtime: st.mtimeMs });
+          }
+        }
+      }
+    } catch {
+      // Ignore scan error
+    }
+
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => b.mtime - a.mtime);
+    const best = candidates[0].uri;
+    const ext = path.extname(best.fsPath).toLowerCase();
+    if (ext === '.bp') {
+      await this.viewerProvider.openProgrammaticPanel(best);
+    } else {
+      await vscode.commands.executeCommand('vscode.openWith', best, FemViewerProvider.viewType);
+    }
+  }
+}

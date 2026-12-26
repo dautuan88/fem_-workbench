@@ -1,0 +1,175 @@
+"""Ground-truth tests for Gmsh .msh (v2.2 & v4.1), .geo, Python gmsh scripts, mesh quality, and export."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from fem_workbench_core import load_fem_dataset, run_gmsh_workflow
+
+
+def test_pure_python_msh_v2_and_v4_reader(tmp_path: Path) -> None:
+    # Gmsh v2.2 ASCII single tetrahedron with Physical Volume
+    msh2 = tmp_path / "tet_v2.msh"
+    msh2.write_text(
+        """$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+2
+2 10 "Inlet"
+3 20 "SolidBody"
+$EndPhysicalNames
+$Nodes
+4
+1 0 0 0
+2 1 0 0
+3 0 1 0
+4 0 0 1
+$EndNodes
+$Elements
+2
+1 2 2 10 1 1 2 3
+2 4 2 20 1 1 2 3 4
+$EndElements
+""",
+        encoding="utf-8",
+    )
+    ds2 = load_fem_dataset(msh2)
+    assert ds2.solver_hint == "gmsh"
+    ts2 = ds2.timesteps[0]
+    assert ts2.num_points == 4
+    assert ts2.num_volume_cells == 1
+    assert ts2.num_surface_cells == 4
+    assert np.allclose(ts2.fields["Gmsh_PhysicalID"].data, 20.0)
+    assert "Quality_SICN" in ts2.fields
+    assert float(ts2.fields["Quality_SICN"].data[0]) > 0.0
+
+    # Gmsh v4.1 ASCII single tetrahedron
+    msh4 = tmp_path / "tet_v4.msh"
+    msh4.write_text(
+        """$MeshFormat
+4.1 0 8
+$EndMeshFormat
+$PhysicalNames
+1
+3 7 "PipeWall"
+$EndPhysicalNames
+$Entities
+0 0 0 1
+1 0 0 0 1 1 1 1 7
+$EndEntities
+$Nodes
+1 4 1 4
+3 1 0 4
+1
+2
+3
+4
+0 0 0
+1 0 0
+0 1 0
+0 0 1
+$EndNodes
+$Elements
+1 1 1 1
+3 1 4 1
+1 1 2 3 4
+$EndElements
+""",
+        encoding="utf-8",
+    )
+    ds4 = load_fem_dataset(msh4)
+    assert ds4.timesteps[0].num_volume_cells == 1
+    assert np.allclose(ds4.timesteps[0].fields["Gmsh_PhysicalID"].data, 7.0)
+    assert any(g["name"] == "PipeWall" for g in ds4.groups)
+
+
+def test_live_gmsh_geo_and_python_script_meshing_and_export(tmp_path: Path) -> None:
+    pytest.importorskip("gmsh")
+
+    geo = tmp_path / "box.geo"
+    geo.write_text(
+        """SetFactory("OpenCASCADE");
+Box(1) = {0, 0, 0, 1.0, 0.5, 0.25};
+Physical Volume("SteelBlock", 101) = {1};
+Physical Surface("LeftFace", 102) = {1};
+Mesh.MeshSizeMax = 0.25;
+""",
+        encoding="utf-8",
+    )
+
+    out_med = tmp_path / "box_out.med"
+    ds_geo = run_gmsh_workflow(
+        geo,
+        mesh_dim=3,
+        refine_steps=0,
+        element_order=1,
+        size_factor=1.0,
+        export_path=out_med,
+    )
+    ts = ds_geo.timesteps[0]
+    assert ts.num_volume_cells > 10
+    assert ts.num_surface_cells > 10
+    assert out_med.exists()
+    assert any(g["name"] == "SteelBlock" for g in ds_geo.groups)
+    assert "Gmsh_SurfacePhysicalID" in ts.fields
+    assert np.any(ts.fields["Gmsh_SurfacePhysicalID"].data == 102.0)
+    assert ds_geo.metadata["qualityStats"]["invertedCount"] == 0
+    assert len(ds_geo.metadata["gmshEntities"]) > 0
+
+    # Test 1D curve meshing mode (mesh_dim=1)
+    ds_1d = run_gmsh_workflow(geo, mesh_dim=1, element_order=1, size_factor=1.0)
+    assert len(ds_1d.timesteps[0].lines) > 0
+
+    # Test Python gmsh script execution + recombine + refine + VTU export
+    py_script = tmp_path / "pipe_gmsh.py"
+    py_script.write_text(
+        """import gmsh
+gmsh.initialize()
+gmsh.model.add("cyl")
+vol = gmsh.model.occ.addCylinder(0, 0, 0, 1.0, 0, 0, 0.2)
+gmsh.model.occ.synchronize()
+gmsh.model.addPhysicalGroup(3, [vol], 55, "PipeVolume")
+gmsh.option.setNumber("Mesh.MeshSizeMax", 0.2)
+gmsh.model.mesh.generate(3)
+gmsh.finalize()
+""",
+        encoding="utf-8",
+    )
+    out_vtu = tmp_path / "pipe.vtu"
+    ds_py = run_gmsh_workflow(py_script, mesh_dim=3, refine_steps=1, export_path=out_vtu)
+    assert ds_py.timesteps[0].num_volume_cells > ts.num_volume_cells
+    assert out_vtu.exists()
+    assert any(g["name"] == "PipeVolume" for g in ds_py.groups)
+
+
+def test_gmsh_quality_gamma_surface_tag_and_options(tmp_path: Path) -> None:
+    pytest.importorskip("gmsh")
+
+    geo = tmp_path / "smooth_box.geo"
+    geo.write_text(
+        """SetFactory("OpenCASCADE");
+Box(1) = {0, 0, 0, 1.0, 0.5, 0.25};
+Mesh.MeshSizeMax = 0.3;
+""",
+        encoding="utf-8",
+    )
+
+    ds = run_gmsh_workflow(
+        geo,
+        mesh_dim=3,
+        smooth_steps=3,
+        curvature_adapt=True,
+        optimize_method="Netgen",
+    )
+    ts = ds.timesteps[0]
+    assert "Quality_Gamma" in ts.fields
+    assert "Gmsh_SurfaceTag" in ts.fields
+    assert float(ds.metadata["qualityStats"]["gammaMin"]) > 0.0
+    assert np.min(ts.fields["Gmsh_SurfaceTag"].data) >= 1.0
+    surf_entities = [e for e in ds.metadata["gmshEntities"] if e["dim"] == 2]
+    assert len(surf_entities) == 6
+    assert all("center" in e and len(e["center"]) == 3 for e in surf_entities)
