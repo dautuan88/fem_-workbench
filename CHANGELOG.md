@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.10] - 2026-12-26
+
+### Fixed & Added (Post-v0.1.9 Continuous Kaizen Sweep)
+- **Strict Gmsh Python Detection & Volume-Only VTU CellData Guard (`converters.py`)**: Tightened `.py` script routing in `load_fem_dataset()` using explicit `import gmsh` / `from gmsh` regex while excluding `dolfinx`/`fenics` scripts (preventing FEniCSx `dolfinx.io.gmshio` scripts from executing as Gmsh models), and prevented surface-indexed `CellData` from leaking into volumetric VTU exports when `num_surface_cells == num_volume_cells`.
+- **Complete IGES/STEP/BREP Discovery & 1-Click CAD Studio Launch (`femProjectExplorer.ts`)**: Added `.iges` / `.igs` discovery to `FEM Project Explorer` and routed CAD geometry clicks (`.step`, `.stp`, `.brep`, `.iges`, `.igs`) directly into Gmsh 3D Studio.
+- **Autonomous Continuous Kaizen Script (`scripts/kaizen_continuous_check.mjs`, `npm run test:kaizen`, `npm run test:kaizen:loop`)**: Added reusable cross-platform CLI runner (`KAIZEN_RELEASE_LAW.md` §5) that polls Marketplace validated version, syncs local VS Code install, runs static/Chrome/matrix/benchmark/live-VS-Code suites on the Marketplace package (`FEM_USE_INSTALLED=1`), and supports continuous cyclic verification (`--loop`).
+
 ## [0.1.9] - 2026-12-26
 
 ### Fixed (Post-v0.1.8 Full-Pipeline Live VS Code Kaizen Sweep / REX)

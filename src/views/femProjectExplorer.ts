@@ -30,10 +30,17 @@ export class FemTreeItem extends vscode.TreeItem {
           arguments: [resourceUri],
         };
         this.iconPath = new vscode.ThemeIcon('preview');
-      } else if (ext === '.geo' || ext === '.brep' || ext === '.step' || ext === '.stp') {
+      } else if (['.brep', '.step', '.stp', '.iges', '.igs'].includes(ext)) {
+        this.command = {
+          command: 'femWorkbench.openInViewer',
+          title: 'Open CAD Geometry in Gmsh 3D Studio',
+          arguments: [resourceUri],
+        };
+        this.iconPath = new vscode.ThemeIcon('symbol-ruler');
+      } else if (ext === '.geo') {
         this.command = {
           command: 'vscode.open',
-          title: 'Open CAD / Gmsh Script',
+          title: 'Open Gmsh Script',
           arguments: [resourceUri],
         };
         this.iconPath = new vscode.ThemeIcon('symbol-ruler');
@@ -204,7 +211,7 @@ export class FemProjectExplorer implements vscode.TreeDataProvider<FemTreeItem> 
     }
 
     const patternMap: Record<string, string> = {
-      meshes: '**/*.{med,msh,vtp,vtk,inp,cdb,step,stp,brep}',
+      meshes: '**/*.{med,msh,vtp,vtk,inp,cdb,step,stp,brep,iges,igs}',
       studies: '**/*.{comm,export,geo,py}',
       results: '**/*.{rmed,vtu,pvd,xdmf,xmf,npz,odb,rst,rth}',
       logs: '**/*.{mess,resu,log,dat}',

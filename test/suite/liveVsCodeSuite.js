@@ -810,6 +810,7 @@ exports.run = async () => {
   if (hasGmsh && PY_EXE) {
     const extRoot = vscode.extensions.getExtension('dautuan88.fem-workbench')?.extensionPath || path.resolve(__dirname, '../..');
     const stepPath = path.join(WS_DIR, 'rex019_cad.step');
+    const igesPath = path.join(WS_DIR, 'rex020_cad.iges');
     const convOut = path.join(WS_DIR, 'rex019_bracket.converted.vtu');
     execFileSync(PY_EXE, ['-c', `
 import gmsh
@@ -818,7 +819,9 @@ gmsh.initialize(); gmsh.option.setNumber("General.Terminal", 0); gmsh.model.add(
 b = gmsh.model.occ.addBox(0, 0, 0, 1.0, 0.4, 0.4)
 c = gmsh.model.occ.addCylinder(0.5, 0.2, 0.0, 0.0, 0.0, 0.5, 0.1)
 gmsh.model.occ.cut([(3, b)], [(3, c)]); gmsh.model.occ.synchronize()
-gmsh.write(${JSON.stringify(stepPath)}); gmsh.finalize()
+gmsh.write(${JSON.stringify(stepPath)})
+gmsh.write(${JSON.stringify(igesPath)})
+gmsh.finalize()
 convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSON.stringify(convOut)})
 `], { env: { ...process.env, PYTHONPATH: path.join(extRoot, 'python') } });
 
@@ -833,6 +836,16 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     stepCdp.ws.close();
 
     prevIds = await listIframeIds();
+    const igesCdp = await openNewWebviewTarget(prevIds, () =>
+      vscode.commands.executeCommand('femWorkbench.openInViewer', vscode.Uri.file(igesPath))
+    );
+    await waitForViewerReady(igesCdp, 'rex020_cad.iges', 20000);
+    const igesTabVis = await igesCdp.evalJs(`getComputedStyle(document.getElementById('tab-btn-gmsh')).display !== 'none'`);
+    assert.equal(igesTabVis, true, 'REX v0.1.10: openInViewer on .iges CAD must open Gmsh 3D Studio controls');
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    igesCdp.ws.close();
+
+    prevIds = await listIframeIds();
     const convCdp = await openNewWebviewTarget(prevIds, () =>
       vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(convOut), 'femWorkbench.viewer')
     );
@@ -841,7 +854,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.ok(convStats.includes('4 vol'), `REX v0.1.9: Converted Abaqus VTU must preserve 4 volume cells, got: ${convStats}`);
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     convCdp.ws.close();
-    summary.stages.rex019Checks = { stepTabVis, convStats };
+    summary.stages.rex019Checks = { stepTabVis, igesTabVis, convStats };
   }
 
   // 9. Live Code_Aster Docker & FEniCSx Serial+MPI Solvers

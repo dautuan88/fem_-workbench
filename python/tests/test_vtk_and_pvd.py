@@ -434,3 +434,36 @@ def test_convert_to_vtu_preserves_volume_cells_and_gmsh_1d_and_py(tmp_path: Path
     ds_1d_re = load_fem_dataset(vtu_1d)
     assert len(ds_1d_re.timesteps[0].lines) > 0
 
+    # FEniCSx scripts importing dolfinx.io.gmshio or mentioning 'gmsh' must NOT be routed to Gmsh runner
+    import pytest
+
+    fx_script = tmp_path / "fx_gmshio.py"
+    fx_script.write_text("from dolfinx.io import gmshio\nimport gmsh\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="standalone Gmsh"):
+        load_fem_dataset(fx_script)
+
+    comment_script = tmp_path / "comment_only.py"
+    comment_script.write_text("# converted from gmsh later\nx = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="standalone Gmsh"):
+        load_fem_dataset(comment_script)
+
+    # Volumetric VTU export must not leak surface-only CellData even when num_surface_cells == num_volume_cells
+    from fem_workbench_core.schema import FemDataset, FemField, FemTimeStep
+    from fem_workbench_core.converters import _timestep_to_vtu_xml
+    import numpy as np
+
+    pts = np.array([[0,0,0],[1,0,0],[0,1,0],[0,0,1]], dtype=np.float32)
+    ts_eq = FemTimeStep(
+        step_index=0, time_value=0.0, label="eq", points=pts,
+        polys=np.array([3, 0, 1, 2], dtype=np.uint32),
+        fields={"Surface_Only": FemField("Surface_Only", "cell", np.array([42.0], dtype=np.float32))},
+        num_volume_cells=1, num_surface_cells=1,
+        volume_points=pts,
+        volume_connectivity=np.array([0, 1, 2, 3], dtype=np.int64),
+        volume_offsets=np.array([4], dtype=np.int64),
+        volume_cell_types=np.array([10], dtype=np.int32),
+        raw_volume_cell_fields={"Vol_Field": np.array([99.0], dtype=np.float32)},
+    )
+    xml_eq = _timestep_to_vtu_xml(ts_eq)
+    assert "Vol_Field" in xml_eq and "Surface_Only" not in xml_eq
+

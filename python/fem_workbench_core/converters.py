@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,12 @@ from .readers.pvd_reader import read_pvd
 from .readers.vtk_reader import read_vtk_file
 from .readers.xdmf_reader import read_xdmf
 from .schema import FemDataset, FemTimeStep, encode_fwb1
+
+
+_GMSH_PY_RE = re.compile(
+    r"(?:^|\n)\s*(?:import\s+gmsh\b|from\s+gmsh\b)|(?:^|\n)[^#\n]*gmsh\.(?:initialize|model|option|fltk)\s*\("
+)
+_FENICS_PY_RE = re.compile(r"\b(?:dolfinx|fenics)\b")
 
 
 def load_fem_dataset(path: str | Path, include_volume: bool = True) -> FemDataset:
@@ -48,10 +55,10 @@ def load_fem_dataset(path: str | Path, include_volume: bool = True) -> FemDatase
         return run_gmsh_workflow(p, include_volume=include_volume)
     if ext == ".py":
         sample = p.read_text(encoding="utf-8", errors="ignore")[:8192]
-        if "gmsh" in sample.lower():
+        if _GMSH_PY_RE.search(sample) and not _FENICS_PY_RE.search(sample):
             return run_gmsh_workflow(p, include_volume=include_volume)
         raise ValueError(
-            f"Python script '{p.name}' is not a Gmsh model script (execute FEniCSx via solver runner to export .vtu/.pvd)."
+            f"Python script '{p.name}' is not a standalone Gmsh model script (execute FEniCSx via solver runner to export .vtu/.pvd)."
         )
     if ext == ".inp":
         return read_abaqus_inp(p, include_volume=include_volume)
@@ -180,7 +187,6 @@ def _timestep_to_vtu_xml(ts: FemTimeStep) -> str:
         if f.association == "point" and f.num_tuples == n_pts:
             _append_vtu_data_array(pd_el, f.name, f.data, f.component_names)
 
-    written_cell_fields: set[str] = set()
     if use_volume:
         for fname, raw_arr in ts.raw_volume_cell_fields.items():
             raw_np = np.asarray(raw_arr)
@@ -189,11 +195,10 @@ def _timestep_to_vtu_xml(ts: FemTimeStep) -> str:
             ref_field = ts.fields.get(fname)
             cnames = ref_field.component_names if ref_field is not None else None
             _append_vtu_data_array(cd_el, fname, raw_np, cnames)
-            written_cell_fields.add(fname)
-
-    for f in ts.fields.values():
-        if f.association == "cell" and f.name not in written_cell_fields and f.num_tuples == n_cells:
-            _append_vtu_data_array(cd_el, f.name, f.data, f.component_names)
+    else:
+        for f in ts.fields.values():
+            if f.association == "cell" and f.num_tuples == n_cells:
+                _append_vtu_data_array(cd_el, f.name, f.data, f.component_names)
 
     ET.indent(root, space="  ")
     return '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")

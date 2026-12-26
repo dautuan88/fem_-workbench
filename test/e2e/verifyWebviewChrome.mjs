@@ -927,7 +927,14 @@ async function main() {
         const im = new Image();
         await new Promise((r) => { im.onload = r; im.src = shotAlphaMsg.pngBase64; });
         const vpW = document.querySelector('#viewport canvas')?.width || 0;
-        alpha2xOk = vpW > 0 && im.width >= vpW * 1.9 && shotAlphaMsg.suggestedName.includes('transparent_2x.png');
+        const c2 = document.createElement('canvas');
+        c2.width = im.width;
+        c2.height = im.height;
+        const g2 = c2.getContext('2d');
+        g2.drawImage(im, 0, 0);
+        const cornerA = g2.getImageData(4, 4, 1, 1).data[3];
+        const cardRgba = g2.getImageData(Math.max(0, im.width - 60), 40, 1, 1).data;
+        alpha2xOk = vpW > 0 && im.width >= vpW * 1.9 && cornerA === 0 && cardRgba[3] > 200 && shotAlphaMsg.suggestedName.includes('transparent_2x.png');
       }
 
       const selBg = document.getElementById('sel-bg');

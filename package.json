@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and Python.",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -490,6 +490,8 @@
     "test:e2e": "node test/e2e/verifyWebviewChrome.mjs",
     "test:vscode": "node test/runExtensionHostTests.mjs",
     "test:live-vscode": "node test/liveVsCodeAllButtons.mjs",
+    "test:kaizen": "node scripts/kaizen_continuous_check.mjs",
+    "test:kaizen:loop": "node scripts/kaizen_continuous_check.mjs --install --loop",
     "test": "npm run check-types && npm run test:ts && npm run test:py",
     "package": "npx @vscode/vsce package"
   },

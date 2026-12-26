@@ -33,7 +33,7 @@ After the **final code edit**, ALL of the following checks MUST be executed and 
 
 New user-facing commands, workflows, file formats, Walkthrough steps, or REX/live-testing bug fixes MUST include matching automated unit tests **and** Chrome E2E or VS Code live E2E assertions (**REX-to-Regression Lock**) before release.
 
-After **every release is published**, testing continues as a mandatory loop ([KAIZEN_RELEASE_LAW.md](.agents/rules/KAIZEN_RELEASE_LAW.md) §5): reinstall the live public Marketplace version, execute the full `FEM_USE_INSTALLED=1 npm run test:live-vscode` suite covering all buttons, new features, Walkthrough links/media, and live solvers, run scheduled recurring CI (`ubuntu`, `macos`, `windows`), and feed every post-release REX finding back into permanent regression tests.
+After **every release is published**, testing continues as a mandatory loop ([KAIZEN_RELEASE_LAW.md](.agents/rules/KAIZEN_RELEASE_LAW.md) §5): run `npm run test:kaizen` (`scripts/kaizen_continuous_check.mjs`) or force-reinstall the live public Marketplace version and execute the full `FEM_USE_INSTALLED=1 npm run test:live-vscode` suite covering all buttons, new features, Walkthrough links/media, and live solvers, keep scheduled CI active (`ubuntu`, `macos`, `windows`), and feed every post-release REX finding back into permanent regression tests.
 
 ---
 

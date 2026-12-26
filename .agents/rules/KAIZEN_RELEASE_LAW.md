@@ -48,8 +48,9 @@ Never treat a release as finished right after `git push`, `vsce publish`, or a q
 3. Tag `vX.Y.Z` -> create GitHub Release -> wait for `Publish Extension` OIDC workflow to log `Published ... vX.Y.Z.` (heartbeat check every `<= 150s`).
 4. Query Marketplace gallery API every **`<= 150s`** until the new version flips to validated (`flags === 1`).
 5. **Mandatory Post-Release Full Live E2E (On Fresh Marketplace Install)**:
+   - Run the autonomous post-release Kaizen runner (`npm run test:kaizen`, or `npm run test:kaizen:loop` for continuous background sweeps), or manually execute:
    - Force-install directly from Marketplace (`code --install-extension dautuan88.fem-workbench --force`).
    - Run the **full** live VS Code suite (`FEM_USE_INSTALLED=1 FEM_REQUIRE_LIVE_SOLVERS=1 npm run test:live-vscode`) against the published extension — exercising **all buttons, all newly shipped UI flows (Walkthrough steps/images/buttons, menus), real solvers, and real `.rmed`/`.vtu` datasets**, plus HTTP verification of public Marketplace/GitHub image & video URLs (`200 OK`) and visual screenshot inspection.
 6. **Continuous Never-Ending Kaizen Loop (Scheduled + Field REX)**:
-   - Maintain recurring automated checks (`.github/workflows/ci.yml` nightly `schedule` cron + `workflow_dispatch` + `npm run test:live-vscode` after every release/change).
+   - Maintain recurring automated checks (`.github/workflows/ci.yml` nightly `schedule` cron + `workflow_dispatch` + `npm run test:kaizen` / `npm run test:kaizen:loop` + `npm run test:live-vscode` after every release/change).
    - Every defect, warning, or UX friction uncovered post-release immediately feeds Section 4 (**REX-to-Regression Lock**) and queues the next verified Kaizen release cycle (`vX.Y.Z+1`). Testing never ends at publish.
