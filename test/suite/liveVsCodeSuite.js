@@ -794,7 +794,7 @@ exports.run = async () => {
     summary.stages.externalRmed = rmedMultiRes;
   }
 
-  // 8. Setup Guide, Environment Check & Code_Aster .comm Hover (Command + Keyword)
+  // 8. Setup Guide, Environment Check, .comm Hover, .step CAD routing, & Converted Volumetric VTU
   await vscode.commands.executeCommand('femWorkbench.checkEnvironments');
   await vscode.commands.executeCommand('femWorkbench.openSetupGuide');
   assert.ok((vscode.window.activeTextEditor?.document.getText() || '').includes('Pure-TS 3D Viewer'));
@@ -806,6 +806,43 @@ exports.run = async () => {
   assert.ok((hoversCmd?.length ?? 0) >= 1, 'Expected Code_Aster command hover on PRE_GMSH');
   assert.ok((hoversKw?.length ?? 0) >= 1, 'REX v0.1.8: Expected Code_Aster enclosing keyword hover on UNITE_GMSH');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+  if (hasGmsh && PY_EXE) {
+    const extRoot = vscode.extensions.getExtension('dautuan88.fem-workbench')?.extensionPath || path.resolve(__dirname, '../..');
+    const stepPath = path.join(WS_DIR, 'rex019_cad.step');
+    const convOut = path.join(WS_DIR, 'rex019_bracket.converted.vtu');
+    execFileSync(PY_EXE, ['-c', `
+import gmsh
+from fem_workbench_core import convert_to_vtu
+gmsh.initialize(); gmsh.option.setNumber("General.Terminal", 0); gmsh.model.add("rex19")
+b = gmsh.model.occ.addBox(0, 0, 0, 1.0, 0.4, 0.4)
+c = gmsh.model.occ.addCylinder(0.5, 0.2, 0.0, 0.0, 0.0, 0.5, 0.1)
+gmsh.model.occ.cut([(3, b)], [(3, c)]); gmsh.model.occ.synchronize()
+gmsh.write(${JSON.stringify(stepPath)}); gmsh.finalize()
+convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSON.stringify(convOut)})
+`], { env: { ...process.env, PYTHONPATH: path.join(extRoot, 'python') } });
+
+    prevIds = await listIframeIds();
+    const stepCdp = await openNewWebviewTarget(prevIds, () =>
+      vscode.commands.executeCommand('femWorkbench.openInViewer', vscode.Uri.file(stepPath))
+    );
+    await waitForViewerReady(stepCdp, 'rex019_cad.step', 20000);
+    const stepTabVis = await stepCdp.evalJs(`getComputedStyle(document.getElementById('tab-btn-gmsh')).display !== 'none'`);
+    assert.equal(stepTabVis, true, 'REX v0.1.9: openInViewer on .step CAD must open Gmsh 3D Studio controls');
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    stepCdp.ws.close();
+
+    prevIds = await listIframeIds();
+    const convCdp = await openNewWebviewTarget(prevIds, () =>
+      vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(convOut), 'femWorkbench.viewer')
+    );
+    await waitForViewerReady(convCdp, 'rex019_bracket.converted.vtu');
+    const convStats = await convCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+    assert.ok(convStats.includes('4 vol'), `REX v0.1.9: Converted Abaqus VTU must preserve 4 volume cells, got: ${convStats}`);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    convCdp.ws.close();
+    summary.stages.rex019Checks = { stepTabVis, convStats };
+  }
 
   // 9. Live Code_Aster Docker & FEniCSx Serial+MPI Solvers
   if (HAS_DOCKER_ASTER) {

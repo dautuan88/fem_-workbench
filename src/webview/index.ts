@@ -1188,13 +1188,13 @@ class FemWebviewApp {
     });
 
     document.getElementById('sel-bg')?.addEventListener('change', (e) => {
-      this.bgMode = (e.target as HTMLSelectElement).value as typeof this.bgMode;
-      const bgMap: Record<typeof this.bgMode, [number, number, number]> = {
-        slate: [0.06, 0.09, 0.16],
-        navy: [0.03, 0.07, 0.18],
-        light: [0.97, 0.98, 0.99],
-      };
-      this.grw?.getRenderer().setBackground(...bgMap[this.bgMode]);
+      const val = (e.target as HTMLSelectElement).value;
+      if (val === 'slate' || val === 'navy' || val === 'light') {
+        this.bgMode = val;
+      } else {
+        this.bgMode = 'slate';
+      }
+      this.applyBackgroundMode();
       this.renderViewport();
     });
 
@@ -3321,15 +3321,10 @@ class FemWebviewApp {
       this.opacity = bm.opacity;
       const rngOp = document.getElementById('rng-opacity') as HTMLInputElement | null;
       if (rngOp) rngOp.value = String(bm.opacity);
-      this.bgMode = bm.bgMode;
+      this.bgMode = bm.bgMode === 'slate' || bm.bgMode === 'navy' || bm.bgMode === 'light' ? bm.bgMode : 'slate';
       const selBg = document.getElementById('sel-bg') as HTMLSelectElement | null;
-      if (selBg) selBg.value = bm.bgMode;
-      const bgMap: Record<typeof this.bgMode, [number, number, number]> = {
-        slate: [0.06, 0.09, 0.16],
-        navy: [0.03, 0.07, 0.18],
-        light: [0.97, 0.98, 0.99],
-      };
-      this.grw?.getRenderer().setBackground(...bgMap[this.bgMode]);
+      if (selBg) selBg.value = this.bgMode;
+      this.applyBackgroundMode();
       this.applyMousePreset(bm.mousePreset);
       this.elMousePreset.value = bm.mousePreset;
       this.axesEnabled = bm.axesEnabled;
@@ -3373,6 +3368,16 @@ class FemWebviewApp {
     }
   }
 
+  private applyBackgroundMode(): void {
+    const bgMap: Record<'slate' | 'navy' | 'light', [number, number, number]> = {
+      slate: [0.06, 0.09, 0.16],
+      navy: [0.03, 0.07, 0.18],
+      light: [0.97, 0.98, 0.99],
+    };
+    const rgb = bgMap[this.bgMode] ?? bgMap.slate;
+    this.grw?.getRenderer().setBackground(...rgb);
+  }
+
   private async exportScreenshotPng(mode: '1x' | 'report' | 'transparent'): Promise<void> {
     if (!this.grw || this.webglFailed) return;
     const renderer = this.grw.getRenderer();
@@ -3392,7 +3397,7 @@ class FemWebviewApp {
       const dataUrl = await images[0];
 
       let finalDataUrl = dataUrl;
-      if (mode === 'report') {
+      if (mode === 'report' || mode === 'transparent') {
         const img = await new Promise<HTMLImageElement>((resolve, reject) => {
           const im = new Image();
           im.onload = () => resolve(im);
@@ -3405,11 +3410,15 @@ class FemWebviewApp {
         canvas.height = img.height * scale;
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          if (mode === 'report') {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          } else {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+          }
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-          // Composite clean engineering legend + title for report export
+          // Composite clean engineering legend + title for 2x report / transparent export
           ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
           ctx.strokeStyle = '#cbd5e1';
           ctx.lineWidth = 2;
@@ -3437,7 +3446,8 @@ class FemWebviewApp {
       }
 
       const base = (this.elFilename.textContent || 'fem-view').replace(/\.[^.]+$/, '');
-      const suggestedName = `${base}_${mode === 'report' ? 'report_2x' : mode}.png`;
+      const suffix = mode === 'report' ? 'report_2x' : mode === 'transparent' ? 'transparent_2x' : '1x';
+      const suggestedName = `${base}_${suffix}.png`;
       vscode.postMessage({ type: 'saveScreenshotPng', suggestedName, pngBase64: finalDataUrl });
     } finally {
       renderer.setBackground(prevBg[0], prevBg[1], prevBg[2], prevBg[3] ?? 1);

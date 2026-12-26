@@ -918,6 +918,26 @@ async function main() {
       await new Promise((r) => setTimeout(r, 200));
       const shotMsg = window.__hostOutbound.find((m) => m.type === 'saveScreenshotPng');
 
+      window.__hostOutbound.length = 0;
+      document.getElementById('btn-shot-alpha')?.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const shotAlphaMsg = window.__hostOutbound.find((m) => m.type === 'saveScreenshotPng');
+      let alpha2xOk = false;
+      if (shotAlphaMsg?.pngBase64?.startsWith('data:image/png;base64,')) {
+        const im = new Image();
+        await new Promise((r) => { im.onload = r; im.src = shotAlphaMsg.pngBase64; });
+        const vpW = document.querySelector('#viewport canvas')?.width || 0;
+        alpha2xOk = vpW > 0 && im.width >= vpW * 1.9 && shotAlphaMsg.suggestedName.includes('transparent_2x.png');
+      }
+
+      const selBg = document.getElementById('sel-bg');
+      if (selBg) {
+        selBg.value = 'invalid_bg';
+        selBg.dispatchEvent(new Event('change'));
+        selBg.value = 'slate';
+        selBg.dispatchEvent(new Event('change'));
+      }
+
       window.postMessage({ type: 'error', message: 'Cannot visualize offline', details: 'job.odb SIMULIA Abaqus' }, '*');
       await new Promise((r) => setTimeout(r, 50));
       const diagTitle = document.querySelector('.fw-diag-card strong')?.textContent || '';
@@ -933,6 +953,7 @@ async function main() {
         hasBookmark: Boolean(saveMsg && JSON.parse(saveMsg.json).version === 1),
         restoredRepr: document.getElementById('sel-repr')?.value,
         hasPng: Boolean(shotMsg && shotMsg.pngBase64.startsWith('data:image/png;base64,')),
+        alpha2xOk,
         diagTitle,
         hasEnvCmd: envCmd?.command === 'femWorkbench.checkEnvironments',
         invalidBmErr,
@@ -941,6 +962,7 @@ async function main() {
     assert.equal(stage3Check.hasBookmark, true, 'Save View should serialize v1 bookmark');
     assert.equal(stage3Check.restoredRepr, 'surface', 'applyViewBookmark should restore representation mode');
     assert.equal(stage3Check.hasPng, true, 'Report 2x screenshot should emit PNG base64 to host');
+    assert.equal(stage3Check.alpha2xOk, true, 'REX v0.1.9: Report 2x (Transparent BG) must emit 2x PNG');
     assert.ok(stage3Check.diagTitle.includes('Abaqus'), `Expected Abaqus diagnostic card, got: ${stage3Check.diagTitle}`);
     assert.equal(stage3Check.hasEnvCmd, true, 'Diagnostic card should trigger Inspect FEM Environments');
     assert.ok(stage3Check.invalidBmErr.includes('Invalid view bookmark'), `Expected bookmark error overlay, got: ${stage3Check.invalidBmErr}`);

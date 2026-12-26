@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.9] - 2026-12-26
+
+### Fixed (Post-v0.1.8 Full-Pipeline Live VS Code Kaizen Sweep / REX)
+- **Full Volumetric & 1D Topology Preservation in `convert_to_vtu` / Gmsh `.vtu` Export (`converters.py`)**:
+  - Updated `_timestep_to_vtu_xml()` to serialize `volume_points`, `volume_connectivity`, `volume_offsets`, `volume_cell_types`, and `raw_volume_cell_fields` whenever volumetric cells exist (fixing loss of 3D elements when converting `.inp`, `.cdb`, `.rmed`, `.msh`, or exporting 3D/Order-2 Gmsh meshes to `.vtu`), plus `VTK_LINE` fallback for 1D mesh exports.
+  - Enabled `load_fem_dataset()` / `convert_to_vtu()` on Python Gmsh scripts (`import gmsh`).
+- **2x Resolution & Legend Card on Transparent PNG Report (`index.ts`)**: Aligned `exportScreenshotPng('transparent')` with the `"Report 2x (Transparent BG)"` button to emit `2x` resolution (`_transparent_2x.png`) with true alpha=0 background + legend card.
+- **Safe Backdrop Lookup & Shared Helper (`index.ts`)**: Guarded invalid/unknown `bgMode` values via `applyBackgroundMode()` so unsupported selector/bookmark values fall back cleanly to `slate` instead of throwing `TypeError`.
+- **CAD `.step`/`.stp`/`.brep`/`.iges`/`.igs` Routing (`extension.ts`, `package.json`)**: Added CAD extensions to `femWorkbench.openInViewer` dialog filters & programmatic Gmsh 3D Studio routing and `openInGmshStudio` context/editor-title menus.
+
 ## [0.1.8] - 2026-12-26
 
 ### Fixed (Post-v0.1.7 Continuous Live Kaizen Sweep / REX)

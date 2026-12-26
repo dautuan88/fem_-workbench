@@ -407,3 +407,30 @@ def test_flat_skinning_compaction_and_vectorized_slice() -> None:
     sliced = slice_volumetric_dataset(ds, origin=(1.05, 0.5, 0.5), normal=(1.0, 0.0, 0.0))
     assert sliced.timesteps[0].num_surface_cells >= 200
 
+
+def test_convert_to_vtu_preserves_volume_cells_and_gmsh_1d_and_py(tmp_path: Path) -> None:
+    """REX v0.1.9: convert_to_vtu must preserve volumetric cells, cell fields, 1D lines, and Gmsh .py."""
+    from fem_workbench_core import convert_to_vtu, run_gmsh_workflow
+
+    examples_dir = Path(__file__).resolve().parents[2] / "examples"
+    inp_vtu = tmp_path / "abaqus_bracket.converted.vtu"
+    res = convert_to_vtu(examples_dir / "abaqus_bracket.inp", inp_vtu)
+    assert res["outputPath"] == str(inp_vtu)
+    reloaded = load_fem_dataset(inp_vtu, include_volume=True)
+    ts_re = reloaded.timesteps[0]
+    assert ts_re.num_volume_cells == 4
+    assert "Abaqus_Elset" in ts_re.fields
+
+    # Gmsh .py script should also be convertible to VTU cleanly (including volumetric tets)
+    py_vtu = tmp_path / "flange_py.vtu"
+    convert_to_vtu(examples_dir / "gmsh_pipe_flange.py", py_vtu)
+    ds_py_vtu = load_fem_dataset(py_vtu, include_volume=True)
+    assert ds_py_vtu.timesteps[0].num_volume_cells > 500
+
+    # 1D Gmsh export to .vtu must retain 1D line cells instead of writing an empty 0-cell VTU
+    vtu_1d = tmp_path / "pipe_1d.vtu"
+    ds_1d = run_gmsh_workflow(examples_dir / "gmsh_pipe_flange.geo", mesh_dim=1, export_path=vtu_1d)
+    assert ds_1d.timesteps[0].num_points > 20
+    ds_1d_re = load_fem_dataset(vtu_1d)
+    assert len(ds_1d_re.timesteps[0].lines) > 0
+

@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and Python.",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -312,12 +312,12 @@
       "explorer/context": [
         {
           "command": "femWorkbench.openInViewer",
-          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geo|inp|cdb|npz|odb|rst|rth)$/i",
+          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geo|step|stp|brep|iges|igs|inp|cdb|npz|odb|rst|rth)$/i",
           "group": "navigation"
         },
         {
           "command": "femWorkbench.openInGmshStudio",
-          "when": "resourceExtname =~ /\\.(geo|msh|py|step|stp|brep)$/i",
+          "when": "resourceExtname =~ /\\.(geo|msh|py|step|stp|brep|iges|igs)$/i",
           "group": "navigation"
         },
         {
@@ -359,7 +359,7 @@
       "editor/title": [
         {
           "command": "femWorkbench.openInGmshStudio",
-          "when": "resourceExtname == .geo || (resourceExtname == .py && femWorkbench.activePyIsGmsh)",
+          "when": "resourceExtname =~ /\\.(geo|step|stp|brep|iges|igs)$/i || (resourceExtname == .py && femWorkbench.activePyIsGmsh)",
           "group": "navigation"
         },
         {

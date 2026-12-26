@@ -46,6 +46,13 @@ def load_fem_dataset(path: str | Path, include_volume: bool = True) -> FemDatase
         return read_gmsh_msh(p, include_volume=include_volume)
     if ext in (".geo", ".brep", ".step", ".stp", ".iges", ".igs"):
         return run_gmsh_workflow(p, include_volume=include_volume)
+    if ext == ".py":
+        sample = p.read_text(encoding="utf-8", errors="ignore")[:8192]
+        if "gmsh" in sample.lower():
+            return run_gmsh_workflow(p, include_volume=include_volume)
+        raise ValueError(
+            f"Python script '{p.name}' is not a Gmsh model script (execute FEniCSx via solver runner to export .vtu/.pvd)."
+        )
     if ext == ".inp":
         return read_abaqus_inp(p, include_volume=include_volume)
     if ext in (".cdb", ".dat"):
@@ -74,20 +81,68 @@ def export_fwb_payload(dataset: FemDataset, output_path: str | Path, compress: s
     return out
 
 
+def _append_vtu_data_array(
+    parent: ET.Element,
+    name: str,
+    arr: np.ndarray,
+    component_names: list[str] | None = None,
+) -> None:
+    data = np.asarray(arr, dtype=np.float32)
+    n_comp = 1 if data.ndim == 1 else int(data.reshape(data.shape[0], -1).shape[1])
+    da = ET.SubElement(
+        parent,
+        "DataArray",
+        type="Float32",
+        Name=name,
+        NumberOfComponents=str(n_comp),
+        format="ascii",
+    )
+    if component_names:
+        for i, cname in enumerate(component_names[:n_comp]):
+            da.set(f"ComponentName{i}", cname)
+    da.text = " ".join(f"{float(v):.7g}" for v in data.reshape(-1))
+
+
 def _timestep_to_vtu_xml(ts: FemTimeStep) -> str:
-    """Serialize a FemTimeStep surface/mesh into clean ASCII VTK XML (.vtu)."""
-    # Extract polygons from flat VTK poly array [n, i0, i1, ..., n, ...]
-    conn_list: list[int] = []
-    offsets: list[int] = []
-    types: list[int] = []
-    arr = ts.polys
-    idx = 0
-    while idx < len(arr):
-        n = int(arr[idx])
-        conn_list.extend(int(v) for v in arr[idx + 1 : idx + 1 + n])
-        offsets.append(len(conn_list))
-        types.append(5 if n == 3 else (9 if n == 4 else 7))
-        idx += 1 + n
+    """Serialize a FemTimeStep (preserving volumetric/1D/2D topology & fields) into ASCII VTK XML (.vtu)."""
+    use_volume = (
+        ts.volume_points is not None
+        and ts.volume_connectivity is not None
+        and ts.volume_offsets is not None
+        and ts.volume_cell_types is not None
+        and len(ts.volume_cell_types) > 0
+    )
+    if use_volume:
+        pts_arr = np.asarray(ts.volume_points, dtype=np.float32).reshape(-1, 3)
+        conn_list = [int(v) for v in ts.volume_connectivity]  # type: ignore[union-attr]
+        offsets = [int(v) for v in ts.volume_offsets]  # type: ignore[union-attr]
+        types = [int(v) for v in ts.volume_cell_types]  # type: ignore[union-attr]
+    else:
+        pts_arr = np.asarray(ts.points, dtype=np.float32).reshape(-1, 3)
+        conn_list = []
+        offsets = []
+        types = []
+        arr = ts.polys
+        idx = 0
+        while idx < len(arr):
+            n = int(arr[idx])
+            conn_list.extend(int(v) for v in arr[idx + 1 : idx + 1 + n])
+            offsets.append(len(conn_list))
+            types.append(5 if n == 3 else (9 if n == 4 else 7))
+            idx += 1 + n
+        if not offsets and len(ts.lines) > 0:
+            larr = ts.lines
+            lidx = 0
+            while lidx < len(larr):
+                n = int(larr[lidx])
+                if n >= 2:
+                    conn_list.extend(int(v) for v in larr[lidx + 1 : lidx + 1 + n])
+                    offsets.append(len(conn_list))
+                    types.append(3 if n == 2 else 4)
+                lidx += 1 + n
+
+    n_pts = int(pts_arr.shape[0])
+    n_cells = len(offsets)
 
     root = ET.Element(
         "VTKFile",
@@ -99,15 +154,15 @@ def _timestep_to_vtu_xml(ts: FemTimeStep) -> str:
     piece = ET.SubElement(
         ug,
         "Piece",
-        NumberOfPoints=str(ts.num_points),
-        NumberOfCells=str(len(offsets)),
+        NumberOfPoints=str(n_pts),
+        NumberOfCells=str(n_cells),
     )
 
     pts_el = ET.SubElement(piece, "Points")
     pts_da = ET.SubElement(
         pts_el, "DataArray", type="Float32", NumberOfComponents="3", format="ascii"
     )
-    pts_da.text = " ".join(f"{v:.7g}" for v in ts.points.reshape(-1))
+    pts_da.text = " ".join(f"{v:.7g}" for v in pts_arr.reshape(-1))
 
     cells_el = ET.SubElement(piece, "Cells")
     for name, dtype, values in (
@@ -122,18 +177,23 @@ def _timestep_to_vtu_xml(ts: FemTimeStep) -> str:
     cd_el = ET.SubElement(piece, "CellData")
 
     for f in ts.fields.values():
-        target = pd_el if f.association == "point" else cd_el
-        da = ET.SubElement(
-            target,
-            "DataArray",
-            type="Float32",
-            Name=f.name,
-            NumberOfComponents=str(f.num_components),
-            format="ascii",
-        )
-        for i, cname in enumerate(f.component_names[: f.num_components]):
-            da.set(f"ComponentName{i}", cname)
-        da.text = " ".join(f"{float(v):.7g}" for v in f.data.reshape(-1))
+        if f.association == "point" and f.num_tuples == n_pts:
+            _append_vtu_data_array(pd_el, f.name, f.data, f.component_names)
+
+    written_cell_fields: set[str] = set()
+    if use_volume:
+        for fname, raw_arr in ts.raw_volume_cell_fields.items():
+            raw_np = np.asarray(raw_arr)
+            if raw_np.shape[0] != n_cells:
+                continue
+            ref_field = ts.fields.get(fname)
+            cnames = ref_field.component_names if ref_field is not None else None
+            _append_vtu_data_array(cd_el, fname, raw_np, cnames)
+            written_cell_fields.add(fname)
+
+    for f in ts.fields.values():
+        if f.association == "cell" and f.name not in written_cell_fields and f.num_tuples == n_cells:
+            _append_vtu_data_array(cd_el, f.name, f.data, f.component_names)
 
     ET.indent(root, space="  ")
     return '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")

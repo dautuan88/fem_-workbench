@@ -126,6 +126,11 @@ export function activate(context: vscode.ExtensionContext): void {
               'xmf',
               'msh',
               'geo',
+              'step',
+              'stp',
+              'brep',
+              'iges',
+              'igs',
               'inp',
               'cdb',
               'npz',
@@ -140,7 +145,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (!uri) return;
       const ext = path.extname(uri.fsPath).toLowerCase();
-      if (ext === '.bp' || ext === '.py' || ext === '.geo') {
+      if (['.bp', '.py', '.geo', '.step', '.stp', '.brep', '.iges', '.igs'].includes(ext)) {
         await viewerProvider.openProgrammaticPanel(uri);
       } else if (ext === '.export') {
         await vscode.commands.executeCommand('vscode.openWith', uri, ExportFormEditorProvider.viewType);
