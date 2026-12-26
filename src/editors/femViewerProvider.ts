@@ -5,10 +5,11 @@ import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { encodeFwb1 } from '../parsers/fwbCodec.js';
 import { parsePvdEntries, parsePvtuPieces } from '../parsers/pvdParser.js';
-import { mergeParsedTimesteps, parseVtkFileBuffer } from '../parsers/vtkParser.js';
+import { mergeParsedGroups, mergeParsedTimesteps, parseVtkFileBuffer } from '../parsers/vtkParser.js';
 import { EnvironmentOnboardingManager } from '../solvers/environmentOnboarding.js';
 import { normalizeVtkRelativePath } from '../solvers/onboardingHelpers.js';
 import {
+  FwbGroupMeta,
   GmshRemeshOptions,
   HostToWebviewMessage,
   ParsedTimestepInput,
@@ -553,7 +554,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     timeValue: number,
     files: string[],
     stepIndex: number,
-    warnings: string[]
+    warnings: string[],
+    groupsOut?: FwbGroupMeta[][]
   ): Promise<ParsedTimestepInput | null> {
     const pvdDir = vscode.Uri.file(path.dirname(pvdUri.fsPath));
     let best: ParsedTimestepInput | null = null;
@@ -565,6 +567,9 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
           ? await this.parsePvtuPureTs(targetUri)
           : parseVtkFileBuffer(await vscode.workspace.fs.readFile(targetUri), targetUri.fsPath);
         if (parsed.warnings) warnings.push(...parsed.warnings);
+        if (groupsOut && parsed.groups && parsed.groups.length > 0 && groupsOut.length === 0) {
+          groupsOut.push(parsed.groups);
+        }
         for (const ts of parsed.timesteps) {
           const hasPhys = ts.fields.some((f) => !f.name.startsWith('vtk'));
           const prevHasPhys = best?.fields.some((f) => !f.name.startsWith('vtk')) ?? false;
@@ -910,12 +915,14 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       // Stream step 0 immediately and lazily fetch steps 1..N-1 on demand when >2 timesteps exist
       if (groupedSteps.length > 2) {
         const warnings: string[] = [];
+        const pvdGroupsBox: FwbGroupMeta[][] = [];
         const step0 = await this.loadSinglePvdGroup(
           uri,
           groupedSteps[0].timeValue,
           groupedSteps[0].files,
           0,
-          warnings
+          warnings,
+          pvdGroupsBox
         );
         if (!step0) {
           throw new Error(`Failed to load initial step 0 in ${path.basename(uri.fsPath)}.`);
@@ -946,12 +953,14 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
           sourcePath: uri.fsPath,
           format: 'pvd',
           solverHint: 'fenicsx',
+          groups: pvdGroupsBox[0],
           warnings,
           timesteps,
         });
       }
 
       const warnings: string[] = [];
+      const pvdGroupsBox: FwbGroupMeta[][] = [];
       const timesteps: ParsedTimestepInput[] = [];
       for (const spec of groupedSteps) {
         const loaded = await this.loadSinglePvdGroup(
@@ -959,7 +968,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
           spec.timeValue,
           spec.files,
           timesteps.length,
-          warnings
+          warnings,
+          pvdGroupsBox
         );
         if (loaded) timesteps.push(loaded);
       }
@@ -970,6 +980,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         sourcePath: uri.fsPath,
         format: 'pvd',
         solverHint: 'fenicsx',
+        groups: pvdGroupsBox[0],
         warnings,
         timesteps,
       });
@@ -988,18 +999,28 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     }
     const baseDir = vscode.Uri.file(path.dirname(pvtuUri.fsPath));
     const parts: ParsedTimestepInput[] = [];
+    const pieceMeta: Array<{ ts: ParsedTimestepInput; groups?: FwbGroupMeta[]; label?: string }> = [];
     const warnings: string[] = [];
     for (const rel of relPieces) {
       const pieceUri = vscode.Uri.joinPath(baseDir, normalizeVtkRelativePath(rel));
       const parsed = parseVtkFileBuffer(await vscode.workspace.fs.readFile(pieceUri), pieceUri.fsPath);
+      if (parsed.timesteps[0]) {
+        pieceMeta.push({
+          ts: parsed.timesteps[0],
+          groups: parsed.groups,
+          label: path.basename(pieceUri.fsPath, path.extname(pieceUri.fsPath)),
+        });
+      }
       parts.push(...parsed.timesteps);
       if (parsed.warnings) warnings.push(...parsed.warnings);
     }
     const merged = mergeParsedTimesteps(parts);
+    const mergedGroups = mergeParsedGroups(pieceMeta);
     return {
       sourcePath: pvtuUri.fsPath,
       format: 'pvtu',
       solverHint: 'fenicsx',
+      groups: mergedGroups,
       warnings,
       timesteps: [merged],
     };

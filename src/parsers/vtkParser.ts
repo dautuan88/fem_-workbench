@@ -1,6 +1,7 @@
 import * as zlib from 'node:zlib';
 import {
   FieldAssociation,
+  FwbGroupMeta,
   ParsedDatasetInput,
   ParsedFieldInput,
   ParsedTimestepInput,
@@ -911,15 +912,608 @@ interface FlatCellChunk {
   defaultType: number;
 }
 
+interface RawTagField {
+  name: string;
+  values: NumericTypedArray | Float64Array | number[];
+  numComponents: number;
+  isIntegerDtype: boolean;
+}
+
+const CONTINUOUS_FIELD_RE =
+  /(?:depl|disp|^u$|sigm|stress|strain|cauchy|sigma|^le$|^pe$|eps|sieq|mises|vari|temp|press|^rf$|^cf$|mode|quality_|normals|vectors|vtkghosttype|vtkoriginal)/i;
+const EXPLICIT_TAG_FIELD_RE =
+  /(?:^elset[_:\s]|^nset[_:\s]|^group[_:\s]|^set[_:\s]|^mask[_:\s]|entityid|physical|geometrical|material|subdomain|region|part|facettag|celltag|nodetag|marker|family|domain|boundary)/i;
+const MASK_PREFIX_RE = /^(?:elset|nset|group|set|mask|boundary)[_:\s]+/i;
+const LINE_VTK_TYPES = new Set([3, 4, 21, 68, 75]);
+const VOL_VTK_TYPES = new Set([10, 11, 12, 13, 14, 24, 25, 26, 27, 71, 72, 73, 74, 78, 79, 80, 81]);
+const ZERO_D_VTK_TYPES = new Set([1, 2]);
+
+function isIntegerTypedArray(arr: NumericTypedArray | Float64Array | number[]): boolean {
+  return (
+    arr instanceof Int8Array ||
+    arr instanceof Uint8Array ||
+    arr instanceof Int16Array ||
+    arr instanceof Uint16Array ||
+    arr instanceof Int32Array ||
+    arr instanceof Uint32Array
+  );
+}
+
+function classifyDiscreteArray(
+  tf: RawTagField,
+  expectedLen: number,
+  maxUnique = 64
+): { ok: boolean; isMask: boolean; ints: Int32Array } {
+  if (tf.numComponents !== 1 || tf.values.length !== expectedLen || expectedLen === 0) {
+    return { ok: false, isMask: false, ints: new Int32Array(0) };
+  }
+  if (CONTINUOUS_FIELD_RE.test(tf.name)) {
+    return { ok: false, isMask: false, ints: new Int32Array(0) };
+  }
+  const explicitName = EXPLICIT_TAG_FIELD_RE.test(tf.name);
+  if (!tf.isIntegerDtype && !explicitName) {
+    return { ok: false, isMask: false, ints: new Int32Array(0) };
+  }
+
+  const ints = new Int32Array(expectedLen);
+  const uniq = new Set<number>();
+  let hasFinite = false;
+  for (let i = 0; i < expectedLen; i++) {
+    const v = Number(tf.values[i]);
+    if (!Number.isFinite(v)) continue;
+    hasFinite = true;
+    const r = Math.round(v);
+    if (!tf.isIntegerDtype && Math.abs(v - r) > 1e-4) {
+      return { ok: false, isMask: false, ints: new Int32Array(0) };
+    }
+    ints[i] = r;
+    uniq.add(r);
+    if (uniq.size > maxUnique + 1) {
+      return { ok: false, isMask: false, ints: new Int32Array(0) };
+    }
+  }
+  if (!hasFinite) return { ok: false, isMask: false, ints: new Int32Array(0) };
+  let nonZeroCount = 0;
+  for (const u of uniq) {
+    if (u !== 0) nonZeroCount++;
+  }
+  if (nonZeroCount === 0) return { ok: false, isMask: false, ints };
+  const only01 = uniq.size <= 2 && [...uniq].every((u) => u === 0 || u === 1);
+  const isMask = only01 && MASK_PREFIX_RE.test(tf.name);
+  if (!isMask && nonZeroCount > maxUnique) {
+    return { ok: false, isMask: false, ints };
+  }
+  return { ok: true, isMask, ints };
+}
+
+function countVtkCells(arr: number[] | Uint32Array): number {
+  let cnt = 0;
+  let i = 0;
+  while (i < arr.length) {
+    const nv = arr[i];
+    if (nv <= 0 || i + 1 + nv > arr.length) break;
+    cnt++;
+    i += 1 + nv;
+  }
+  return cnt;
+}
+
+function extractFeatureEdgesFromPolys(
+  points: Float32Array,
+  polys: Uint32Array,
+  cosThreshold = 0.88,
+  maxEdges = 25000
+): { lineSegments: number[]; nodeIndices: number[] } {
+  const nPts = Math.floor(points.length / 3);
+  if (nPts === 0 || polys.length === 0) {
+    return { lineSegments: [], nodeIndices: [] };
+  }
+
+  // Pass 1: count faces & edge slots cleanly for typed array allocation (zero Map<bigint, number[]> heap alloc)
+  let nFaces = 0;
+  let nEdgeRefs = 0;
+  let pi = 0;
+  while (pi < polys.length) {
+    const nv = polys[pi];
+    if (nv < 3 || pi + 1 + nv > polys.length) break;
+    nFaces++;
+    nEdgeRefs += nv;
+    pi += 1 + nv;
+  }
+  if (nFaces === 0 || nEdgeRefs === 0) {
+    return { lineSegments: [], nodeIndices: [] };
+  }
+
+  const faceNormals = new Float32Array(nFaces * 3);
+  const edgeKeys = new BigUint64Array(nEdgeRefs);
+  const edgeFace = new Int32Array(nEdgeRefs);
+  let eCursor = 0;
+  let fIdx = 0;
+  pi = 0;
+  while (pi < polys.length) {
+    const nv = polys[pi];
+    if (nv < 3 || pi + 1 + nv > polys.length) break;
+    const i0 = polys[pi + 1];
+    const i1 = polys[pi + 2];
+    const i2 = polys[pi + 3];
+    const ax = points[i1 * 3] - points[i0 * 3];
+    const ay = points[i1 * 3 + 1] - points[i0 * 3 + 1];
+    const az = points[i1 * 3 + 2] - points[i0 * 3 + 2];
+    const bx = points[i2 * 3] - points[i0 * 3];
+    const by = points[i2 * 3 + 1] - points[i0 * 3 + 1];
+    const bz = points[i2 * 3 + 2] - points[i0 * 3 + 2];
+    let nx = ay * bz - az * by;
+    let ny = az * bx - ax * bz;
+    let nz = ax * by - ay * bx;
+    const nl = Math.hypot(nx, ny, nz);
+    if (nl > 1e-18) {
+      nx /= nl;
+      ny /= nl;
+      nz /= nl;
+    } else {
+      nx = 0;
+      ny = 0;
+      nz = 1;
+    }
+    const nOff = fIdx * 3;
+    faceNormals[nOff] = nx;
+    faceNormals[nOff + 1] = ny;
+    faceNormals[nOff + 2] = nz;
+
+    for (let k = 0; k < nv; k++) {
+      const a = polys[pi + 1 + k];
+      const b = polys[pi + 1 + ((k + 1) % nv)];
+      if (a === b || a >= nPts || b >= nPts) continue;
+      const lo = a < b ? a : b;
+      const hi = a < b ? b : a;
+      edgeKeys[eCursor] = (BigInt(lo) << 32n) | BigInt(hi);
+      edgeFace[eCursor] = fIdx;
+      eCursor++;
+    }
+    pi += 1 + nv;
+    fIdx++;
+  }
+  if (eCursor === 0) {
+    return { lineSegments: [], nodeIndices: [] };
+  }
+
+  const order = new Int32Array(eCursor);
+  for (let i = 0; i < eCursor; i++) order[i] = i;
+  order.sort((a, b) => (edgeKeys[a] < edgeKeys[b] ? -1 : edgeKeys[a] > edgeKeys[b] ? 1 : 0));
+
+  const lineSegments: number[] = [];
+  const nodeSet = new Set<number>();
+  let keptCount = 0;
+  let i = 0;
+  while (i < eCursor) {
+    const key = edgeKeys[order[i]];
+    let j = i + 1;
+    while (j < eCursor && edgeKeys[order[j]] === key) j++;
+    const mult = j - i;
+    let keep = mult !== 2;
+    if (!keep) {
+      const f1 = edgeFace[order[i]] * 3;
+      const f2 = edgeFace[order[i + 1]] * 3;
+      const dot = Math.abs(
+        faceNormals[f1] * faceNormals[f2] +
+          faceNormals[f1 + 1] * faceNormals[f2 + 1] +
+          faceNormals[f1 + 2] * faceNormals[f2 + 2]
+      );
+      if (dot < cosThreshold) keep = true;
+    }
+    if (keep) {
+      keptCount++;
+      if (keptCount > maxEdges) {
+        return { lineSegments: [], nodeIndices: [] };
+      }
+      const u = Number(key >> 32n);
+      const v = Number(key & 0xffffffffn);
+      lineSegments.push(2, u, v);
+      nodeSet.add(u);
+      nodeSet.add(v);
+    }
+    i = j;
+  }
+
+  return {
+    lineSegments,
+    nodeIndices: Array.from(nodeSet).sort((a, b) => a - b),
+  };
+}
+
+function collectCellsLineAndNodes(
+  cellIndices: number[],
+  conn: IndexArray,
+  offsets: IndexArray,
+  types: TypeArray | null
+): { lineSegments: number[]; nodeIndices: number[] } {
+  const lineSegments: number[] = [];
+  const nodeSet = new Set<number>();
+  for (const ci of cellIndices) {
+    const en = Number(offsets[ci]);
+    const st = ci > 0 ? Number(offsets[ci - 1]) : 0;
+    const ct = types ? Number(types[ci]) : 10;
+    if (LINE_VTK_TYPES.has(ct) && en - st >= 2) {
+      if (ct === 4 && en - st > 2) {
+        for (let p = st; p < en - 1; p++) {
+          const a = Number(conn[p]);
+          const b = Number(conn[p + 1]);
+          lineSegments.push(2, a, b);
+          nodeSet.add(a);
+          nodeSet.add(b);
+        }
+      } else {
+        const a = Number(conn[st]);
+        const b = Number(conn[st + 1]);
+        lineSegments.push(2, a, b);
+        nodeSet.add(a);
+        nodeSet.add(b);
+      }
+    } else {
+      for (let p = st; p < en; p++) nodeSet.add(Number(conn[p]));
+    }
+  }
+  return { lineSegments, nodeIndices: Array.from(nodeSet).sort((a, b) => a - b) };
+}
+
+class SurfLookupTs {
+  private readonly sortedSrc: Uint32Array;
+  private readonly surfIdx: Uint32Array;
+  private readonly nSurf: number;
+
+  constructor(surfaceToCell: Uint32Array) {
+    this.nSurf = surfaceToCell.length;
+    if (this.nSurf === 0) {
+      this.sortedSrc = new Uint32Array(0);
+      this.surfIdx = new Uint32Array(0);
+      return;
+    }
+    const order = new Uint32Array(this.nSurf);
+    for (let i = 0; i < this.nSurf; i++) order[i] = i;
+    order.sort((a, b) => surfaceToCell[a] - surfaceToCell[b]);
+    this.surfIdx = order;
+    this.sortedSrc = new Uint32Array(this.nSurf);
+    for (let i = 0; i < this.nSurf; i++) this.sortedSrc[i] = surfaceToCell[order[i]];
+  }
+
+  private lowerBound(val: number): number {
+    let lo = 0;
+    let hi = this.nSurf;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.sortedSrc[mid] < val) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  public lookupCells(matchedCells: number[]): number[] {
+    if (this.nSurf === 0 || matchedCells.length === 0) return [];
+    const out: number[] = [];
+    for (const ci of matchedCells) {
+      let pos = this.lowerBound(ci);
+      while (pos < this.nSurf && this.sortedSrc[pos] === ci) {
+        out.push(this.surfIdx[pos]);
+        pos++;
+      }
+    }
+    return out;
+  }
+
+  public lookupRange(startCell: number, endCell: number): number[] {
+    if (this.nSurf === 0 || endCell <= startCell) return [];
+    const lo = this.lowerBound(startCell);
+    const hi = this.lowerBound(endCell);
+    const out: number[] = [];
+    for (let p = lo; p < hi; p++) out.push(this.surfIdx[p]);
+    return out;
+  }
+}
+
+function extractVtkStyleGroupsTs(
+  points: Float32Array,
+  conn: IndexArray,
+  offsets: IndexArray,
+  types: TypeArray | null,
+  totalCells: number,
+  surfaceToCell: Uint32Array,
+  polys: Uint32Array,
+  lines: Uint32Array,
+  rawPointTags: RawTagField[],
+  rawCellTags: RawTagField[],
+  pieceCellRanges?: Array<{ name: string; start: number; end: number }>
+): FwbGroupMeta[] {
+  const groups: FwbGroupMeta[] = [];
+  const nPts = Math.floor(points.length / 3);
+
+  // Filter candidate CellData arrays before constructing O(N_surf log N_surf) reverse map
+  const cellCandidates: Array<{
+    tf: RawTagField;
+    matchesSurf: boolean;
+    cls: { ok: boolean; isMask: boolean; ints: Int32Array };
+  }> = [];
+  for (const tf of rawCellTags) {
+    const matchesFull = tf.values.length === totalCells;
+    const matchesSurf = !matchesFull && tf.values.length === surfaceToCell.length;
+    if (!matchesFull && !matchesSurf) continue;
+    const cls = classifyDiscreteArray(tf, tf.values.length);
+    if (cls.ok) cellCandidates.push({ tf, matchesSurf, cls });
+  }
+
+  const hasPieces = Boolean(pieceCellRanges && pieceCellRanges.length > 1);
+  const surfLookup =
+    hasPieces || cellCandidates.some((c) => !c.matchesSurf)
+      ? new SurfLookupTs(surfaceToCell)
+      : null;
+
+  if (hasPieces && pieceCellRanges && surfLookup) {
+    for (const pr of pieceCellRanges) {
+      const sIdx = surfLookup.lookupRange(Math.max(0, pr.start), Math.min(totalCells, pr.end));
+      if (sIdx.length > 0) {
+        groups.push({
+          category: 'PART',
+          name: pr.name,
+          kind: 'element',
+          surfaceCellIndices: sIdx,
+          count: sIdx.length,
+        });
+      }
+    }
+  }
+
+  const pushCellGroup = (
+    cat: string,
+    gname: string,
+    fieldName: string,
+    famId: number | undefined,
+    matchedCells: number[]
+  ): void => {
+    if (matchedCells.length === 0) return;
+    const sIdx = surfLookup ? surfLookup.lookupCells(matchedCells) : [];
+    const pure1d =
+      types !== null &&
+      matchedCells.every((ci) => LINE_VTK_TYPES.has(Number(types[ci])));
+    const pure0d =
+      types !== null &&
+      matchedCells.every((ci) => ZERO_D_VTK_TYPES.has(Number(types[ci])));
+
+    const base: Partial<FwbGroupMeta> = {
+      category: cat,
+      name: gname,
+      ...(famId !== undefined ? { familyId: famId, fieldName } : {}),
+    };
+    if (pure1d) {
+      const extra = collectCellsLineAndNodes(matchedCells, conn, offsets, types);
+      groups.push({
+        ...(base as FwbGroupMeta),
+        kind: 'line',
+        lineSegments: extra.lineSegments,
+        nodeIndices: extra.nodeIndices,
+        count: countVtkCells(extra.lineSegments),
+      });
+    } else if (pure0d) {
+      const extra = collectCellsLineAndNodes(matchedCells, conn, offsets, types);
+      groups.push({
+        ...(base as FwbGroupMeta),
+        kind: 'node',
+        nodeIndices: extra.nodeIndices,
+        count: extra.nodeIndices.length,
+      });
+    } else {
+      const entry: FwbGroupMeta = {
+        ...(base as FwbGroupMeta),
+        kind: 'element',
+        surfaceCellIndices: sIdx,
+        count: sIdx.length > 0 ? sIdx.length : matchedCells.length,
+      };
+      if (sIdx.length === 0) {
+        const extra = collectCellsLineAndNodes(matchedCells, conn, offsets, types);
+        if (extra.nodeIndices.length > 0) entry.nodeIndices = extra.nodeIndices;
+      }
+      groups.push(entry);
+    }
+  };
+
+  for (const { tf, matchesSurf, cls } of cellCandidates) {
+
+    if (cls.isMask) {
+      const cleanName = tf.name.replace(MASK_PREFIX_RE, '').trim() || tf.name;
+      const matched: number[] = [];
+      for (let i = 0; i < cls.ints.length; i++) if (cls.ints[i] !== 0) matched.push(i);
+      if (matchesSurf && matched.length > 0) {
+        groups.push({
+          category: 'ELSET',
+          name: cleanName,
+          kind: 'element',
+          surfaceCellIndices: matched,
+          count: matched.length,
+        });
+      } else {
+        pushCellGroup('ELSET', cleanName, tf.name, undefined, matched);
+      }
+      continue;
+    }
+
+    const byId = new Map<number, number[]>();
+    for (let i = 0; i < cls.ints.length; i++) {
+      const id = cls.ints[i];
+      if (id === 0) continue;
+      let bucket = byId.get(id);
+      if (!bucket) {
+        bucket = [];
+        byId.set(id, bucket);
+      }
+      bucket.push(i);
+    }
+    const cat = /physical/i.test(tf.name) ? 'PHYSICAL' : /mat/i.test(tf.name) ? 'MATERIAL' : 'TAG';
+    for (const [id, matched] of Array.from(byId.entries()).sort((a, b) => a[0] - b[0])) {
+      const gname = `${tf.name}_${id}`;
+      if (matchesSurf) {
+        groups.push({
+          category: cat,
+          name: gname,
+          kind: 'element',
+          familyId: id,
+          fieldName: tf.name,
+          surfaceCellIndices: matched,
+          count: matched.length,
+        });
+      } else {
+        pushCellGroup(cat, gname, tf.name, id, matched);
+      }
+    }
+  }
+
+  for (const tf of rawPointTags) {
+    if (tf.values.length !== nPts) continue;
+    const cls = classifyDiscreteArray(tf, nPts);
+    if (!cls.ok) continue;
+    if (cls.isMask) {
+      const cleanName = tf.name.replace(MASK_PREFIX_RE, '').trim() || tf.name;
+      const nIdx: number[] = [];
+      for (let i = 0; i < cls.ints.length; i++) if (cls.ints[i] !== 0) nIdx.push(i);
+      if (nIdx.length > 0) {
+        groups.push({
+          category: 'NSET',
+          name: cleanName,
+          kind: 'node',
+          fieldName: null,
+          nodeIndices: nIdx,
+          count: nIdx.length,
+        });
+      }
+      continue;
+    }
+    const byId = new Map<number, number[]>();
+    for (let i = 0; i < cls.ints.length; i++) {
+      const id = cls.ints[i];
+      if (id === 0) continue;
+      let b = byId.get(id);
+      if (!b) {
+        b = [];
+        byId.set(id, b);
+      }
+      b.push(i);
+    }
+    const cat = /nset|node/i.test(tf.name) ? 'NSET' : 'PTAG';
+    for (const [id, nIdx] of Array.from(byId.entries()).sort((a, b) => a[0] - b[0])) {
+      groups.push({
+        category: cat,
+        name: `${tf.name}_${id}`,
+        kind: 'node',
+        familyId: id,
+        fieldName: tf.name,
+        nodeIndices: nIdx,
+        count: nIdx.length,
+      });
+    }
+  }
+
+  if (types && totalCells > 0) {
+    const lineIds: number[] = [];
+    const vertIds: number[] = [];
+    let has3d = false;
+    let has2d = false;
+    for (let ci = 0; ci < totalCells; ci++) {
+      const ct = Number(types[ci]);
+      if (LINE_VTK_TYPES.has(ct)) lineIds.push(ci);
+      else if (ZERO_D_VTK_TYPES.has(ct)) vertIds.push(ci);
+      else if (VOL_VTK_TYPES.has(ct)) has3d = true;
+      else has2d = true;
+    }
+    const dimsPresent = (has3d ? 1 : 0) + (has2d ? 1 : 0) + (lineIds.length > 0 ? 1 : 0) + (vertIds.length > 0 ? 1 : 0);
+    if (dimsPresent > 1) {
+      if (lineIds.length > 0 && !groups.some((g) => g.kind === 'line')) {
+        const extra = collectCellsLineAndNodes(lineIds, conn, offsets, types);
+        if (extra.lineSegments.length > 0) {
+          groups.push({
+            category: 'EDGE',
+            name: 'Lines_1D',
+            kind: 'line',
+            lineSegments: extra.lineSegments,
+            nodeIndices: extra.nodeIndices,
+            count: countVtkCells(extra.lineSegments),
+          });
+        }
+      }
+      if (vertIds.length > 0 && !groups.some((g) => g.kind === 'node')) {
+        const extra = collectCellsLineAndNodes(vertIds, conn, offsets, types);
+        if (extra.nodeIndices.length > 0) {
+          groups.push({
+            category: 'NODE',
+            name: 'Vertices_0D',
+            kind: 'node',
+            nodeIndices: extra.nodeIndices,
+            count: extra.nodeIndices.length,
+          });
+        }
+      }
+    }
+  }
+
+  const hasLine = groups.some((g) => g.kind === 'line');
+  const hasNode = groups.some((g) => g.kind === 'node');
+
+  let featLines: number[] = [];
+  let featNodes: number[] = [];
+  if (!hasLine || !hasNode) {
+    if (polys.length > 0) {
+      const fe = extractFeatureEdgesFromPolys(points, polys);
+      featLines = fe.lineSegments;
+      featNodes = fe.nodeIndices;
+    } else if (lines.length > 0 && countVtkCells(lines) <= 25000) {
+      const nSet = new Set<number>();
+      let li = 0;
+      while (li < lines.length) {
+        const nv = lines[li];
+        if (nv <= 0 || li + 1 + nv > lines.length) break;
+        for (let k = 1; k <= nv; k++) nSet.add(lines[li + k]);
+        li += 1 + nv;
+      }
+      featLines = Array.from(lines);
+      featNodes = Array.from(nSet).sort((a, b) => a - b);
+    }
+  }
+
+  if (!hasLine && featLines.length > 0) {
+    groups.push({
+      category: 'EDGE',
+      name: 'Feature_Edges',
+      kind: 'line',
+      lineSegments: featLines,
+      nodeIndices: featNodes,
+      count: countVtkCells(featLines),
+    });
+  }
+  if (!hasNode && featNodes.length > 0) {
+    groups.push({
+      category: 'NODE',
+      name: 'Feature_Nodes',
+      kind: 'node',
+      nodeIndices: featNodes,
+      count: featNodes.length,
+    });
+  }
+
+  return groups;
+}
+
 function compactSurfaceMesh(
   points: Float32Array,
   polys: Uint32Array,
   lines: Uint32Array,
-  fields: ParsedFieldInput[]
-): { points: Float32Array; polys: Uint32Array; lines: Uint32Array; uncompactedNumPoints: number | null } {
+  fields: ParsedFieldInput[],
+  groups?: FwbGroupMeta[]
+): {
+  points: Float32Array;
+  polys: Uint32Array;
+  lines: Uint32Array;
+  groups: FwbGroupMeta[] | undefined;
+  uncompactedNumPoints: number | null;
+} {
   const numTotalPoints = Math.floor(points.length / 3);
   if (numTotalPoints === 0 || (polys.length === 0 && lines.length === 0)) {
-    return { points, polys, lines, uncompactedNumPoints: null };
+    return { points, polys, lines, groups, uncompactedNumPoints: null };
   }
 
   const remap = new Int32Array(numTotalPoints);
@@ -952,8 +1546,30 @@ function compactSurfaceMesh(
     i += 1 + n;
   }
 
+  if (groups) {
+    for (const g of groups) {
+      if (g.nodeIndices) {
+        for (const v of g.nodeIndices) {
+          if (v >= 0 && v < numTotalPoints && remap[v] === -1) remap[v] = usedCount++;
+        }
+      }
+      if (g.lineSegments) {
+        let lp = 0;
+        while (lp < g.lineSegments.length) {
+          const n = g.lineSegments[lp];
+          if (n <= 0 || lp + n >= g.lineSegments.length) break;
+          for (let k = 1; k <= n; k++) {
+            const v = g.lineSegments[lp + k];
+            if (v >= 0 && v < numTotalPoints && remap[v] === -1) remap[v] = usedCount++;
+          }
+          lp += 1 + n;
+        }
+      }
+    }
+  }
+
   if (usedCount === 0 || usedCount >= Math.floor(numTotalPoints * 0.85)) {
-    return { points, polys, lines, uncompactedNumPoints: null };
+    return { points, polys, lines, groups, uncompactedNumPoints: null };
   }
 
   const usedSrc = new Uint32Array(usedCount);
@@ -1020,10 +1636,45 @@ function compactSurfaceMesh(
     fields[fi] = { ...f, data: compactData };
   }
 
+  const remappedGroups = groups?.map((g) => {
+    const out: FwbGroupMeta = { ...g };
+    if (g.nodeIndices) {
+      const nOut: number[] = [];
+      for (const v of g.nodeIndices) {
+        if (v >= 0 && v < numTotalPoints && remap[v] >= 0) nOut.push(remap[v]);
+      }
+      out.nodeIndices = nOut;
+    }
+    if (g.lineSegments) {
+      const lOut: number[] = [];
+      let lp = 0;
+      while (lp < g.lineSegments.length) {
+        const n = g.lineSegments[lp];
+        if (n <= 0 || lp + n >= g.lineSegments.length) break;
+        let ok = true;
+        for (let k = 1; k <= n; k++) {
+          const v = g.lineSegments[lp + k];
+          if (v < 0 || v >= numTotalPoints || remap[v] < 0) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          lOut.push(n);
+          for (let k = 1; k <= n; k++) lOut.push(remap[g.lineSegments[lp + k]]);
+        }
+        lp += 1 + n;
+      }
+      out.lineSegments = lOut;
+    }
+    return out;
+  });
+
   return {
     points: compPts,
     polys: compPolys,
     lines: compLines,
+    groups: remappedGroups,
     uncompactedNumPoints: numTotalPoints,
   };
 }
@@ -1139,15 +1790,19 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
 
   const pointChunks: Float32Array[] = [];
   const cellChunks: FlatCellChunk[] = [];
+  const pieceCellRanges: Array<{ name: string; start: number; end: number }> = [];
   let pointOffset = 0;
+  let runningCells = 0;
 
-  for (const piece of pieces) {
+  for (let pidx = 0; pidx < pieces.length; pidx++) {
+    const piece = pieces[pidx];
     const ptsNode = findChild(piece, 'Points');
     const ptsDa = ptsNode ? findChild(ptsNode, 'DataArray') : undefined;
     if (!ptsDa) throw new Error('Missing <Points><DataArray>');
     const ptsParsed = parseXmlDataArray(ptsDa, appended, littleEndian, headerType, compressor);
     const pts = toFloat32Array(ptsParsed.values);
     pointChunks.push(pts);
+    const pieceStart = runningCells;
 
     if (container.tag === 'UnstructuredGrid') {
       const cellsNode = findChild(piece, 'Cells');
@@ -1160,6 +1815,7 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
       const offsets = parseXmlDataArray(byName.offsets, appended, littleEndian, headerType, compressor).values;
       const types = parseXmlDataArray(byName.types, appended, littleEndian, headerType, compressor).values;
       cellChunks.push({ conn, offsets, types, pointOffset, defaultType: 10 });
+      runningCells += offsets.length;
     } else if (container.tag === 'PolyData') {
       const sections: Array<[string, number]> = [
         ['Polys', 7],
@@ -1179,8 +1835,10 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
         if (offsets.length === 0) continue;
         const conn = parseXmlDataArray(byName.connectivity, appended, littleEndian, headerType, compressor).values;
         cellChunks.push({ conn, offsets, types: null, pointOffset, defaultType: ctype });
+        runningCells += offsets.length;
       }
     }
+    pieceCellRanges.push({ name: `Piece_${pidx}`, start: pieceStart, end: runningCells });
     pointOffset += Math.floor(pts.length / 3);
   }
 
@@ -1207,6 +1865,8 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
     );
 
   const fields: ParsedFieldInput[] = [];
+  const rawPointTags: RawTagField[] = [];
+  const rawCellTags: RawTagField[] = [];
   const warnings: string[] = [];
   if (pieces.length > 1) {
     warnings.push(`Merged ${pieces.length} VTK XML pieces; fields loaded from first piece.`);
@@ -1217,6 +1877,12 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
     for (const da of findChildren(pd, 'DataArray')) {
       const name = da.attrs.Name ?? 'PointScalar';
       const parsed = parseXmlDataArray(da, appended, littleEndian, headerType, compressor);
+      rawPointTags.push({
+        name,
+        values: parsed.values,
+        numComponents: parsed.numComponents,
+        isIntegerDtype: isIntegerTypedArray(parsed.values),
+      });
       fields.push({
         name,
         association: 'point',
@@ -1234,6 +1900,12 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
     for (const da of findChildren(cd, 'DataArray')) {
       const name = da.attrs.Name ?? 'CellScalar';
       const parsed = parseXmlDataArray(da, appended, littleEndian, headerType, compressor);
+      rawCellTags.push({
+        name,
+        values: parsed.values,
+        numComponents: parsed.numComponents,
+        isIntegerDtype: isIntegerTypedArray(parsed.values),
+      });
       const rawArr = toFloat32Array(parsed.values);
       const nc = parsed.numComponents;
       let finalArr = rawArr;
@@ -1259,7 +1931,20 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
     }
   }
 
-  const compacted = compactSurfaceMesh(mergedPoints, polys, lines, fields);
+  const rawXmlGroups = extractVtkStyleGroupsTs(
+    mergedPoints,
+    mergedCells.conn,
+    mergedCells.offsets,
+    mergedCells.types,
+    mergedCells.totalCells,
+    surfaceToCell,
+    polys,
+    lines,
+    rawPointTags,
+    rawCellTags,
+    pieceCellRanges.length > 1 ? pieceCellRanges : undefined
+  );
+  const compacted = compactSurfaceMesh(mergedPoints, polys, lines, fields, rawXmlGroups);
   maybeAddVonMises(fields, warnings);
 
   const format = sourcePath.toLowerCase().endsWith('.vtp') ? 'vtp' : 'vtu';
@@ -1283,6 +1968,7 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
     sourcePath,
     format,
     solverHint: 'vtk',
+    groups: compacted.groups,
     warnings,
     timesteps: [ts],
   };
@@ -1474,7 +2160,33 @@ export function parseLegacyVtk(raw: Uint8Array, sourcePath: string): ParsedDatas
     return f;
   });
 
-  const compacted = compactSurfaceMesh(points, polys, lines, remappedFields);
+  const flatConnArr: number[] = [];
+  const flatOffsetsArr: number[] = [];
+  const flatTypesArr: number[] = [];
+  for (const c of allCells) {
+    for (const v of c.nodes) flatConnArr.push(v);
+    flatOffsetsArr.push(flatConnArr.length);
+    flatTypesArr.push(c.type);
+  }
+  const rawLegacyPtTags: RawTagField[] = fields
+    .filter((f) => f.association === 'point')
+    .map((f) => ({ name: f.name, values: f.data, numComponents: f.numComponents, isIntegerDtype: false }));
+  const rawLegacyCellTags: RawTagField[] = fields
+    .filter((f) => f.association === 'cell')
+    .map((f) => ({ name: f.name, values: f.data, numComponents: f.numComponents, isIntegerDtype: false }));
+  const rawLegacyGroups = extractVtkStyleGroupsTs(
+    points,
+    new Int32Array(flatConnArr),
+    new Int32Array(flatOffsetsArr),
+    new Uint8Array(flatTypesArr),
+    allCells.length,
+    surfaceToCell,
+    polys,
+    lines,
+    rawLegacyPtTags,
+    rawLegacyCellTags
+  );
+  const compacted = compactSurfaceMesh(points, polys, lines, remappedFields, rawLegacyGroups);
 
   const warnings: string[] = [];
   maybeAddVonMises(remappedFields, warnings);
@@ -1483,6 +2195,7 @@ export function parseLegacyVtk(raw: Uint8Array, sourcePath: string): ParsedDatas
     sourcePath,
     format: 'vtk',
     solverHint: 'vtk',
+    groups: compacted.groups,
     warnings,
     timesteps: [
       {
@@ -1589,6 +2302,92 @@ export function mergeParsedTimesteps(parts: ParsedTimestepInput[]): ParsedTimest
     cellTypesSummary: summary,
     fields: mergedFields,
   };
+}
+
+export function mergeParsedGroups(
+  pieces: Array<{ ts: ParsedTimestepInput; groups?: FwbGroupMeta[]; label?: string }>
+): FwbGroupMeta[] {
+  if (pieces.length === 0) return [];
+  if (pieces.length === 1) return pieces[0].groups ?? [];
+
+  const mergedMap = new Map<string, FwbGroupMeta>();
+  let ptOffset = 0;
+  let surfOffset = 0;
+
+  for (let idx = 0; idx < pieces.length; idx++) {
+    const piece = pieces[idx];
+    const ts = piece.ts;
+    const rankName = piece.label || `Rank_${idx}`;
+    const numPts = Math.floor(ts.points.length / 3);
+
+    if (ts.numSurfaceCells > 0) {
+      const sIdx: number[] = [];
+      for (let s = 0; s < ts.numSurfaceCells; s++) sIdx.push(surfOffset + s);
+      mergedMap.set(`PART|${rankName}|element`, {
+        category: 'PART',
+        name: rankName,
+        kind: 'element',
+        surfaceCellIndices: sIdx,
+        count: ts.numSurfaceCells,
+      });
+    }
+
+    for (const g of piece.groups ?? []) {
+      const cat = g.category ?? 'TAG';
+      const name = cat === 'PART' ? `${rankName}:${g.name}` : g.name;
+      const kind = g.kind ?? 'element';
+      const key = `${cat}|${name}|${kind}`;
+      let dst = mergedMap.get(key);
+      if (!dst) {
+        dst = {
+          category: cat,
+          name,
+          kind,
+          ...(g.familyId !== undefined ? { familyId: g.familyId } : {}),
+          ...(g.fieldName !== undefined ? { fieldName: g.fieldName } : {}),
+          ...(g.surfaceCellIndices ? { surfaceCellIndices: [] } : {}),
+          ...(g.nodeIndices ? { nodeIndices: [] } : {}),
+          ...(g.lineSegments ? { lineSegments: [] } : {}),
+          count: 0,
+        };
+        mergedMap.set(key, dst);
+      }
+
+      if (g.surfaceCellIndices) {
+        dst.surfaceCellIndices = dst.surfaceCellIndices ?? [];
+        for (const ci of g.surfaceCellIndices) dst.surfaceCellIndices.push(ci + surfOffset);
+      }
+      if (g.nodeIndices) {
+        dst.nodeIndices = dst.nodeIndices ?? [];
+        for (const ni of g.nodeIndices) dst.nodeIndices.push(ni + ptOffset);
+      }
+      if (g.lineSegments) {
+        dst.lineSegments = dst.lineSegments ?? [];
+        let lp = 0;
+        while (lp < g.lineSegments.length) {
+          const nv = g.lineSegments[lp];
+          if (nv <= 0 || lp + nv >= g.lineSegments.length) break;
+          dst.lineSegments.push(nv);
+          for (let k = 1; k <= nv; k++) dst.lineSegments.push(g.lineSegments[lp + k] + ptOffset);
+          lp += 1 + nv;
+        }
+      }
+
+      if (kind === 'node') {
+        dst.count = dst.nodeIndices?.length ?? 0;
+      } else if (kind === 'line') {
+        dst.count = countVtkCells(dst.lineSegments ?? []);
+      } else {
+        const sLen = dst.surfaceCellIndices?.length ?? 0;
+        dst.count = sLen > 0 ? sLen : (dst.count ?? 0) + (g.count ?? 0);
+      }
+    }
+
+    ptOffset += numPts;
+    surfOffset += ts.numSurfaceCells;
+  }
+
+  return Array.from(mergedMap.values());
 }
 
 export function parseVtkFileBuffer(raw: Uint8Array, sourcePath: string): ParsedDatasetInput {

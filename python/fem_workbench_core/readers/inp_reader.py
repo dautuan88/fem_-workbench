@@ -35,6 +35,97 @@ _EXPECTED_NODES: dict[int, int] = {
     21: 3, 22: 6, 23: 8, 24: 10, 25: 20, 26: 15,
 }
 
+# Standard Abaqus element local face corner-node indices -> canonical sorted key lookup
+_ABAQUS_FACE_NODES: dict[int, dict[str, tuple[int, ...]]] = {
+    # Hexahedron (C3D8 / C3D20)
+    12: {
+        "S1": (0, 1, 2, 3),
+        "S2": (4, 5, 6, 7),
+        "S3": (0, 1, 5, 4),
+        "S4": (1, 2, 6, 5),
+        "S5": (2, 3, 7, 6),
+        "S6": (3, 0, 4, 7),
+    },
+    # Wedge / Prism (C3D6 / C3D15)
+    13: {
+        "S1": (0, 1, 2),
+        "S2": (3, 4, 5),
+        "S3": (0, 1, 4, 3),
+        "S4": (1, 2, 5, 4),
+        "S5": (2, 0, 3, 5),
+    },
+    # Tetrahedron (C3D4 / C3D10)
+    10: {
+        "S1": (0, 1, 2),
+        "S2": (0, 1, 3),
+        "S3": (1, 2, 3),
+        "S4": (2, 0, 3),
+    },
+    # Pyramid (C3D5)
+    14: {
+        "S1": (0, 1, 2, 3),
+        "S2": (0, 1, 4),
+        "S3": (1, 2, 4),
+        "S4": (2, 3, 4),
+        "S5": (3, 0, 4),
+    },
+}
+_ABAQUS_FACE_NODES[25] = _ABAQUS_FACE_NODES[12]
+_ABAQUS_FACE_NODES[26] = _ABAQUS_FACE_NODES[13]
+_ABAQUS_FACE_NODES[24] = _ABAQUS_FACE_NODES[10]
+
+
+def map_abaqus_element_faces_to_surface(
+    all_cells: list[tuple[int, np.ndarray]],
+    polys: np.ndarray,
+    raw_surfaces: dict[str, list[tuple[int, str] | list[Any]]],
+) -> dict[str, list[int]]:
+    """Map Abaqus (cell_idx, S1..S6/SPOS) pairs onto exact outer surface polygon indices."""
+    if len(polys) == 0 or not raw_surfaces:
+        return {}
+
+    poly_face_lookup: dict[tuple[int, ...], list[int]] = {}
+    p_ptr = 0
+    s_idx = 0
+    p_arr = np.asarray(polys, dtype=np.int64)
+    while p_ptr < len(p_arr):
+        nv = int(p_arr[p_ptr])
+        if nv <= 0 or p_ptr + 1 + nv > len(p_arr):
+            break
+        key = tuple(sorted(int(v) for v in p_arr[p_ptr + 1 : p_ptr + 1 + nv]))
+        poly_face_lookup.setdefault(key, []).append(s_idx)
+        p_ptr += 1 + nv
+        s_idx += 1
+
+    out: dict[str, list[int]] = {}
+    for sname, pairs in raw_surfaces.items():
+        matched: set[int] = set()
+        for pair in pairs:
+            ci = int(pair[0])
+            ftok = str(pair[1]).strip().upper()
+            if ftok.startswith("FACE") and ftok[4:].isdigit():
+                ftok = f"S{ftok[4:]}"
+            if ci < 0 or ci >= len(all_cells):
+                continue
+            vtype, nodes = all_cells[ci]
+            face_tbl = _ABAQUS_FACE_NODES.get(vtype)
+            if face_tbl and ftok in face_tbl:
+                loc = face_tbl[ftok]
+                if max(loc) < len(nodes):
+                    fkey = tuple(sorted(int(nodes[k]) for k in loc))
+                    matched.update(poly_face_lookup.get(fkey, ()))
+            elif vtype in (5, 9, 22, 23):
+                nc = 3 if vtype in (5, 22) else 4
+                fkey = tuple(sorted(int(v) for v in nodes[:nc]))
+                matched.update(poly_face_lookup.get(fkey, ()))
+            elif not ftok and face_tbl:
+                for loc in face_tbl.values():
+                    if max(loc) < len(nodes):
+                        fkey = tuple(sorted(int(nodes[k]) for k in loc))
+                        matched.update(poly_face_lookup.get(fkey, ()))
+        out[sname] = sorted(matched)
+    return out
+
 
 def _parse_keyword_line(line: str) -> tuple[str, dict[str, str]]:
     parts = [p.strip() for p in line[1:].split(",") if p.strip()]
@@ -123,6 +214,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
         "elements": [],    # (eid, vtype, [nids], elset_name)
         "nsets": {},
         "elsets": {},
+        "surfaces": {},    # surf_name -> (type, [(ref, face_tok), ...])
     }
 
     instances: list[dict[str, Any]] = []
@@ -147,7 +239,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
 
         if kw == "PART":
             current_part_name = params.get("NAME", "PART_1")
-            parts.setdefault(current_part_name, {"nodes": {}, "elements": [], "nsets": {}, "elsets": {}})
+            parts.setdefault(current_part_name, {"nodes": {}, "elements": [], "nsets": {}, "elsets": {}, "surfaces": {}})
             continue
         if kw == "END PART":
             current_part_name = "__GLOBAL__"
@@ -155,7 +247,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
         if kw == "ASSEMBLY":
             in_assembly = True
             current_part_name = "__ASSEMBLY__"
-            parts.setdefault(current_part_name, {"nodes": {}, "elements": [], "nsets": {}, "elsets": {}})
+            parts.setdefault(current_part_name, {"nodes": {}, "elements": [], "nsets": {}, "elsets": {}, "surfaces": {}})
             continue
         if kw == "END ASSEMBLY":
             in_assembly = False
@@ -242,6 +334,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
         if kw in ("NSET", "ELSET"):
             set_name = params.get(kw, "SET")
             is_gen = "GENERATE" in params
+            inst_ref = params.get("INSTANCE", "").strip()
             target = parts[current_part_name]
             bucket = target["nsets"] if kw == "NSET" else target["elsets"]
             s = bucket.setdefault(set_name, set())
@@ -255,11 +348,33 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                     start_id = int(tokens[0])
                     end_id = int(tokens[1])
                     step = int(tokens[2]) if len(tokens) >= 3 else 1
-                    s.update(range(start_id, end_id + 1, max(1, step)))
+                    ids_iter = range(start_id, end_id + 1, max(1, step))
+                    if inst_ref:
+                        s.update(f"{inst_ref.upper()}.{val}" for val in ids_iter)
+                    else:
+                        s.update(ids_iter)
                 else:
                     for tok in tokens:
                         if tok.isdigit():
-                            s.add(int(tok))
+                            s.add(f"{inst_ref.upper()}.{tok}" if inst_ref else int(tok))
+                        elif inst_ref and "." not in tok:
+                            s.add(f"{inst_ref.upper()}.{tok.upper()}")
+            continue
+
+        if kw == "SURFACE":
+            surf_name = params.get("NAME", "SURFACE")
+            surf_type = params.get("TYPE", "ELEMENT").upper()
+            target = parts[current_part_name]
+            entries: list[tuple[str, str]] = []
+            while i < n_lines and not lines[i].strip().startswith("*"):
+                dl = lines[i].strip()
+                i += 1
+                if not dl or dl.startswith("**"):
+                    continue
+                toks = [x.strip() for x in dl.rstrip(",").split(",") if x.strip()]
+                if toks:
+                    entries.append((toks[0], toks[1] if len(toks) > 1 else ""))
+            target.setdefault("surfaces", {})[surf_name] = (surf_type, entries)
             continue
 
         if kw == "MATERIAL":
@@ -320,23 +435,26 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
     groups: list[dict[str, Any]] = []
     node_lookup: dict[str, int] = {}
     nset_lookup: dict[str, list[int]] = {}
+    elset_lookup: dict[str, list[int]] = {}
+    elem_id_lookup: dict[str, int] = {}
     group_elem_indices: dict[tuple[str, str], set[int]] = {}
+    raw_elem_surfaces: dict[str, list[tuple[int, str]]] = {}
 
     def add_mesh_block(part_data: dict[str, Any], part_idx: int, inst_label: str, trans: tuple[float, float, float] = (0, 0, 0), rot: Any = None) -> None:
         nonlocal all_pts_chunks
         nodes_dict: dict[int, list[float]] = part_data["nodes"]
-        if not nodes_dict:
-            return
-        pt_offset = sum(len(c) for c in all_pts_chunks)
-        sorted_nids = sorted(nodes_dict.keys())
-        nid_to_idx = {nid: pt_offset + idx for idx, nid in enumerate(sorted_nids)}
-        coords = np.array([nodes_dict[nid] for nid in sorted_nids], dtype=np.float64)
-        coords = _apply_instance_transform(coords, trans, rot)
-        all_pts_chunks.append(coords.astype(np.float32))
-        for nid, gidx in nid_to_idx.items():
-            if inst_label:
-                node_lookup[f"{inst_label.upper()}.{nid}"] = gidx
-            node_lookup.setdefault(str(nid), gidx)
+        nid_to_idx: dict[int, int] = {}
+        if nodes_dict:
+            pt_offset = sum(len(c) for c in all_pts_chunks)
+            sorted_nids = sorted(nodes_dict.keys())
+            nid_to_idx = {nid: pt_offset + idx for idx, nid in enumerate(sorted_nids)}
+            coords = np.array([nodes_dict[nid] for nid in sorted_nids], dtype=np.float64)
+            coords = _apply_instance_transform(coords, trans, rot)
+            all_pts_chunks.append(coords.astype(np.float32))
+            for nid, gidx in nid_to_idx.items():
+                if inst_label:
+                    node_lookup[f"{inst_label.upper()}.{nid}"] = gidx
+                node_lookup.setdefault(str(nid), gidx)
 
         eid_to_elset_names: dict[int, list[str]] = {}
         eid_to_elset_id: dict[int, int] = {}
@@ -355,40 +473,115 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                 )
             es_id = elset_name_to_id[full_name]
             for eid in eids:
-                eid_to_elset_id[eid] = es_id
-                eid_to_elset_names.setdefault(eid, []).append(full_name)
+                if isinstance(eid, int):
+                    eid_to_elset_id[eid] = es_id
+                    eid_to_elset_names.setdefault(eid, []).append(full_name)
+                elif isinstance(eid, str) and eid in elem_id_lookup:
+                    cidx = elem_id_lookup[eid]
+                    group_elem_indices.setdefault(("ELSET", full_name), set()).add(cidx)
+                    elset_lookup.setdefault(full_name.upper(), []).append(cidx)
+                    elset_lookup.setdefault(es_name.upper(), []).append(cidx)
 
         for nset_name, nid_set in part_data["nsets"].items():
             full_ns = f"{inst_label}:{nset_name}" if inst_label else nset_name
-            g_indices = [nid_to_idx[nid] for nid in sorted(nid_set) if nid in nid_to_idx]
-            groups.append(
-                {
-                    "category": "NSET",
-                    "name": full_ns,
-                    "kind": "node",
-                    "fieldName": None,
-                    "nodeIndices": g_indices,
-                    "count": len(g_indices),
-                }
-            )
+            g_indices_set: set[int] = set()
+            for ref_n in nid_set:
+                if isinstance(ref_n, int):
+                    if ref_n in nid_to_idx:
+                        g_indices_set.add(nid_to_idx[ref_n])
+                    elif str(ref_n) in node_lookup:
+                        g_indices_set.add(node_lookup[str(ref_n)])
+                elif isinstance(ref_n, str):
+                    if ref_n in node_lookup:
+                        g_indices_set.add(node_lookup[ref_n])
+                    elif ref_n in nset_lookup:
+                        g_indices_set.update(nset_lookup[ref_n])
+            g_indices = sorted(g_indices_set)
+            if g_indices:
+                groups.append(
+                    {
+                        "category": "NSET",
+                        "name": full_ns,
+                        "kind": "node",
+                        "fieldName": None,
+                        "nodeIndices": g_indices,
+                        "count": len(g_indices),
+                    }
+                )
             if inst_label:
                 nset_lookup[f"{inst_label.upper()}.{nset_name.upper()}"] = g_indices
                 nset_lookup[f"{inst_label.upper()}:{nset_name.upper()}"] = g_indices
             nset_lookup.setdefault(nset_name.upper(), []).extend(g_indices)
 
+        local_eid_to_cell: dict[int, int] = {}
         for eid, vtype, nids, inline_es in part_data["elements"]:
             if not all(nid in nid_to_idx for nid in nids):
                 continue
             mapped = np.array([nid_to_idx[nid] for nid in nids], dtype=np.int64)
             cell_idx = len(all_cells)
             all_cells.append((vtype, mapped))
+            local_eid_to_cell[eid] = cell_idx
+            elem_id_lookup.setdefault(str(eid), cell_idx)
+            if inst_label:
+                elem_id_lookup[f"{inst_label.upper()}.{eid}"] = cell_idx
             for es_full in eid_to_elset_names.get(eid, ()):
                 group_elem_indices.setdefault(("ELSET", es_full), set()).add(cell_idx)
+                elset_lookup.setdefault(es_full.upper(), []).append(cell_idx)
+                short_es = es_full.split(":")[-1].upper()
+                if inst_label:
+                    elset_lookup.setdefault(f"{inst_label.upper()}.{short_es}", []).append(cell_idx)
+                else:
+                    elset_lookup.setdefault(short_es, []).append(cell_idx)
             es_id = eid_to_elset_id.get(eid, 0)
             if inst_label:
                 group_elem_indices.setdefault(("PART", inst_label), set()).add(cell_idx)
             cell_elset_ids.append(es_id)
             cell_part_ids.append(part_idx)
+
+        for sname, (stype, sentries) in (part_data.get("surfaces") or {}).items():
+            full_sn = f"{inst_label}:{sname}" if inst_label and inst_label != "ASSEMBLY" else sname
+            if stype == "NODE":
+                s_nodes: set[int] = set()
+                for ref, _ in sentries:
+                    rk = f"{inst_label.upper()}.{ref.upper()}" if inst_label else ref.upper()
+                    if rk in nset_lookup:
+                        s_nodes.update(nset_lookup[rk])
+                    elif ref.upper() in nset_lookup:
+                        s_nodes.update(nset_lookup[ref.upper()])
+                    elif ref.isdigit() and int(ref) in nid_to_idx:
+                        s_nodes.add(nid_to_idx[int(ref)])
+                    elif ref.upper() in node_lookup:
+                        s_nodes.add(node_lookup[ref.upper()])
+                if s_nodes:
+                    groups.append(
+                        {
+                            "category": "SURFACE",
+                            "name": full_sn,
+                            "kind": "node",
+                            "fieldName": None,
+                            "nodeIndices": sorted(s_nodes),
+                            "count": len(s_nodes),
+                        }
+                    )
+            else:
+                pairs: list[tuple[int, str]] = []
+                for ref, ftok in sentries:
+                    rk = f"{inst_label.upper()}.{ref.upper()}" if inst_label else ref.upper()
+                    ru = ref.upper()
+                    cids = (
+                        [local_eid_to_cell[int(ref)]]
+                        if ref.isdigit() and int(ref) in local_eid_to_cell
+                        else [elem_id_lookup[ru]]
+                        if ru in elem_id_lookup
+                        else elset_lookup.get(rk)
+                        or elset_lookup.get(f"{inst_label}:{ref}".upper() if inst_label else ru)
+                        or elset_lookup.get(ru)
+                        or []
+                    )
+                    for ci in cids:
+                        pairs.append((ci, ftok))
+                if pairs:
+                    raw_elem_surfaces.setdefault(full_sn, []).extend(pairs)
 
     if instances:
         for idx, inst in enumerate(instances, start=1):
@@ -403,9 +596,11 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                         "fieldName": "Abaqus_Part",
                     }
                 )
-    if parts["__GLOBAL__"]["nodes"]:
+    if any(parts["__GLOBAL__"][k] for k in ("nodes", "elements", "nsets", "elsets", "surfaces")):
         add_mesh_block(parts["__GLOBAL__"], 0, "")
-    if "__ASSEMBLY__" in parts and parts["__ASSEMBLY__"]["nodes"]:
+    if "__ASSEMBLY__" in parts and any(
+        parts["__ASSEMBLY__"][k] for k in ("nodes", "elements", "nsets", "elsets", "surfaces")
+    ):
         add_mesh_block(parts["__ASSEMBLY__"], 0, "ASSEMBLY")
 
     pts = np.vstack(all_pts_chunks) if all_pts_chunks else np.zeros((0, 3), dtype=np.float32)
@@ -468,6 +663,20 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
             cset = group_elem_indices.get((cat, grp["name"]))
             if cset:
                 grp.update(extract_cell_group_extras(all_cells, surf_to_cell, surf_vol_partners, cset))
+
+    if raw_elem_surfaces:
+        surf_map = map_abaqus_element_faces_to_surface(all_cells, polys, raw_elem_surfaces)
+        for sname, s_idx in surf_map.items():
+            if s_idx:
+                groups.append(
+                    {
+                        "category": "SURFACE",
+                        "name": sname,
+                        "kind": "element",
+                        "surfaceCellIndices": s_idx,
+                        "count": len(s_idx),
+                    }
+                )
 
     q_res = compute_element_qualities(pts, all_cells)
     sicn_raw = np.asarray(q_res["sicn"], dtype=np.float32)

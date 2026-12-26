@@ -16,6 +16,7 @@ import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
 import {
   computeVonMisesFromBuffer,
   extractSurfaceAndWireframe,
+  mergeParsedGroups,
   mergeParsedTimesteps,
   parseVtkFileBuffer,
 } from '../src/parsers/vtkParser.js';
@@ -976,4 +977,62 @@ test('REX regression (v0.1.4): ParaView Rainbow RGB stops and multi-group + thre
 
   const touching = findSurfaceCellsTouchingNodes(polys, [4]);
   assert.deepEqual(Array.from(touching).sort(), [2, 3]);
+});
+
+test('REX regression (v0.1.5): Pure-TS VTU/PVTU extracts & merges Node+Element+Line groups with compaction', () => {
+  // Include 6 unused interior vertices (points 9..14) so vertex compaction (<85%) genuinely runs
+  const taggedVtu = `<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="16" NumberOfCells="3">
+      <Points>
+        <DataArray type="Float32" NumberOfComponents="3" format="ascii">
+          0 0 0  1 0 0  1 1 0  0 1 0  0 0 1  1 0 1  1 1 1  0 1 1
+          0.5 0.5 0.5  5 5 5  9 9 9  9 9 9  9 9 9  9 9 9  9 9 9  9 9 9
+        </DataArray>
+      </Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7  0 1 2 3 4 5 6 8  0 1</DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">8 16 18</DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">12 12 3</DataArray>
+      </Cells>
+      <PointData>
+        <DataArray type="Int32" Name="NSET_LOAD" format="ascii">0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0</DataArray>
+      </PointData>
+      <CellData>
+        <DataArray type="Int32" Name="CellEntityIds" format="ascii">10 10 30</DataArray>
+      </CellData>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>`;
+  const parsed = parseVtkFileBuffer(Buffer.from(taggedVtu, 'utf8'), 'sample_tagged.vtu');
+  assert.ok((parsed.timesteps[0].metadata?.uncompactedNumPoints ?? 0) === 16, 'Expected vertex compaction to trigger');
+  const groups = parsed.groups ?? [];
+  const nset = groups.find((g) => g.name === 'LOAD');
+  const line = groups.find((g) => g.name === 'CellEntityIds_30');
+  const elem = groups.find((g) => g.name === 'CellEntityIds_10');
+  assert.ok(nset && nset.kind === 'node' && nset.nodeIndices?.length === 1);
+  const remappedNodeIdx = nset.nodeIndices![0];
+  assert.equal(parsed.timesteps[0].points[remappedNodeIdx * 3], 5);
+  assert.ok(line && line.kind === 'line' && line.lineSegments?.length === 3 && line.count === 1);
+  assert.ok(elem && elem.kind === 'element' && (elem.surfaceCellIndices?.length ?? 0) > 0);
+
+  // Multi-rank PVTU group merger must shift piece 1 surface/point indices and emit Rank/Piece PART groups
+  const mergedGrps = mergeParsedGroups([
+    { ts: parsed.timesteps[0], groups: parsed.groups, label: 'rank_0' },
+    { ts: parsed.timesteps[0], groups: parsed.groups, label: 'rank_1' },
+  ]);
+  const r0 = mergedGrps.find((g) => g.category === 'PART' && g.name === 'rank_0');
+  const r1 = mergedGrps.find((g) => g.category === 'PART' && g.name === 'rank_1');
+  const mergedNset = mergedGrps.find((g) => g.name === 'LOAD');
+  assert.ok(r0 && r1 && r1.surfaceCellIndices![0] === parsed.timesteps[0].numSurfaceCells);
+  assert.equal(mergedNset?.nodeIndices?.length, 2);
+
+  // Cantilever VTU (zero explicit tags) exposes compact Feature_Edges + Feature_Nodes without bloat Exterior_Surface
+  const cantBytes = fs.readFileSync(path.join(process.cwd(), 'examples', 'cantilever_beam.vtu'));
+  const cantParsed = parseVtkFileBuffer(cantBytes, 'cantilever_beam.vtu');
+  const cantGroups = cantParsed.groups ?? [];
+  assert.equal(cantGroups.some((g) => g.name === 'Exterior_Surface'), false);
+  assert.equal(cantGroups.some((g) => g.kind === 'line'), true);
+  assert.equal(cantGroups.some((g) => g.kind === 'node'), true);
 });

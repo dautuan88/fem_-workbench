@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.5] - 2026-12-26
+
+### Fixed (Live VS Code Axis Rotation & Cross-Format Group Multi-Selection)
+- **ViewCube Axis Presets (`+X`, `-X`, `+Y`, `-Y`, `+Z`, `-Z`, `Iso [6]`, `Axes`, `Exit Focus [H]`)**: Decoupled HUD controls from the `#viewport` WebGL interactor container (`.fw-viewport-stage`) so `vtkRenderWindowInteractor`'s `setPointerCapture` no longer hijacks mouse clicks on ViewCube buttons; upgraded `setCameraPreset()` with visible-prop bounds, `orthogonalizeViewUp()`, automatic camera framing/clipping, orientation triad sync, and real-mouse CDP click tests in Chrome E2E.
+- **Multi-Select Element + 1D Line + Node Groups Across All Formats (`.vtu`, `.vtp`, `.vtk`, `.pvtu`, `.pvd`, `.xdmf`, `.bp`, `.inp`, `.odb`, `.med`/`.rmed`)**:
+  - Added unified discrete tag/mask & topological group extraction (`groups.py`, Pure-TS `vtkParser.ts`) covering `CellData` tags (`CellEntityIds`, `gmsh:physical`, `MaterialId`, `ELSET_*`, 1D Line/Edge tags), `PointData` node sets (`NSET_*`, `NodeMarkers`, integer tags), multi-rank `.pvtu` & `<Piece>` merging (`PART`), PVD propagation, and fallback `Feature_Edges` / `Feature_Nodes` + vertex-compaction index remapping.
+  - Added Abaqus `.inp` `*SURFACE, TYPE=ELEMENT` & `TYPE=NODE` parsing with local face (`S1`..`S6` / `SPOS`) polygon resolution (`inp_reader.py`), pure 0D `POI1` node-group classification (`surface.py`), and an official `abaqus python` (`odbAccess`) reader bridge (`odb_reader.py` + `femWorkbench.abaqusPath`) with sibling `.inp`/`.vtu` companion discovery (`proprietary_diag.py`).
+  - Hardened Webview multi-selection when Volume Slice is active and added fallback node-cloud + status feedback for pure interior 3D element groups.
+
 ## [0.1.4] - 2026-12-26
 
 ### Fixed (Live VS Code UX & Rendering Audit)

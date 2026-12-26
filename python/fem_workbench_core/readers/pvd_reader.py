@@ -32,12 +32,15 @@ def read_pvd(path: str | Path, include_volume: bool = True) -> FemDataset:
     entries.sort(key=lambda item: item[0])
     timesteps: list[FemTimeStep] = []
     warnings: list[str] = []
+    pvd_groups: list[dict] = []
 
     for idx, (tval, target) in enumerate(entries):
         if not target.exists():
             warnings.append(f"Missing referenced timestep file: {target}")
             continue
         sub = read_vtk_file(target, include_volume=include_volume)
+        if sub.groups and not pvd_groups:
+            pvd_groups = sub.groups
         for ts in sub.timesteps:
             has_phys = any(not k.startswith("vtk") for k in ts.fields)
             # DOLFINx VTKFile emits write_mesh() then write_function() at the same timestep; supersede field-less duplicate
@@ -65,6 +68,7 @@ def read_pvd(path: str | Path, include_volume: bool = True) -> FemDataset:
         source_path=str(p),
         format_name="pvd",
         solver_hint="fenicsx",
+        groups=pvd_groups,
         timesteps=timesteps,
         warnings=warnings,
     )

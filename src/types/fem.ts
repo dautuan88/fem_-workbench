@@ -112,13 +112,7 @@ export interface ParsedDatasetInput {
   format: string;
   solverHint: SolverHint;
   coordinateSystem?: string;
-  groups?: Array<{
-    category?: string;
-    name: string;
-    familyId?: number;
-    groupNames?: string[];
-    fieldName?: string | null;
-  }>;
+  groups?: FwbGroupMeta[];
   warnings?: string[];
   metadata?: Record<string, unknown>;
   timesteps: ParsedTimestepInput[];

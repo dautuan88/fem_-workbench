@@ -950,6 +950,8 @@ class FemWebviewApp {
         this.setCameraPreset('z');
       } else if (k === '6') {
         this.setCameraPreset('iso');
+      } else if (k === '7') {
+        this.setCameraPreset('-z');
       } else if (ev.key === 'Escape') {
         if (this.probeEnabled) document.getElementById('btn-probe')?.click();
         if (this.measureEnabled) document.getElementById('btn-measure')?.click();
@@ -1222,15 +1224,23 @@ class FemWebviewApp {
       this.playBounce = this.elTimeBounce.checked;
     });
 
+    const viewcubeEl = document.getElementById('viewcube');
+    for (const evtName of ['pointerdown', 'mousedown']) {
+      viewcubeEl?.addEventListener(evtName, (ev) => ev.stopPropagation());
+      this.elBtnExitFocus.addEventListener(evtName, (ev) => ev.stopPropagation());
+    }
+
     document.querySelectorAll('.cam-preset').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
         const view = (btn as HTMLElement).dataset.view ?? 'iso';
         this.setCameraPreset(view);
       });
     });
 
     const btnAxes = document.getElementById('btn-axes')!;
-    btnAxes.addEventListener('click', () => {
+    btnAxes.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       this.axesEnabled = !this.axesEnabled;
       btnAxes.classList.toggle('active', this.axesEnabled);
       this.orientationWidget?.setEnabled(this.axesEnabled);
@@ -2535,19 +2545,39 @@ class FemWebviewApp {
     });
   }
 
+  private computeWarpedPoints(activePayload: DecodedFwbPayload, ts: FwbTimestepMeta): Float32Array {
+    const basePts = activePayload.sliceFloat32(ts.pointsBuffer);
+    if (!this.deformEnabled || !this.deformFieldName) return basePts;
+    const df = this.getCombinedFields(ts).find((f) => f.name === this.deformFieldName);
+    if (!df || df.numTuples !== ts.numPoints) return basePts;
+    const dArr = this.getFieldData(activePayload, df);
+    const warped = new Float32Array(basePts.length);
+    const nc = df.numComponents;
+    const harmonicMult = this.warpHarmonicEnabled ? Math.sin(this.harmonicPhase) : 1.0;
+    const effScale = this.deformScale * harmonicMult;
+    for (let i = 0; i < ts.numPoints; i++) {
+      warped[i * 3] = basePts[i * 3] + effScale * (dArr[i * nc] ?? 0);
+      warped[i * 3 + 1] = basePts[i * 3 + 1] + effScale * (dArr[i * nc + 1] ?? 0);
+      warped[i * 3 + 2] = basePts[i * 3 + 2] + effScale * (nc >= 3 ? dArr[i * nc + 2] ?? 0 : 0);
+    }
+    return warped;
+  }
+
   private computeSelectedGroupMasks(
     activePayload: DecodedFwbPayload,
     ts: FwbTimestepMeta,
-    polys: Uint32Array
+    polys: Uint32Array,
+    isVolumeSlice: boolean
   ): {
     allowedCells: Set<number> | null;
     highlightedNodes: Set<number>;
     highlightedLineSegs: number[];
+    interiorElementFallback: boolean;
   } {
     const highlightedNodes = new Set<number>();
     const highlightedLineSegs: number[] = [];
     if (this.selectedGroupKeys.size === 0) {
-      return { allowedCells: null, highlightedNodes, highlightedLineSegs };
+      return { allowedCells: null, highlightedNodes, highlightedLineSegs, interiorElementFallback: false };
     }
 
     let filterCellsActive = false;
@@ -2563,6 +2593,7 @@ class FemWebviewApp {
     };
 
     const nodeSetForIsolation = new Set<number>();
+    const fallbackElemNodes = new Set<number>();
     for (const key of this.selectedGroupKeys) {
       const g = this.groupMetaByKey.get(key);
       if (!g) continue;
@@ -2571,8 +2602,12 @@ class FemWebviewApp {
       }
       if (g.nodeIndices && g.nodeIndices.length > 0) {
         for (const nid of g.nodeIndices) {
-          highlightedNodes.add(nid);
-          if (g.kind === 'node') nodeSetForIsolation.add(nid);
+          if (g.kind === 'element') {
+            fallbackElemNodes.add(nid);
+          } else {
+            highlightedNodes.add(nid);
+            if (g.kind === 'node') nodeSetForIsolation.add(nid);
+          }
         }
       } else if (g.kind === 'node' && g.fieldName) {
         const arr = getScalarField(g.fieldName);
@@ -2587,7 +2622,7 @@ class FemWebviewApp {
         }
       }
 
-      if (g.kind === 'element') {
+      if (g.kind === 'element' && !isVolumeSlice) {
         filterCellsActive = true;
         if (g.surfaceCellIndices && g.surfaceCellIndices.length > 0) {
           for (const ci of g.surfaceCellIndices) allowedCells.add(ci);
@@ -2603,17 +2638,24 @@ class FemWebviewApp {
       }
     }
 
-    if (this.isolateNodeGroupCells && nodeSetForIsolation.size > 0) {
+    if (!isVolumeSlice && this.isolateNodeGroupCells && nodeSetForIsolation.size > 0) {
       filterCellsActive = true;
       for (const ci of findSurfaceCellsTouchingNodes(polys, nodeSetForIsolation)) {
         allowedCells.add(ci);
       }
     }
 
+    let interiorElementFallback = false;
+    if (filterCellsActive && allowedCells.size === 0 && fallbackElemNodes.size > 0) {
+      interiorElementFallback = true;
+      for (const nid of fallbackElemNodes) highlightedNodes.add(nid);
+    }
+
     return {
       allowedCells: filterCellsActive ? allowedCells : null,
       highlightedNodes,
       highlightedLineSegs,
+      interiorElementFallback,
     };
   }
 
@@ -2634,37 +2676,21 @@ class FemWebviewApp {
     const activePayload = stepCtx.payload;
     const ts = stepCtx.ts;
     const stepIdx = this.activeStep;
+    const isVolumeSlice = activePayload === this.slicePayload;
 
     this.elStats.textContent = `${ts.numPoints.toLocaleString()} pts · ${ts.numSurfaceCells.toLocaleString()} surf · ${baseTs.numVolumeCells.toLocaleString()} vol`;
     this.elTimeSlider.value = String(this.activeStep);
     this.elTimeLabel.textContent = `${baseTs.label} (${this.activeStep + 1}/${this.payload.header.timesteps.length})`;
 
-    const basePts = activePayload.sliceFloat32(ts.pointsBuffer);
-    let renderPts = basePts;
-
-    if (this.deformEnabled && this.deformFieldName) {
-      const df = this.getCombinedFields(ts).find((f) => f.name === this.deformFieldName);
-      if (df && df.numTuples === ts.numPoints) {
-        const dArr = this.getFieldData(activePayload, df);
-        const warped = new Float32Array(basePts.length);
-        const nc = df.numComponents;
-        const harmonicMult = this.warpHarmonicEnabled ? Math.sin(this.harmonicPhase) : 1.0;
-        const effScale = this.deformScale * harmonicMult;
-        for (let i = 0; i < ts.numPoints; i++) {
-          warped[i * 3] = basePts[i * 3] + effScale * (dArr[i * nc] ?? 0);
-          warped[i * 3 + 1] = basePts[i * 3 + 1] + effScale * (dArr[i * nc + 1] ?? 0);
-          warped[i * 3 + 2] =
-            basePts[i * 3 + 2] + effScale * (nc >= 3 ? dArr[i * nc + 2] ?? 0 : 0);
-        }
-        renderPts = warped;
-      }
-    }
+    let renderPts = this.computeWarpedPoints(activePayload, ts);
+    const groupBaseCtx = isVolumeSlice ? this.resolveStepData(this.activeStep) ?? stepCtx : stepCtx;
+    const groupRenderPts = isVolumeSlice ? this.computeWarpedPoints(groupBaseCtx.payload, groupBaseCtx.ts) : renderPts;
 
     let polys = activePayload.sliceUint32(ts.polysBuffer);
     this.activeCellToSourceCell = null;
     const lines = activePayload.sliceUint32(ts.linesBuffer);
 
-    const groupMasks = this.computeSelectedGroupMasks(activePayload, ts, polys);
+    const groupMasks = this.computeSelectedGroupMasks(groupBaseCtx.payload, groupBaseCtx.ts, polys, isVolumeSlice);
     const activeField = this.getCombinedFields(ts).find((f) => f.name === this.activeFieldName);
     let scalars: Float32Array = new Float32Array(0);
     let assoc: FieldAssociation = 'point';
@@ -2693,18 +2719,18 @@ class FemWebviewApp {
       }
     }
 
-    // Update 3D highlighted Node & 1D Line Group overlays (following deformed coordinates)
-    if (groupMasks.highlightedNodes.size > 0 && renderPts.length > 0) {
+    // Update 3D highlighted Node & 1D Line Group overlays (following deformed coordinates even in Volume Slice)
+    if (groupMasks.highlightedNodes.size > 0 && groupRenderPts.length > 0) {
       const nodeVerts = new Uint32Array(groupMasks.highlightedNodes.size * 2);
       let vp = 0;
       for (const nid of groupMasks.highlightedNodes) {
-        if (nid * 3 + 2 < renderPts.length) {
+        if (nid * 3 + 2 < groupRenderPts.length) {
           nodeVerts[vp++] = 1;
           nodeVerts[vp++] = nid;
         }
       }
       const gpPts = vtkPoints.newInstance();
-      gpPts.setData(renderPts, 3);
+      gpPts.setData(groupRenderPts, 3);
       this.groupNodesPolyData.setPoints(gpPts);
       const gpV = vtkCellArray.newInstance();
       gpV.setData(nodeVerts.subarray(0, vp));
@@ -2715,8 +2741,8 @@ class FemWebviewApp {
       this.groupNodesActor.setVisibility(false);
     }
 
-    if (groupMasks.highlightedLineSegs.length > 0 && renderPts.length > 0) {
-      const nPts = Math.floor(renderPts.length / 3);
+    if (groupMasks.highlightedLineSegs.length > 0 && groupRenderPts.length > 0) {
+      const nPts = Math.floor(groupRenderPts.length / 3);
       const srcSegs = groupMasks.highlightedLineSegs;
       const validSegs = new Uint32Array(srcSegs.length);
       let outLen = 0;
@@ -2738,7 +2764,7 @@ class FemWebviewApp {
       }
       if (outLen > 0) {
         const glPts = vtkPoints.newInstance();
-        glPts.setData(renderPts, 3);
+        glPts.setData(groupRenderPts, 3);
         this.groupLinesPolyData.setPoints(glPts);
         const glArr = vtkCellArray.newInstance();
         glArr.setData(validSegs.subarray(0, outLen));
@@ -2781,7 +2807,10 @@ class FemWebviewApp {
         this.freeEdgesPolyData.modified();
       }
       this.freeEdgesActor.setVisibility(this.freeEdgesEnabled && topo.freeEdgeLines.length > 0);
-      if (isSlicedContext || groupMasks.allowedCells !== null) {
+      if (groupMasks.interiorElementFallback) {
+        this.elTopoStatus.textContent = 'Interior Vol Set (Slice to inspect)';
+        this.elTopoStatus.className = 'fw-status-badge';
+      } else if (isSlicedContext || groupMasks.allowedCells !== null) {
         this.elTopoStatus.textContent = isSlicedContext ? 'Slice/Clip Active' : 'Subset Isolated';
         this.elTopoStatus.className = 'fw-status-badge';
       } else if (topo.totalBoundaryEdges === 0) {
@@ -3431,6 +3460,9 @@ class FemWebviewApp {
   private resetCamera(): void {
     const renderer = this.grw.getRenderer();
     renderer.resetCamera();
+    renderer.resetCameraClippingRange();
+    this.orientationWidget?.updateMarkerOrientation();
+    this.syncCompareCameraFromPrimary();
     this.grw.getRenderWindow().render();
   }
 
@@ -3456,7 +3488,16 @@ class FemWebviewApp {
   private setCameraPreset(view: string): void {
     const renderer = this.grw.getRenderer();
     const cam = renderer.getActiveCamera();
-    const b = this.polyData.getBounds();
+    const visB = renderer.computeVisiblePropBounds();
+    const polyB = this.polyData.getBounds();
+    const useVis =
+      Array.isArray(visB) &&
+      visB.length === 6 &&
+      visB.every((v) => Number.isFinite(v)) &&
+      visB[1] >= visB[0] &&
+      visB[3] >= visB[2] &&
+      visB[5] >= visB[4];
+    const b = useVis ? visB : polyB;
     const cx = 0.5 * (b[0] + b[1]);
     const cy = 0.5 * (b[2] + b[3]);
     const cz = 0.5 * (b[4] + b[5]);
@@ -3485,7 +3526,11 @@ class FemWebviewApp {
       cam.setPosition(cx + d * 0.7, cy - d * 0.7, cz + d * 0.55);
       cam.setViewUp(0, 0, 1);
     }
+    cam.orthogonalizeViewUp();
+    renderer.resetCamera(b);
     renderer.resetCameraClippingRange();
+    this.orientationWidget?.updateMarkerOrientation();
+    this.syncCompareCameraFromPrimary();
     this.grw.getRenderWindow().render();
   }
 

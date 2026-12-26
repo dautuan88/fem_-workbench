@@ -378,18 +378,20 @@ export function buildWebviewShellHtml(): string {
 
           <div id="sidebar-resizer" class="fw-resizer" title="Drag to resize sidebar"></div>
 
-          <div id="viewport" class="fw-viewport">
+          <div class="fw-viewport-stage">
+            <div id="viewport" class="fw-viewport"></div>
+
             <button id="btn-exit-focus" class="fw-focus-pill hidden">Exit Focus [H]</button>
 
             <div id="viewcube" class="fw-viewcube" title="Quick Camera Views">
-              <button class="fw-btn cam-preset fw-viewcube-iso" data-view="iso">Iso [6]</button>
-              <button class="fw-btn cam-preset" data-view="x">+X</button>
-              <button class="fw-btn cam-preset" data-view="-x">-X</button>
-              <button class="fw-btn cam-preset" data-view="y">+Y</button>
-              <button class="fw-btn cam-preset" data-view="-y">-Y</button>
-              <button class="fw-btn cam-preset" data-view="z">+Z</button>
-              <button class="fw-btn cam-preset" data-view="-z">-Z</button>
-              <button id="btn-axes" class="fw-btn active" title="Toggle 3D Axes Triad">Axes</button>
+              <button type="button" class="fw-btn cam-preset fw-viewcube-iso" data-view="iso">Iso [6]</button>
+              <button type="button" class="fw-btn cam-preset" data-view="x">+X</button>
+              <button type="button" class="fw-btn cam-preset" data-view="-x">-X</button>
+              <button type="button" class="fw-btn cam-preset" data-view="y">+Y</button>
+              <button type="button" class="fw-btn cam-preset" data-view="-y">-Y</button>
+              <button type="button" class="fw-btn cam-preset" data-view="z">+Z</button>
+              <button type="button" class="fw-btn cam-preset" data-view="-z">-Z</button>
+              <button type="button" id="btn-axes" class="fw-btn active" title="Toggle 3D Axes Triad">Axes</button>
             </div>
 
             <div id="pin-layer" class="fw-pin-layer">

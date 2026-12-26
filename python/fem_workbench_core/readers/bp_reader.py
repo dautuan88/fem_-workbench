@@ -7,8 +7,9 @@ from typing import Any
 
 import numpy as np
 
+from ..groups import extract_vtk_style_groups
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import extract_surface_and_wireframe
+from ..surface import _prepare_flat_cell_arrays, extract_surface_and_wireframe
 
 
 def inspect_bp(path: str | Path) -> dict[str, Any]:
@@ -82,6 +83,8 @@ def read_bp(path: str | Path) -> FemDataset:
             polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(cells)
 
             fields: dict[str, FemField] = {}
+            raw_pt_fields: dict[str, np.ndarray] = {}
+            raw_cell_fields: dict[str, np.ndarray] = {}
             for vname in vars_info:
                 if vname in ("geometry", "connectivity", "types", "vtkGhostType"):
                     continue
@@ -90,12 +93,33 @@ def read_bp(path: str | Path) -> FemDataset:
                 try:
                     arr = np.asarray(fh.read(vname, step_selection=[step, 1]), dtype=np.float32)
                     assoc = "point" if arr.shape[0] == pts.shape[0] else "cell"
+                    if assoc == "point":
+                        raw_pt_fields[vname] = arr
+                    else:
+                        raw_cell_fields[vname] = arr
                     if assoc == "cell" and arr.shape[0] == len(cells) and len(surf_to_cell) > 0:
                         arr = arr[surf_to_cell]
                     fields[vname] = FemField(name=vname, association=assoc, data=arr)  # type: ignore[arg-type]
                 except Exception as exc:
                     warnings.append(f"Skipped ADIOS2 variable '{vname}' at step {step}: {exc}")
                     continue
+
+            if step == 0:
+                prep = _prepare_flat_cell_arrays(cells)
+                if prep is not None:
+                    bp_groups = extract_vtk_style_groups(
+                        pts,
+                        prep[0],
+                        prep[1],
+                        prep[2],
+                        surf_to_cell,
+                        polys,
+                        lines,
+                        raw_pt_fields,
+                        raw_cell_fields,
+                    )
+                else:
+                    bp_groups = []
 
             timesteps.append(
                 FemTimeStep(
@@ -113,4 +137,11 @@ def read_bp(path: str | Path) -> FemDataset:
                 )
             )
 
-    return FemDataset(source_path=str(p), format_name="bp", solver_hint="fenicsx", timesteps=timesteps, warnings=warnings)
+    return FemDataset(
+        source_path=str(p),
+        format_name="bp",
+        solver_hint="fenicsx",
+        groups=bp_groups if timesteps else [],
+        timesteps=timesteps,
+        warnings=warnings,
+    )

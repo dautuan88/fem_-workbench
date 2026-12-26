@@ -15,6 +15,7 @@ from .readers.inp_reader import read_abaqus_inp
 from .readers.med_reader import read_med_rmed
 from .readers.msh_reader import read_gmsh_msh
 from .readers.npz_reader import inspect_npz, read_npz
+from .readers.odb_reader import read_abaqus_odb
 from .readers.proprietary_diag import inspect_proprietary_result, load_proprietary_or_explain
 from .readers.pvd_reader import read_pvd
 from .readers.vtk_reader import read_vtk_file
@@ -49,7 +50,9 @@ def load_fem_dataset(path: str | Path, include_volume: bool = True) -> FemDatase
         return read_abaqus_inp(p, include_volume=include_volume)
     if ext in (".cdb", ".dat"):
         return read_ansys_cdb(p, include_volume=include_volume)
-    if ext in (".odb", ".rst", ".rth", ".rmg", ".rfl"):
+    if ext == ".odb":
+        return read_abaqus_odb(p, include_volume=include_volume)
+    if ext in (".rst", ".rth", ".rmg", ".rfl"):
         return load_proprietary_or_explain(p)
     raise ValueError(f"Unsupported FEM file format: '{ext}' ({p})")
 

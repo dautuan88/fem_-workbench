@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -12,8 +12,9 @@ if TYPE_CHECKING:
     import h5py
 
 from ..derived import append_derived_von_mises
+from ..groups import extract_vtk_style_groups
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import extract_surface_and_wireframe
+from ..surface import _prepare_flat_cell_arrays, extract_surface_and_wireframe
 
 _XDMF_TO_VTK: dict[str, tuple[int, int]] = {
     "polyvertex": (1, 1),
@@ -95,7 +96,7 @@ def _parse_grid(
     warnings: list[str],
     cached_geom: tuple[np.ndarray, list[tuple[int, np.ndarray]]] | None = None,
     include_volume: bool = True,
-) -> tuple[FemTimeStep, tuple[np.ndarray, list[tuple[int, np.ndarray]]]]:
+) -> tuple[FemTimeStep, tuple[np.ndarray, list[tuple[int, np.ndarray]]], list[dict[str, Any]]]:
     time_elem = grid.find("Time")
     tval = float(time_elem.attrib.get("Value", step_idx)) if time_elem is not None else float(step_idx)
 
@@ -145,6 +146,8 @@ def _parse_grid(
     polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(cells)
     fields: dict[str, FemField] = {}
     raw_vol_cell_fields: dict[str, np.ndarray] = {}
+    raw_pt_groups_src: dict[str, np.ndarray] = {}
+    raw_cell_groups_src: dict[str, np.ndarray] = {}
 
     for attr in grid.findall("Attribute"):
         name = attr.attrib.get("Name", "Field")
@@ -153,7 +156,12 @@ def _parse_grid(
         di = attr.find("DataItem")
         if di is None:
             continue
-        arr = np.asarray(_load_data_item(di, base_dir, h5_cache), dtype=np.float32)
+        raw_loaded = _load_data_item(di, base_dir, h5_cache)
+        if assoc == "point":
+            raw_pt_groups_src[name] = raw_loaded
+        else:
+            raw_cell_groups_src[name] = raw_loaded
+        arr = np.asarray(raw_loaded, dtype=np.float32)
         if assoc == "cell" and len(surf_to_cell) > 0 and arr.shape[0] == len(cells):
             raw_vol_cell_fields[name] = arr
             arr = arr[surf_to_cell]
@@ -164,6 +172,22 @@ def _parse_grid(
             provenance="raw",
             source_name=name,
         )
+
+    grid_groups: list[dict[str, Any]] = []
+    if step_idx == 0:
+        prep = _prepare_flat_cell_arrays(cells)
+        if prep is not None:
+            grid_groups = extract_vtk_style_groups(
+                pts,
+                prep[0],
+                prep[1],
+                prep[2],
+                surf_to_cell,
+                polys,
+                lines,
+                raw_pt_groups_src,
+                raw_cell_groups_src,
+            )
 
     append_derived_von_mises(
         fields,
@@ -203,7 +227,7 @@ def _parse_grid(
         raw_volume_cell_fields=raw_vol_cell_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
     )
-    return ts, cached_geom
+    return ts, cached_geom, grid_groups
 
 
 def read_xdmf(path: str | Path, include_volume: bool = True) -> FemDataset:
@@ -217,6 +241,7 @@ def read_xdmf(path: str | Path, include_volume: bool = True) -> FemDataset:
     h5_cache: dict[Path, h5py.File] = {}
     timesteps: list[FemTimeStep] = []
     warnings: list[str] = []
+    xdmf_groups: list[dict[str, Any]] = []
     cached_geom: tuple[np.ndarray, list[tuple[int, np.ndarray]]] | None = None
 
     try:
@@ -226,14 +251,18 @@ def read_xdmf(path: str | Path, include_volume: bool = True) -> FemDataset:
             if gtype == "Collection":
                 sub_grids = g.findall("Grid")
                 for sub in sub_grids:
-                    ts, cached_geom = _parse_grid(
+                    ts, cached_geom, g_grps = _parse_grid(
                         sub, p.parent, h5_cache, len(timesteps), warnings, cached_geom, include_volume=include_volume
                     )
+                    if g_grps and not xdmf_groups:
+                        xdmf_groups = g_grps
                     timesteps.append(ts)
             else:
-                ts, cached_geom = _parse_grid(
+                ts, cached_geom, g_grps = _parse_grid(
                     g, p.parent, h5_cache, len(timesteps), warnings, cached_geom, include_volume=include_volume
                 )
+                if g_grps and not xdmf_groups:
+                    xdmf_groups = g_grps
                 timesteps.append(ts)
     finally:
         for h5f in h5_cache.values():
@@ -249,6 +278,7 @@ def read_xdmf(path: str | Path, include_volume: bool = True) -> FemDataset:
         source_path=str(p),
         format_name="xdmf",
         solver_hint="fenicsx",
+        groups=xdmf_groups,
         timesteps=timesteps,
         warnings=warnings,
     )

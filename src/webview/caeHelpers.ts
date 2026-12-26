@@ -373,15 +373,15 @@ export function getDiagnosticGuide(message: string, details?: string): Diagnosti
     return {
       title: 'Abaqus Binary Result (.odb) Requires Abaqus Python Runtime',
       explanation:
-        'Abaqus .odb files use a closed proprietary format and cannot be decoded offline without Abaqus installed. Export fields to .vtu or view the input .inp mesh directly:',
+        'Abaqus .odb files use a closed proprietary format. If Abaqus is installed locally or on your Remote SSH host, set `femWorkbench.abaqusPath` (or add `abaqus` to PATH) and reload to open .odb directly with all NSET / ELSET / SURFACE groups & fields. Otherwise, open a companion .inp/.vtu or export via `abaqus python`:',
       commands: [
         {
-          label: 'Export displacements & stress from Abaqus CAE/Python to VTU/CSV',
-          code: 'abaqus python -c "from odbAccess import openOdb; odb=openOdb(\'job.odb\'); print(list(odb.steps.keys()))"',
+          label: 'Inspect steps & export displacement/stress via abaqus python',
+          code: 'abaqus python -c "from odbAccess import openOdb; odb=openOdb(\'job.odb\', readOnly=True); print(list(odb.steps.keys()))"',
         },
         {
-          label: 'Or convert via meshio / vtk after exporting ASCII results',
-          code: 'abaqus viewer noGUI=export_vtu.py',
+          label: 'Set custom Abaqus executable path in VS Code Settings',
+          code: 'femWorkbench.abaqusPath',
         },
       ],
     };

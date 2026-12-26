@@ -13,6 +13,46 @@ class ProprietaryFormatError(RuntimeError):
     """Raised cleanly when opening a closed proprietary binary without its vendor runtime."""
 
 
+def resolve_abaqus_executable() -> str | None:
+    """Resolve Abaqus CLI executable from FEM_ABAQUS_PATH override or PATH."""
+    override = os.environ.get("FEM_ABAQUS_PATH", "").strip()
+    if override:
+        p = Path(override)
+        if p.exists():
+            return str(p)
+        resolved = shutil.which(override)
+        if resolved:
+            return resolved
+    return shutil.which("abaqus")
+
+
+def _find_companion_open_files(p: Path) -> list[dict[str, str]]:
+    """Find open companion meshes/results (e.g. .inp, .vtu, .rmed) beside a proprietary binary."""
+    parent = p.parent
+    if not parent.exists():
+        return []
+    stem = p.stem.lower()
+    open_exts = (".vtu", ".vtp", ".vtk", ".pvd", ".xdmf", ".rmed", ".med", ".inp", ".cdb")
+    found: list[dict[str, str]] = []
+    seen: set[Path] = set()
+    for ext in open_exts:
+        cand = parent / f"{p.stem}{ext}"
+        if cand.exists() and cand.is_file() and cand not in seen:
+            seen.add(cand)
+            found.append({"name": cand.name, "path": str(cand), "ext": ext})
+    try:
+        for entry in sorted(parent.iterdir()):
+            if entry in seen or not entry.is_file() or entry.name.startswith("._"):
+                continue
+            ext = entry.suffix.lower()
+            if ext in open_exts and stem in entry.stem.lower():
+                seen.add(entry)
+                found.append({"name": entry.name, "path": str(entry), "ext": ext})
+    except OSError:
+        pass
+    return found[:6]
+
+
 def inspect_proprietary_result(path: str | Path) -> dict[str, Any]:
     """Inspect metadata & runtime availability for Abaqus .odb or ANSYS .rst/.rth files."""
     p = Path(path)
@@ -22,9 +62,10 @@ def inspect_proprietary_result(path: str | Path) -> dict[str, Any]:
     ext = p.suffix.lower()
     size_bytes = p.stat().st_size
     header = p.read_bytes()[:64]
+    companions = _find_companion_open_files(p)
 
     if ext == ".odb":
-        abaqus_bin = shutil.which("abaqus")
+        abaqus_bin = resolve_abaqus_executable()
         return {
             "path": str(p),
             "format": "odb",
@@ -34,10 +75,12 @@ def inspect_proprietary_result(path: str | Path) -> dict[str, Any]:
             "runtimeAvailable": bool(abaqus_bin),
             "runtimeExecutable": abaqus_bin,
             "canRenderOfflineWithoutVendor": False,
+            "companionFiles": companions,
             "guidance": (
                 "Abaqus .odb is a proprietary encrypted/closed binary format. "
-                "Without Abaqus installed ('abaqus python' / odbAccess), no standalone open-source library can decode .odb directly. "
-                "On a workstation with Abaqus, run: `abaqus python export_odb_to_vtu.py model.odb` or export `.vtu`/`.inp`/`.csv`."
+                "When `abaqus` is installed (locally or via Remote SSH, or set in `femWorkbench.abaqusPath`), "
+                "FEM Workbench opens .odb directly with all Node/Element/Surface groups & stress/displacement fields. "
+                "Otherwise, open the companion `.inp`/`.vtu` file or export via `abaqus python`."
             ),
         }
 
@@ -58,6 +101,7 @@ def inspect_proprietary_result(path: str | Path) -> dict[str, Any]:
             "dpfInstalled": dpf_installed,
             "licenseEnvPresent": bool(lic_env),
             "canRenderOfflineWithoutVendor": False,
+            "companionFiles": companions,
             "guidance": (
                 "ANSYS .rst/.rth binary result files are proprietary. "
                 "Reading them requires `ansys-dpf-core` + a reachable ANSYS DPF Server/license environment, "

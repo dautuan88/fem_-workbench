@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and Python.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -471,6 +471,11 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically open declared or generated simulation result files in the FEM 3D Viewer after a successful solver run."
+        },
+        "femWorkbench.abaqusPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to the SIMULIA Abaqus CLI executable (`abaqus`) used when opening proprietary .odb result files (empty = auto-detect on PATH / Remote SSH)."
         }
       }
     }

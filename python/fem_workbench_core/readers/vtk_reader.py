@@ -12,8 +12,13 @@ from typing import Any
 import numpy as np
 
 from ..derived import append_derived_von_mises
+from ..groups import extract_vtk_style_groups, merge_piece_groups
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import extract_surface_and_wireframe, extract_surface_and_wireframe_flat
+from ..surface import (
+    _prepare_flat_cell_arrays,
+    extract_surface_and_wireframe,
+    extract_surface_and_wireframe_flat,
+)
 
 _XML_DTYPE_MAP: dict[str, str] = {
     "Int8": "i1",
@@ -196,6 +201,8 @@ def _build_fields_from_piece(
     fields_out: dict[str, FemField],
     raw_vol_cell_fields: dict[str, np.ndarray],
     warnings: list[str],
+    raw_pt_groups_src: dict[str, np.ndarray] | None = None,
+    raw_cell_groups_src: dict[str, np.ndarray] | None = None,
 ) -> None:
     def extract_component_names(da: ET.Element, n_comp: int) -> list[str]:
         names = []
@@ -210,6 +217,8 @@ def _build_fields_from_piece(
         for da in point_data.findall("DataArray"):
             name = da.attrib.get("Name", "PointScalar")
             arr = _parse_data_array(da, appended_bytes, endian_char, header_type, compressor)
+            if raw_pt_groups_src is not None:
+                raw_pt_groups_src[name] = arr
             n_comp = 1 if arr.ndim == 1 else arr.shape[1]
             cnames = extract_component_names(da, n_comp)
             fields_out[name] = FemField(
@@ -226,6 +235,8 @@ def _build_fields_from_piece(
         for da in cell_data.findall("DataArray"):
             name = da.attrib.get("Name", "CellScalar")
             arr = _parse_data_array(da, appended_bytes, endian_char, header_type, compressor)
+            if raw_cell_groups_src is not None:
+                raw_cell_groups_src[name] = arr
             n_comp = 1 if arr.ndim == 1 else arr.shape[1]
             cnames = extract_component_names(da, n_comp)
             if len(surface_to_cell) > 0 and len(arr) == num_cells_total:
@@ -291,17 +302,20 @@ def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
     conn_parts: list[np.ndarray] = []
     offset_parts: list[np.ndarray] = []
     type_parts: list[np.ndarray] = []
+    piece_cell_ranges: list[tuple[str, int, int]] = []
     point_offset = 0
     conn_offset = 0
+    running_cell_count = 0
 
     # Merge multi-piece geometries directly as flat arrays (zero per-cell Python tuple allocation)
-    for piece in pieces:
+    for pidx, piece in enumerate(pieces):
         pts_node = piece.find("Points/DataArray")
         if pts_node is None:
             raise ValueError("Missing <Points><DataArray> in VTK XML piece")
         pts = _parse_data_array(pts_node, appended, endian_char, header_type, compressor)
         pts = np.asarray(pts, dtype=np.float32).reshape(-1, 3)
         all_points.append(pts)
+        piece_cell_start = running_cell_count
 
         if container.tag == "UnstructuredGrid":
             cells_node = piece.find("Cells")
@@ -316,6 +330,7 @@ def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
                 offset_parts.append(offsets + conn_offset if conn_offset else offsets)
                 type_parts.append(types)
                 conn_offset += int(offsets[-1])
+                running_cell_count += int(offsets.size)
         elif container.tag == "PolyData":
             for section, ctype in (("Polys", 7), ("Strips", 6), ("Lines", 4), ("Verts", 1)):
                 sec = piece.find(section)
@@ -332,9 +347,11 @@ def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
                 offset_parts.append(offsets + conn_offset if conn_offset else offsets)
                 type_parts.append(np.full(offsets.size, ctype, dtype=np.int32))
                 conn_offset += int(offsets[-1])
+                running_cell_count += int(offsets.size)
         else:
             raise ValueError(f"Unsupported VTK XML dataset tag: {container.tag}")
 
+        piece_cell_ranges.append((f"Piece_{pidx}", piece_cell_start, running_cell_count))
         point_offset += pts.shape[0]
 
     merged_points = np.vstack(all_points) if len(all_points) > 1 else all_points[0]
@@ -361,33 +378,37 @@ def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
     warnings: list[str] = []
     fields_out: dict[str, FemField] = {}
     raw_vol_cell_fields: dict[str, np.ndarray] = {}
-    if len(pieces) == 1:
-        _build_fields_from_piece(
-            pieces[0],
-            appended,
-            endian_char,
-            header_type,
-            compressor,
-            surf_to_cell,
-            total_cells,
-            fields_out,
-            raw_vol_cell_fields,
-            warnings,
-        )
-    else:
+    raw_pt_groups_src: dict[str, np.ndarray] = {}
+    raw_cell_groups_src: dict[str, np.ndarray] = {}
+    if len(pieces) > 1:
         warnings.append(f"Merged {len(pieces)} XML pieces; fields loaded from first piece if present.")
-        _build_fields_from_piece(
-            pieces[0],
-            appended,
-            endian_char,
-            header_type,
-            compressor,
-            surf_to_cell,
-            total_cells,
-            fields_out,
-            raw_vol_cell_fields,
-            warnings,
-        )
+    _build_fields_from_piece(
+        pieces[0],
+        appended,
+        endian_char,
+        header_type,
+        compressor,
+        surf_to_cell,
+        total_cells,
+        fields_out,
+        raw_vol_cell_fields,
+        warnings,
+        raw_pt_groups_src=raw_pt_groups_src,
+        raw_cell_groups_src=raw_cell_groups_src,
+    )
+
+    xml_groups = extract_vtk_style_groups(
+        merged_points,
+        vol_conn,
+        vol_offsets,
+        vol_types,
+        surf_to_cell,
+        polys,
+        lines,
+        raw_pt_groups_src,
+        raw_cell_groups_src,
+        piece_cell_ranges=piece_cell_ranges if len(piece_cell_ranges) > 1 else None,
+    )
 
     ts = FemTimeStep(
         step_index=0,
@@ -412,6 +433,7 @@ def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
         source_path=str(path),
         format_name=fmt,
         solver_hint="vtk",
+        groups=xml_groups,
         timesteps=[ts],
         warnings=warnings,
     )
@@ -585,6 +607,25 @@ def read_legacy_vtk(path: Path) -> FemDataset:
     # Auto-derive Von Mises for stress tensors
     append_derived_von_mises(remapped_fields, None, warnings, name_keywords=("stress", "sigm"))
 
+    raw_pt_groups = {k: f.data for k, f in fields.items() if f.association == "point"}
+    raw_cell_groups = {k: f.data for k, f in fields.items() if f.association == "cell"}
+    prep_legacy = _prepare_flat_cell_arrays(all_cells)
+    legacy_groups = (
+        extract_vtk_style_groups(
+            points,
+            prep_legacy[0],
+            prep_legacy[1],
+            prep_legacy[2],
+            surf_to_cell,
+            polys,
+            lines,
+            raw_pt_groups,
+            raw_cell_groups,
+        )
+        if prep_legacy is not None
+        else []
+    )
+
     ts = FemTimeStep(
         step_index=0,
         time_value=0.0,
@@ -602,6 +643,7 @@ def read_legacy_vtk(path: Path) -> FemDataset:
         source_path=str(path),
         format_name="vtk",
         solver_hint="vtk",
+        groups=legacy_groups,
         timesteps=[ts],
         warnings=warnings,
     )
@@ -683,6 +725,22 @@ def _read_legacy_vtk_binary(path: Path, raw: bytes, pos: int, is_unstructured: b
         all_cells = [(int(cell_types[i]), cell_lists[i]) for i in range(len(cell_lists))]
 
     polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
+    prep_bin = _prepare_flat_cell_arrays(all_cells)
+    bin_groups = (
+        extract_vtk_style_groups(
+            points,
+            prep_bin[0],
+            prep_bin[1],
+            prep_bin[2],
+            surf_to_cell,
+            polys,
+            lines,
+            {},
+            {},
+        )
+        if prep_bin is not None
+        else []
+    )
     ts = FemTimeStep(
         step_index=0,
         time_value=0.0,
@@ -695,7 +753,14 @@ def _read_legacy_vtk_binary(path: Path, raw: bytes, pos: int, is_unstructured: b
         cell_types_summary=summary,
         surface_to_volume_cell=surf_to_cell,
     )
-    return FemDataset(source_path=str(path), format_name="vtk", solver_hint="vtk", timesteps=[ts], warnings=warnings)
+    return FemDataset(
+        source_path=str(path),
+        format_name="vtk",
+        solver_hint="vtk",
+        groups=bin_groups,
+        timesteps=[ts],
+        warnings=warnings,
+    )
 
 
 def _from_meshio(mesh: Any, path: Path, fmt: str) -> FemDataset:
@@ -726,14 +791,35 @@ def _from_meshio(mesh: Any, path: Path, fmt: str) -> FemDataset:
 
     polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
     fields: dict[str, FemField] = {}
+    raw_pt_m: dict[str, np.ndarray] = {}
+    raw_cell_m: dict[str, np.ndarray] = {}
     for name, data in (mesh.point_data or {}).items():
+        raw_pt_m[name] = np.asarray(data)
         fields[name] = FemField(name=name, association="point", data=np.asarray(data, dtype=np.float32))
     for name, blocks in (mesh.cell_data or {}).items():
-        stacked = np.concatenate([np.asarray(b, dtype=np.float32) for b in blocks], axis=0)
+        stacked_raw = np.concatenate([np.asarray(b) for b in blocks], axis=0)
+        raw_cell_m[name] = stacked_raw
+        stacked = np.asarray(stacked_raw, dtype=np.float32)
         if len(surf_to_cell) > 0 and len(stacked) == len(all_cells):
             stacked = stacked[surf_to_cell]
         fields[name] = FemField(name=name, association="cell", data=stacked)
 
+    prep_m = _prepare_flat_cell_arrays(all_cells)
+    meshio_groups = (
+        extract_vtk_style_groups(
+            pts,
+            prep_m[0],
+            prep_m[1],
+            prep_m[2],
+            surf_to_cell,
+            polys,
+            lines,
+            raw_pt_m,
+            raw_cell_m,
+        )
+        if prep_m is not None
+        else []
+    )
     ts = FemTimeStep(
         step_index=0,
         time_value=0.0,
@@ -747,7 +833,7 @@ def _from_meshio(mesh: Any, path: Path, fmt: str) -> FemDataset:
         cell_types_summary=summary,
         surface_to_volume_cell=surf_to_cell,
     )
-    return FemDataset(source_path=str(path), format_name=fmt, solver_hint="vtk", timesteps=[ts])
+    return FemDataset(source_path=str(path), format_name=fmt, solver_hint="vtk", groups=meshio_groups, timesteps=[ts])
 
 
 def _offset_vtk_cells(arr: np.ndarray, offset: int) -> np.ndarray:
@@ -876,10 +962,14 @@ def read_pvtu(path: str | Path, include_volume: bool = True) -> FemDataset:
         volume_offsets=np.concatenate(vol_offsets_list) if vol_offsets_list else None,
         raw_volume_cell_fields=merged_raw_vol,
     )
+    piece_labels = [Path(sd.source_path).stem for sd in sub_datasets]
+    merged_groups = merge_piece_groups(sub_datasets, piece_labels=piece_labels)
+
     return FemDataset(
         source_path=str(p),
         format_name="pvtu",
         solver_hint="fenicsx",
+        groups=merged_groups,
         timesteps=[ts_merged],
         warnings=list(dict.fromkeys(warnings)),
     )

@@ -62,7 +62,7 @@ export function activate(context: vscode.ExtensionContext): void {
     pythonBridge,
     onboarding,
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('femWorkbench.pythonPath')) {
+      if (e.affectsConfiguration('femWorkbench.pythonPath') || e.affectsConfiguration('femWorkbench.abaqusPath')) {
         pythonBridge.invalidatePythonCache();
       }
     }),

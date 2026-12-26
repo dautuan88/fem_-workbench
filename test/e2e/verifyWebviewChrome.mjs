@@ -776,8 +776,52 @@ async function main() {
     assert.ok(stage1Check.cbMaxText.includes('Re'), 'Yield clamp should annotate colorbar max with (Re)');
 
     // Stage 2: Custom normal Slice Gizmo & Min/Max 3D pins + Measure distance via real CDP clicks
+    // Also test REAL mouse clicks (Input.dispatchMouseEvent) on ViewCube +X, -X, +Y, -Y, +Z, -Z, Iso [6]
+    // to guard against vtkRenderWindowInteractor setPointerCapture hijacking HUD buttons!
+    const viewAngles = ['x', '-x', 'y', '-y', 'z', '-z', 'iso'];
+    const viewHashes = {};
+    for (const v of viewAngles) {
+      const btnRect = await cdp.evalJs(`(() => {
+        const el = document.querySelector('#viewcube .cam-preset[data-view="${v}"]');
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+      })()`);
+      assert.ok(btnRect.w > 5 && btnRect.h > 5, `ViewCube button ${v} has degenerate rect`);
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: btnRect.x, y: btnRect.y, button: 'none' });
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: btnRect.x, y: btnRect.y, button: 'left', clickCount: 1 });
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: btnRect.x, y: btnRect.y, button: 'left', clickCount: 1 });
+      await cdp.evalJs('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+      const shot = await cdp.call('Page.captureScreenshot', { format: 'png' });
+      viewHashes[v] = shot.data.slice(0, 600) + '|' + shot.data.length;
+    }
+    const distinctAxisViews = new Set(Object.values(viewHashes)).size;
+    assert.ok(
+      distinctAxisViews >= 4,
+      `Expected real mouse clicks on ViewCube +X/-X/+Y/-Y/+Z/-Z/Iso to produce >=4 distinct views, got ${distinctAxisViews}`
+    );
+    console.log(`✔ Chrome CDP real-mouse ViewCube verified: ${distinctAxisViews} distinct axis renders across 7 buttons.`);
+
+    // Verify simultaneous multi-select of Line + Node topological groups on untagged cantilever_beam.vtu in Chrome
+    const vtuGroupCheck = await cdp.evalJs(`(() => {
+      const lineBtn = document.querySelector('#group-chips .fw-chip.kind-line[data-group-key]');
+      const nodeBtn = document.querySelector('#group-chips .fw-chip.kind-node[data-group-key]');
+      if (lineBtn) lineBtn.click();
+      if (nodeBtn) nodeBtn.click();
+      const summary = document.getElementById('lbl-groups-summary')?.textContent || '';
+      const hasReset = Boolean(document.getElementById('btn-groups-all'));
+      document.getElementById('btn-groups-all')?.click();
+      return {
+        hasLine: Boolean(lineBtn),
+        hasNode: Boolean(nodeBtn),
+        summary,
+        hasReset,
+      };
+    })()`);
+    assert.equal(vtuGroupCheck.hasLine && vtuGroupCheck.hasNode, true, `VTU should expose Line+Node chips: ${JSON.stringify(vtuGroupCheck)}`);
+    assert.equal(vtuGroupCheck.summary, '2 selected', `Expected 2 simultaneous selected groups on VTU, got ${vtuGroupCheck.summary}`);
+    console.log('✔ Chrome WebGL verified multi-select Feature Line + Node groups on VTU.');
+
     const stage2UiCheck = await cdp.evalJs(`(() => {
-      document.querySelector('#viewcube .cam-preset[data-view="-x"]')?.click();
       document.getElementById('btn-minmax')?.click();
       const sliceAxis = document.getElementById('sel-slice-axis');
       sliceAxis.value = 'diag';

@@ -171,6 +171,26 @@ async function getViewportScreenBox(wbCdp, cdp) {
   };
 }
 
+async function getSelectorScreenPoint(wbCdp, cdp, selector) {
+  const outer = await wbCdp.evalJs(`(() => {
+    const frames = Array.from(document.querySelectorAll('iframe.webview.ready'));
+    const visible = frames.map(f => {
+      const r = f.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height, area: r.width * r.height };
+    }).filter(r => r.width > 100 && r.height > 100);
+    visible.sort((a, b) => b.area - a.area);
+    return visible[0] || null;
+  })()`);
+  const inner = await cdp.evalJs(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2 ? { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 } : null;
+  })()`);
+  if (!outer || !inner) return null;
+  return { x: outer.left + inner.x, y: outer.top + inner.y };
+}
+
 async function cdpClickPoint(wbCdp, x, y, button = 'left') {
   await wbCdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await wbCdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: 1 });
@@ -449,17 +469,39 @@ exports.run = async () => {
   assert.ok(vtuRes.rainbowMidRgb[1] > 235 && vtuRes.rainbowMidRgb[0] < 30 && vtuRes.rainbowMidRgb[2] < 30,
     `Expected green midpoint in Blue to Red Rainbow colorbar, got ${JSON.stringify(vtuRes.rainbowMidRgb)}`);
 
+  // Real mouse clicks on ViewCube (+X, -X, +Y, -Y, +Z, -Z, Iso [6]) inside real Electron VS Code + VTU multi-select Node+Element+Line groups
+  const vcShots = new Set();
+  for (const v of ['x', '-x', 'y', '-y', 'z', '-z', 'iso']) {
+    const pt = await getSelectorScreenPoint(wbCdp, vtuCdp, `#viewcube .cam-preset[data-view="${v}"]`);
+    assert.ok(pt, `Expected ViewCube button '${v}' screen box`);
+    await cdpClickPoint(wbCdp, pt.x, pt.y);
+    const s = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
+    vcShots.add(s.data.slice(0, 600) + '|' + s.data.length);
+  }
+  assert.ok(vcShots.size >= 4, `Expected ViewCube axis buttons to rotate model into >=4 distinct views in VS Code, got ${vcShots.size}`);
+
+  const vtuMultiGrp = await vtuCdp.evalJs(`(() => {
+    const lineBtn = document.querySelector('#group-chips .fw-chip.kind-line[data-group-key]');
+    const nodeBtn = document.querySelector('#group-chips .fw-chip.kind-node[data-group-key]');
+    if (lineBtn) lineBtn.click();
+    if (nodeBtn) nodeBtn.click();
+    const summary = document.getElementById('lbl-groups-summary')?.textContent || '';
+    document.getElementById('btn-groups-all')?.click();
+    return { hasBoth: Boolean(lineBtn && nodeBtn), summary };
+  })()`);
+  assert.equal(vtuMultiGrp.hasBoth && vtuMultiGrp.summary === '2 selected', true,
+    `Expected VTU multi-select Line+Node in VS Code, got ${JSON.stringify(vtuMultiGrp)}`);
+
   // Real canvas pointer orbit, Probe hit, Measure distance, and Picked A->B Plot Over Line
-  await vtuCdp.evalJs(`document.querySelector('#viewcube .cam-preset[data-view="iso"]')?.click()`);
-  await new Promise((r) => setTimeout(r, 250));
+  const isoBtn = await getSelectorScreenPoint(wbCdp, vtuCdp, '#viewcube .cam-preset[data-view="iso"]');
+  await cdpClickPoint(wbCdp, isoBtn.x, isoBtn.y);
   const vtuBox = await getViewportScreenBox(wbCdp, vtuCdp);
   assert.ok(vtuBox, 'Expected visible WebGL viewport bounding box');
   const beforeDragShot = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
   await cdpDragPointer(wbCdp, vtuBox.cx, vtuBox.cy, vtuBox.cx + 95, vtuBox.cy - 65, 'left');
   const afterDragShot = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
   assert.notEqual(beforeDragShot.data, afterDragShot.data, 'Real mouse orbit drag must rotate camera and update WebGL pixels');
-  await vtuCdp.evalJs(`document.querySelector('#viewcube .cam-preset[data-view="iso"]')?.click()`);
-  await new Promise((r) => setTimeout(r, 250));
+  await cdpClickPoint(wbCdp, isoBtn.x, isoBtn.y);
 
   await vtuCdp.evalJs(`document.getElementById('btn-probe')?.click()`);
   const probeCursor = await vtuCdp.evalJs(`document.getElementById('viewport').classList.contains('pick-cursor')`);

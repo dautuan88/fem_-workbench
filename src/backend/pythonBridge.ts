@@ -210,10 +210,15 @@ export class PythonBridge implements vscode.Disposable {
   private buildEnv(): NodeJS.ProcessEnv {
     const pyRoot = this.getBundledPythonRoot();
     const existing = process.env.PYTHONPATH;
+    const abaqusPath = vscode.workspace
+      .getConfiguration('femWorkbench')
+      .get<string>('abaqusPath', '')
+      .trim();
     return {
       ...process.env,
       PYTHONPATH: existing ? `${pyRoot}${path.delimiter}${existing}` : pyRoot,
       PYTHONUNBUFFERED: '1',
+      ...(abaqusPath ? { FEM_ABAQUS_PATH: abaqusPath } : {}),
     };
   }
 

@@ -887,10 +887,13 @@ def extract_cell_group_extras(
     line_segs: list[int] = []
     node_set: set[int] = set()
     has_1d = False
+    only_0d = True
     for ci in matched_arr.tolist():
         if ci < 0 or ci >= len(all_cells):
             continue
         vtype, nodes = all_cells[ci]
+        if vtype not in (1, 2):
+            only_0d = False
         if vtype in _LINE_VTK_TYPES and len(nodes) >= 2:
             has_1d = True
             line_segs.extend((2, int(nodes[0]), int(nodes[1])))
@@ -898,6 +901,12 @@ def extract_cell_group_extras(
         elif not surf_indices:
             node_set.update(int(v) for v in nodes.tolist() if int(v) >= 0)
 
+    if only_0d and not surf_indices and node_set:
+        return {
+            "kind": "node",
+            "nodeIndices": sorted(node_set),
+            "count": len(node_set),
+        }
     if has_1d and not surf_indices:
         return {
             "kind": "line",
