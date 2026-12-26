@@ -8,8 +8,9 @@ const outDir = path.join(root, '.tmp-test-build');
 fs.rmSync(outDir, { recursive: true, force: true });
 
 execFileSync(
-  path.join(root, 'node_modules', '.bin', 'tsc'),
+  process.execPath,
   [
+    path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'),
     '--outDir',
     outDir,
     '--module',
