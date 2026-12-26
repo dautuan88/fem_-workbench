@@ -69,7 +69,7 @@ def _apply_instance_transform(
     return out
 
 
-def read_abaqus_inp(path: str | Path) -> FemDataset:
+def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Read an Abaqus .inp input deck (nodes, elements, parts/instances, sets, material/BC metadata)."""
     p = Path(path)
     lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -453,9 +453,18 @@ def read_abaqus_inp(path: str | Path) -> FemDataset:
         raw_vol_fields["Quality_SICN"] = sicn_raw
         raw_vol_fields["Quality_AspectRatio"] = ar_raw
 
-    vol_conn = np.concatenate([c[1] for c in all_cells]).astype(np.int64) if all_cells else np.zeros((0,), dtype=np.int64)
-    vol_types = np.asarray([c[0] for c in all_cells], dtype=np.int32)
-    vol_offsets = np.cumsum([len(c[1]) for c in all_cells], dtype=np.int64) if all_cells else np.zeros((0,), dtype=np.int64)
+    if include_volume and all_cells:
+        vol_conn: np.ndarray | None = np.concatenate([c[1] for c in all_cells]).astype(np.int64)
+        vol_types: np.ndarray | None = np.asarray([c[0] for c in all_cells], dtype=np.int32)
+        vol_offsets: np.ndarray | None = np.cumsum([len(c[1]) for c in all_cells], dtype=np.int64)
+    elif include_volume:
+        vol_conn = np.zeros((0,), dtype=np.int64)
+        vol_types = np.zeros((0,), dtype=np.int32)
+        vol_offsets = np.zeros((0,), dtype=np.int64)
+    else:
+        vol_conn = None
+        vol_types = None
+        vol_offsets = None
 
     ts = FemTimeStep(
         step_index=0,
@@ -468,11 +477,11 @@ def read_abaqus_inp(path: str | Path) -> FemDataset:
         num_volume_cells=num_vol,
         num_surface_cells=num_surf,
         cell_types_summary=summary,
-        volume_points=pts,
+        volume_points=pts if include_volume else None,
         volume_connectivity=vol_conn,
         volume_cell_types=vol_types,
         volume_offsets=vol_offsets,
-        raw_volume_cell_fields=raw_vol_fields,
+        raw_volume_cell_fields=raw_vol_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
     )
     return FemDataset(

@@ -14,11 +14,25 @@ export interface CodeAsterRunnerAvailability {
   dockerPlatform?: string;
 }
 
+export const GMSH_PYTHON_SOURCE_REGEX =
+  /\bimport\s+gmsh\b|\bfrom\s+gmsh\b|gmsh\.(initialize|model|option|fltk)/i;
+
+export const FENICSX_PYTHON_SOURCE_REGEX =
+  /(dolfinx|fenics|ufl|petsc4py|fem_workbench_core|meshio)/i;
+
 export const FEM_PYTHON_SOURCE_REGEX =
-  /(dolfinx|fenics|ufl|petsc4py|gmsh|fem_workbench_core|meshio|pyvista)/i;
+  /(dolfinx|fenics|ufl|petsc4py|gmsh|fem_workbench_core|meshio)/i;
+
+export function isGmshPythonSource(sourceText: string): boolean {
+  return GMSH_PYTHON_SOURCE_REGEX.test(sourceText.slice(0, 4000));
+}
+
+export function isFenicsxPythonSource(sourceText: string): boolean {
+  return FENICSX_PYTHON_SOURCE_REGEX.test(sourceText.slice(0, 4000));
+}
 
 export function isFemPythonSource(sourceText: string): boolean {
-  return FEM_PYTHON_SOURCE_REGEX.test(sourceText.slice(0, 4000));
+  return isGmshPythonSource(sourceText) || isFenicsxPythonSource(sourceText);
 }
 
 export function resolveDefaultDockerPlatform(
@@ -277,7 +291,7 @@ export function formatSetupGuideMarkdown(
     '- **Existing Conda / Mamba environment**: Click the **FEM status bar item** → **Select Existing Python / Conda Environment** and choose the Python binary containing `dolfinx`.',
     '- **Official Conda install**:',
     '  ```bash',
-    '  conda create -n fenicsx-env -c conda-forge fenics-dolfinx mpich pyvista h5py',
+    '  conda create -n fenicsx-env -c conda-forge fenics-dolfinx mpich h5py',
     '  ```',
     '- **Official download & Docker docs**: https://fenicsproject.org/download/',
     '',
@@ -289,4 +303,16 @@ export function formatSetupGuideMarkdown(
     '- **Official Gmsh site**: https://gmsh.info/',
     '',
   ].join('\n');
+}
+
+export function buildCodeAsterCantileverGeo(): string {
+  return `// Parametric 3D Cantilever Beam for Code_Aster (matches FACE_LEFT / FACE_RIGHT / SOLID)
+SetFactory("OpenCASCADE");
+Box(1) = {0.0, 0.0, 0.0, 1.0, 0.2, 0.2};
+Mesh.CharacteristicLengthMax = 0.08;
+Physical Surface("FACE_LEFT", 101) = Surface In BoundingBox{-1e-5, -1e-5, -1e-5, 1e-5, 0.21, 0.21};
+Physical Surface("FACE_RIGHT", 102) = Surface In BoundingBox{0.99999, -1e-5, -1e-5, 1.00001, 0.21, 0.21};
+Physical Volume("SOLID", 201) = {1};
+Mesh 3;
+`;
 }

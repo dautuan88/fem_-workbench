@@ -87,22 +87,32 @@ export function computeBounds(points: Float32Array): [number, number, number, nu
 export function encodeFwb1(dataset: ParsedDatasetInput): Uint8Array {
   const binaryChunks: Uint8Array[] = [];
   let offset = 0;
+  const isHostLittleEndian = new Uint16Array(new Uint8Array([1, 0]).buffer)[0] === 1;
 
   const appendTyped = (
     arr: Float32Array | Uint32Array,
     dtype: 'float32' | 'uint32'
   ): FwbBufferRef => {
-    const raw = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
-    const copy = new Uint8Array(raw.byteLength);
-    copy.set(raw);
+    let viewBytes: Uint8Array;
+    if (isHostLittleEndian) {
+      viewBytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+    } else {
+      viewBytes = new Uint8Array(arr.length * 4);
+      const dv = new DataView(viewBytes.buffer);
+      if (dtype === 'float32') {
+        for (let i = 0; i < arr.length; i++) dv.setFloat32(i * 4, arr[i], true);
+      } else {
+        for (let i = 0; i < arr.length; i++) dv.setUint32(i * 4, arr[i] >>> 0, true);
+      }
+    }
     const ref: FwbBufferRef = {
       byteOffset: offset,
-      byteLength: copy.byteLength,
+      byteLength: viewBytes.byteLength,
       dtype,
     };
-    if (copy.byteLength > 0) {
-      binaryChunks.push(copy);
-      offset += copy.byteLength;
+    if (viewBytes.byteLength > 0) {
+      binaryChunks.push(viewBytes);
+      offset += viewBytes.byteLength;
     }
     return ref;
   };

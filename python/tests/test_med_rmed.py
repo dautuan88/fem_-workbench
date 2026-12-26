@@ -119,12 +119,26 @@ def test_rmed_reader_noeu_and_elga_and_vtu_export(tmp_path: Path) -> None:
     ds_back = load_fem_dataset(out_vtu)
     assert ds_back.timesteps[0].num_surface_cells == 4
 
-    # Loop 2: verify exact ELGA Gauss Point Cloud preservation
+    # Loop 2: verify exact ELGA Gauss Point Cloud preservation + binary FWB1 encoding
+    from fem_workbench_core import encode_fwb1
+    import json
+
     clouds = ts.metadata.get("elgaClouds", {})
     assert "RESU____SIGM_ELGA" in clouds
     g_cloud = clouds["RESU____SIGM_ELGA"]
     assert g_cloud["numPoints"] == 4
     assert np.allclose(g_cloud["values"], [80.0, 100.0, 120.0, 100.0])
+
+    raw_fwb = encode_fwb1(ds)
+    hdr_len = int.from_bytes(raw_fwb[4:8], "little")
+    hdr = json.loads(raw_fwb[8 : 8 + hdr_len].decode("utf-8").strip())
+    bin_cloud = hdr["timesteps"][0]["metadata"]["elgaClouds"]["RESU____SIGM_ELGA"]
+    assert "pointsBuffer" in bin_cloud and "valuesBuffer" in bin_cloud
+    assert "points" not in bin_cloud and "values" not in bin_cloud
+    pts_off = 8 + hdr_len + bin_cloud["pointsBuffer"]["byteOffset"]
+    vals_off = 8 + hdr_len + bin_cloud["valuesBuffer"]["byteOffset"]
+    assert np.allclose(np.frombuffer(raw_fwb[vals_off : vals_off + 16], dtype="<f4"), [80.0, 100.0, 120.0, 100.0])
+    assert len(np.frombuffer(raw_fwb[pts_off : pts_off + bin_cloud["pointsBuffer"]["byteLength"]], dtype="<f4")) == 12
 
 
 def test_rmed_elno_extrapolation_fwbz_and_aster_catalog(tmp_path: Path) -> None:

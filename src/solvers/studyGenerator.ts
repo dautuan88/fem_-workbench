@@ -1,6 +1,10 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import type { PythonBridge } from '../backend/pythonBridge.js';
+import { buildCodeAsterCantileverGeo } from './onboardingHelpers.js';
+
+export { buildCodeAsterCantileverGeo };
 
 interface MaterialPreset {
   label: string;
@@ -17,7 +21,10 @@ const MATERIALS: MaterialPreset[] = [
   { label: 'Concrete C30/37 (E=33 GPa, nu=0.20)', name: 'Concrete_C30', E: 33e9, nu: 0.2, rho: 2400, k: 1.8 },
 ];
 
-export async function generateSimulationStudyInteractive(onRefreshExplorer: () => void): Promise<void> {
+export async function generateSimulationStudyInteractive(
+  onRefreshExplorer: () => void,
+  pythonBridge?: PythonBridge
+): Promise<void> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) {
     vscode.window.showWarningMessage('Open a workspace folder before generating a simulation study.');
@@ -69,7 +76,10 @@ export async function generateSimulationStudyInteractive(onRefreshExplorer: () =
   } else {
     const commPath = path.join(dir, `${base}.comm`);
     const expPath = path.join(dir, `${base}.export`);
+    const geoPath = path.join(dir, 'mesh.geo');
+    const medPath = path.join(dir, 'mesh.med');
     await fs.writeFile(commPath, buildCodeAsterCommTemplate(scenarioPick.id, matPick), 'utf8');
+    await fs.writeFile(geoPath, buildCodeAsterCantileverGeo(), 'utf8');
     await fs.writeFile(
       expPath,
       [
@@ -87,11 +97,26 @@ export async function generateSimulationStudyInteractive(onRefreshExplorer: () =
       ].join('\n'),
       'utf8'
     );
+
+    let meshGenerated = false;
+    if (pythonBridge) {
+      try {
+        await pythonBridge.runGmshPayload(geoPath, { meshDim: 3, exportPath: medPath });
+        meshGenerated = true;
+      } catch {
+        // Optional Gmsh Python package absent; CodeAsterRunner / Gmsh Studio can still build mesh.med later
+      }
+    }
+
     await upsertManifest(dir, base, 'code_aster', matPick, `${base}.export`, `${base}.rmed`);
     onRefreshExplorer();
     await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(commPath));
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(expPath), 'femWorkbench.exportForm');
-    vscode.window.showInformationMessage(`Generated Code_Aster study '${base}.comm' + '${base}.export'.`);
+    vscode.window.showInformationMessage(
+      meshGenerated
+        ? `Generated runnable Code_Aster study '${base}.comm' + '${base}.export' + 'mesh.med'.`
+        : `Generated Code_Aster study '${base}.comm' + '${base}.export' + 'mesh.geo' (mesh.med will be generated with Gmsh before running).`
+    );
   }
 }
 

@@ -1,7 +1,9 @@
-import { execFile } from 'node:child_process';
+import { ChildProcess, execFile, spawn } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as readline from 'node:readline';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import { getCondaEnvPythonPath, getCondaSearchBaseDirs } from '../solvers/onboardingHelpers.js';
@@ -15,13 +17,51 @@ export interface PythonCandidate {
   source: 'setting' | 'workspace' | 'conda' | 'system';
 }
 
-export class PythonBridge {
+interface WorkerResponse {
+  id?: string;
+  ok?: boolean;
+  payloadPath?: string;
+  warnings?: string[];
+  error?: string;
+}
+
+export class PythonBridge implements vscode.Disposable {
   private selectedPythonPath: string | undefined;
+  private cachedResolvedPython: string | undefined;
+  private workerProc: ChildProcess | null = null;
+  private workerPyPath: string | undefined;
+  private workerPending = new Map<
+    string,
+    { resolve: (r: WorkerResponse) => void; reject: (err: Error) => void }
+  >();
+  private workerChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.selectedPythonPath =
       context.workspaceState.get<string>('femWorkbench.selectedPython') ??
       context.globalState.get<string>('femWorkbench.selectedPython');
+  }
+
+  public dispose(): void {
+    this.killWorker();
+  }
+
+  public invalidatePythonCache(): void {
+    this.cachedResolvedPython = undefined;
+    this.killWorker();
+  }
+
+  private killWorker(): void {
+    const proc = this.workerProc;
+    this.workerProc = null;
+    this.workerPyPath = undefined;
+    if (proc && !proc.killed) {
+      proc.kill();
+    }
+    for (const [, waiter] of this.workerPending.entries()) {
+      waiter.reject(new Error('Python worker stopped.'));
+    }
+    this.workerPending.clear();
   }
 
   public getBundledPythonRoot(): string {
@@ -30,6 +70,8 @@ export class PythonBridge {
 
   public async setSelectedPython(pythonPath: string): Promise<void> {
     this.selectedPythonPath = pythonPath;
+    this.cachedResolvedPython = pythonPath;
+    this.killWorker();
     if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
       await this.context.workspaceState.update('femWorkbench.selectedPython', pythonPath);
     }
@@ -49,8 +91,15 @@ export class PythonBridge {
 
   public async resolvePythonPath(): Promise<string> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench').get<string>('pythonPath', '').trim();
-    if (cfg) return cfg;
+    if (cfg) {
+      if (this.cachedResolvedPython !== cfg) {
+        this.cachedResolvedPython = cfg;
+        this.killWorker();
+      }
+      return cfg;
+    }
     if (this.selectedPythonPath) return this.selectedPythonPath;
+    if (this.cachedResolvedPython) return this.cachedResolvedPython;
 
     const candidates = await this.discoverPythonCandidates();
     if (candidates.length > 0) {
@@ -58,11 +107,13 @@ export class PythonBridge {
       for (const cand of candidates) {
         try {
           await execFileAsync(cand.pythonPath, ['-c', 'import numpy, h5py'], { timeout: 3000 });
+          this.cachedResolvedPython = cand.pythonPath;
           return cand.pythonPath;
         } catch {
           // Try next
         }
       }
+      this.cachedResolvedPython = candidates[0].pythonPath;
       return candidates[0].pythonPath;
     }
     return process.platform === 'win32' ? 'python' : 'python3';
@@ -218,28 +269,177 @@ export class PythonBridge {
     return JSON.parse(stdout) as Record<string, unknown>;
   }
 
-  public async loadFwbPayload(
-    filePath: string,
-    token?: vscode.CancellationToken,
-    skinOnly = false
-  ): Promise<{ bytes: Uint8Array; summary: Record<string, unknown> }> {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fwb-'));
-    const outPath = path.join(tmpDir, 'payload.fwb');
+  private ensureWorker(py: string): ChildProcess {
+    if (this.workerProc && !this.workerProc.killed && this.workerProc.exitCode === null && this.workerPyPath === py) {
+      return this.workerProc;
+    }
+    this.killWorker();
+    const proc = spawn(py, ['-m', 'fem_workbench_core.worker'], {
+      env: this.buildEnv(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.workerProc = proc;
+    this.workerPyPath = py;
+    let stderrTail = '';
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4000);
+    });
+
+    const onTerminate = (reason: string) => {
+      rl.close();
+      try {
+        if (proc.exitCode === null && !proc.killed) proc.kill('SIGKILL');
+      } catch {
+        // Already exited
+      }
+      if (this.workerProc === proc) {
+        this.workerProc = null;
+        this.workerPyPath = undefined;
+      }
+      const errMsg = stderrTail.trim() ? `${reason}: ${stderrTail.trim()}` : reason;
+      for (const [, waiter] of this.workerPending.entries()) {
+        waiter.reject(new Error(`Python backend failed (${py}): ${errMsg}`));
+      }
+      this.workerPending.clear();
+    };
+
+    const rl = readline.createInterface({ input: proc.stdout! });
+    rl.on('line', (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const resp = JSON.parse(trimmed) as WorkerResponse;
+        if (resp.id && this.workerPending.has(resp.id)) {
+          const waiter = this.workerPending.get(resp.id)!;
+          this.workerPending.delete(resp.id);
+          if (resp.ok) {
+            waiter.resolve(resp);
+          } else {
+            waiter.reject(new Error(`Python backend failed (${py}): ${resp.error || 'Worker request failed'}`));
+          }
+        }
+      } catch {
+        onTerminate(`Worker emitted non-JSON protocol frame: ${trimmed.slice(0, 200)}`);
+      }
+    });
+    proc.once('error', (err) => onTerminate(err.message));
+    proc.once('exit', (code, sig) => {
+      if (this.workerPending.size > 0) {
+        onTerminate(`Worker exited (code=${code}, signal=${sig})`);
+      } else {
+        rl.close();
+        if (this.workerProc === proc) {
+          this.workerProc = null;
+          this.workerPyPath = undefined;
+        }
+      }
+    });
+
+    return proc;
+  }
+
+  private async runWorkerRequest(
+    payload: Record<string, unknown>,
+    token?: vscode.CancellationToken
+  ): Promise<WorkerResponse> {
+    if (token?.isCancellationRequested) {
+      throw new Error('Operation cancelled.');
+    }
+    const run = async (): Promise<WorkerResponse> => {
+      if (token?.isCancellationRequested) {
+        throw new Error('Operation cancelled.');
+      }
+      const py = await this.resolvePythonPath();
+      const proc = this.ensureWorker(py);
+      const id = crypto.randomUUID();
+      return new Promise<WorkerResponse>((resolve, reject) => {
+        const sub = token?.onCancellationRequested(() => {
+          if (this.workerPending.delete(id)) {
+            this.killWorker();
+            reject(new Error('Operation cancelled.'));
+          }
+        });
+        const timer = setTimeout(() => {
+          if (this.workerPending.delete(id)) {
+            sub?.dispose();
+            this.killWorker();
+            reject(new Error(`Python backend worker timed out after 120s (${py}).`));
+          }
+        }, 120_000);
+        this.workerPending.set(id, {
+          resolve: (r) => {
+            clearTimeout(timer);
+            sub?.dispose();
+            resolve(r);
+          },
+          reject: (e) => {
+            clearTimeout(timer);
+            sub?.dispose();
+            reject(e);
+          },
+        });
+        const line = JSON.stringify({ ...payload, id }) + '\n';
+        proc.stdin?.write(line, 'utf8', (err) => {
+          if (err && this.workerPending.delete(id)) {
+            clearTimeout(timer);
+            sub?.dispose();
+            this.killWorker();
+            reject(new Error(`Python backend failed (${py}): ${err.message}`));
+          }
+        });
+      });
+    };
+
+    const next = this.workerChain.then(run, run);
+    this.workerChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  private async runFwbCommand(
+    tmpPrefix: string,
+    outFileName: string,
+    workerReq: Record<string, unknown>,
+    token?: vscode.CancellationToken
+  ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), tmpPrefix));
+    const outPath = path.join(tmpDir, outFileName);
     try {
-      const cfg = vscode.workspace.getConfiguration('femWorkbench');
-      const compressWire = cfg.get<boolean>('compressWirePayload', true);
-      const args = ['load', filePath, '--out', outPath, '--compress', compressWire ? 'auto' : 'never'];
-      if (skinOnly) args.push('--skin-only');
-      const stdout = await this.runCoreCli(args, token);
-      const parsed = JSON.parse(stdout) as { summary: Record<string, unknown> };
+      const parsed = await this.runWorkerRequest({ ...workerReq, outPath }, token);
       const buf = await fs.readFile(outPath);
+      const warnings = Array.isArray(parsed.warnings)
+        ? parsed.warnings.filter((w): w is string => typeof w === 'string')
+        : [];
       return {
         bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-        summary: parsed.summary,
+        warnings,
       };
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
+  }
+
+  private shouldCompressWire(): boolean {
+    return vscode.workspace.getConfiguration('femWorkbench').get<boolean>('compressWirePayload', true);
+  }
+
+  public async loadFwbPayload(
+    filePath: string,
+    token?: vscode.CancellationToken
+  ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
+    return this.runFwbCommand(
+      'fwb-',
+      'payload.fwb',
+      {
+        cmd: 'load',
+        inputPath: filePath,
+        compress: this.shouldCompressWire() ? 'auto' : 'never',
+      },
+      token
+    );
   }
 
   public async convertToVtu(
@@ -261,81 +461,47 @@ export class PythonBridge {
     normal: [number, number, number],
     timestepIndex = 0,
     token?: vscode.CancellationToken
-  ): Promise<{ bytes: Uint8Array; summary: Record<string, unknown> }> {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fwb-slice-'));
-    const outPath = path.join(tmpDir, 'slice.fwb');
-    try {
-      const stdout = await this.runCoreCli(
-        [
-          'slice',
-          filePath,
-          '--out',
-          outPath,
-          '--origin',
-          String(origin[0]),
-          String(origin[1]),
-          String(origin[2]),
-          '--normal',
-          String(normal[0]),
-          String(normal[1]),
-          String(normal[2]),
-          '--timestep',
-          String(timestepIndex),
-        ],
-        token
-      );
-      const parsed = JSON.parse(stdout) as { summary: Record<string, unknown> };
-      const buf = await fs.readFile(outPath);
-      return {
-        bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-        summary: parsed.summary,
-      };
-    } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    }
+  ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
+    return this.runFwbCommand(
+      'fwb-slice-',
+      'slice.fwb',
+      {
+        cmd: 'slice',
+        inputPath: filePath,
+        origin,
+        normal,
+        timestep: timestepIndex,
+      },
+      token
+    );
   }
 
   public async runGmshPayload(
     filePath: string,
     options: GmshRemeshOptions = {},
     token?: vscode.CancellationToken
-  ): Promise<{ bytes: Uint8Array; summary: Record<string, unknown> }> {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fwb-gmsh-'));
-    const outPath = path.join(tmpDir, 'gmsh.fwb');
-    try {
-      const args = ['gmsh', filePath, '--out', outPath];
-      if (options.meshDim !== undefined) args.push('--dim', String(options.meshDim));
-      if (options.refineSteps && options.refineSteps > 0) {
-        args.push('--refine', String(options.refineSteps));
-      }
-      if (options.recombine) args.push('--recombine');
-      if (options.elementOrder && options.elementOrder > 1) {
-        args.push('--order', String(options.elementOrder));
-      }
-      if (options.sizeFactor !== undefined) {
-        args.push('--size-factor', String(options.sizeFactor));
-      }
-      if (options.algo2d !== undefined) args.push('--algo2d', String(options.algo2d));
-      if (options.algo3d !== undefined) args.push('--algo3d', String(options.algo3d));
-      if (options.smoothSteps && options.smoothSteps > 0) {
-        args.push('--smooth', String(options.smoothSteps));
-      }
-      if (options.curvatureAdapt) args.push('--curvature');
-      if (options.optimizeMethod && options.optimizeMethod !== 'none') {
-        args.push('--optimize', options.optimizeMethod);
-      }
-      if (options.exportPath) args.push('--export', options.exportPath);
-      if (options.mshVersion2) args.push('--msh-v2');
-
-      const stdout = await this.runCoreCli(args, token);
-      const parsed = JSON.parse(stdout) as { summary: Record<string, unknown> };
-      const buf = await fs.readFile(outPath);
-      return {
-        bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-        summary: parsed.summary,
-      };
-    } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    }
+  ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
+    return this.runFwbCommand(
+      'fwb-gmsh-',
+      'gmsh.fwb',
+      {
+        cmd: 'gmsh',
+        inputPath: filePath,
+        dim: options.meshDim,
+        refine: options.refineSteps ?? 0,
+        recombine: Boolean(options.recombine),
+        order: options.elementOrder ?? 1,
+        sizeFactor: options.sizeFactor,
+        algo2d: options.algo2d,
+        algo3d: options.algo3d,
+        smooth: options.smoothSteps ?? 0,
+        curvature: Boolean(options.curvatureAdapt),
+        optimize: options.optimizeMethod && options.optimizeMethod !== 'none' ? options.optimizeMethod : undefined,
+        export: options.exportPath,
+        mshV2: Boolean(options.mshVersion2),
+        compress: this.shouldCompressWire() ? 'auto' : 'never',
+      },
+      token
+    );
   }
 }

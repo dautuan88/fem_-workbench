@@ -11,7 +11,7 @@ import numpy as np
 if TYPE_CHECKING:
     import h5py
 
-from ..derived import compute_von_mises
+from ..derived import append_derived_von_mises
 from ..schema import FemDataset, FemField, FemTimeStep
 from ..surface import extract_surface_and_wireframe
 
@@ -94,6 +94,7 @@ def _parse_grid(
     step_idx: int,
     warnings: list[str],
     cached_geom: tuple[np.ndarray, list[tuple[int, np.ndarray]]] | None = None,
+    include_volume: bool = True,
 ) -> tuple[FemTimeStep, tuple[np.ndarray, list[tuple[int, np.ndarray]]]]:
     time_elem = grid.find("Time")
     tval = float(time_elem.attrib.get("Value", step_idx)) if time_elem is not None else float(step_idx)
@@ -164,29 +165,25 @@ def _parse_grid(
             source_name=name,
         )
 
-    if not any("mises" in k.lower() for k in fields):
-        for f in list(fields.values()):
-            if f.num_components in (6, 9) and ("stress" in f.name.lower() or "sigm" in f.name.lower()):
-                try:
-                    vm = compute_von_mises(f.data, component_names=f.component_names)
-                    fields[f"{f.name}_VonMises"] = FemField(
-                        name=f"{f.name}_VonMises",
-                        association=f.association,
-                        data=vm,
-                        component_names=["VonMises"],
-                        provenance="derived",
-                        source_name=f.name,
-                    )
-                    if f.name in raw_vol_cell_fields:
-                        raw_vol_cell_fields[f"{f.name}_VonMises"] = compute_von_mises(
-                            raw_vol_cell_fields[f.name], component_names=f.component_names
-                        )
-                except Exception as exc:
-                    warnings.append(f"Skipped Von Mises derivation for '{f.name}': {exc}")
+    append_derived_von_mises(
+        fields,
+        raw_vol_cell_fields if include_volume else None,
+        warnings,
+        name_keywords=("stress", "sigm"),
+    )
 
-    vol_conn = np.concatenate([c[1] for c in cells]).astype(np.int64) if cells else np.zeros((0,), dtype=np.int64)
-    vol_types = np.asarray([c[0] for c in cells], dtype=np.int32)
-    vol_offsets = np.cumsum([len(c[1]) for c in cells], dtype=np.int64) if cells else np.zeros((0,), dtype=np.int64)
+    if include_volume and cells:
+        vol_conn: np.ndarray | None = np.concatenate([c[1] for c in cells]).astype(np.int64)
+        vol_types: np.ndarray | None = np.asarray([c[0] for c in cells], dtype=np.int32)
+        vol_offsets: np.ndarray | None = np.cumsum([len(c[1]) for c in cells], dtype=np.int64)
+    elif include_volume:
+        vol_conn = np.zeros((0,), dtype=np.int64)
+        vol_types = np.zeros((0,), dtype=np.int32)
+        vol_offsets = np.zeros((0,), dtype=np.int64)
+    else:
+        vol_conn = None
+        vol_types = None
+        vol_offsets = None
 
     ts = FemTimeStep(
         step_index=step_idx,
@@ -199,17 +196,17 @@ def _parse_grid(
         num_volume_cells=num_vol,
         num_surface_cells=num_surf,
         cell_types_summary=summary,
-        volume_points=pts,
+        volume_points=pts if include_volume else None,
         volume_connectivity=vol_conn,
         volume_cell_types=vol_types,
         volume_offsets=vol_offsets,
-        raw_volume_cell_fields=raw_vol_cell_fields,
+        raw_volume_cell_fields=raw_vol_cell_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
     )
     return ts, cached_geom
 
 
-def read_xdmf(path: str | Path) -> FemDataset:
+def read_xdmf(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Read an .xdmf / .xmf file with linked HDF5 data into FemDataset."""
     p = Path(path)
     root = ET.fromstring(p.read_text(encoding="utf-8", errors="replace"))
@@ -229,10 +226,14 @@ def read_xdmf(path: str | Path) -> FemDataset:
             if gtype == "Collection":
                 sub_grids = g.findall("Grid")
                 for sub in sub_grids:
-                    ts, cached_geom = _parse_grid(sub, p.parent, h5_cache, len(timesteps), warnings, cached_geom)
+                    ts, cached_geom = _parse_grid(
+                        sub, p.parent, h5_cache, len(timesteps), warnings, cached_geom, include_volume=include_volume
+                    )
                     timesteps.append(ts)
             else:
-                ts, cached_geom = _parse_grid(g, p.parent, h5_cache, len(timesteps), warnings, cached_geom)
+                ts, cached_geom = _parse_grid(
+                    g, p.parent, h5_cache, len(timesteps), warnings, cached_geom, include_volume=include_volume
+                )
                 timesteps.append(ts)
     finally:
         for h5f in h5_cache.values():

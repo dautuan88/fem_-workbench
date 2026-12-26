@@ -43,7 +43,7 @@ def _read_line(buf: bytes, pos: int) -> tuple[str, int]:
     return buf[pos:end].decode("utf-8", errors="replace").strip(), end + 1
 
 
-def read_gmsh_msh(path: str | Path) -> FemDataset:
+def read_gmsh_msh(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Read a Gmsh .msh (v2.x or v4.x, ASCII or binary) file into FemDataset."""
     p = Path(path)
     raw = p.read_bytes()
@@ -367,9 +367,18 @@ def read_gmsh_msh(path: str | Path) -> FemDataset:
     if isinstance(q_stats, dict) and q_stats.get("invertedCount", 0) > 0:
         warnings.append(f"Detected {q_stats['invertedCount']} inverted/negative-Jacobian element(s) in Gmsh mesh.")
 
-    vol_conn = np.concatenate([c[1] for c in render_cells]).astype(np.int64) if render_cells else np.zeros((0,), dtype=np.int64)
-    vol_types = np.asarray([c[0] for c in render_cells], dtype=np.int32)
-    vol_offsets = np.cumsum([len(c[1]) for c in render_cells], dtype=np.int64) if render_cells else np.zeros((0,), dtype=np.int64)
+    if include_volume and render_cells:
+        vol_conn: np.ndarray | None = np.concatenate([c[1] for c in render_cells]).astype(np.int64)
+        vol_types: np.ndarray | None = np.asarray([c[0] for c in render_cells], dtype=np.int32)
+        vol_offsets: np.ndarray | None = np.cumsum([len(c[1]) for c in render_cells], dtype=np.int64)
+    elif include_volume:
+        vol_conn = np.zeros((0,), dtype=np.int64)
+        vol_types = np.zeros((0,), dtype=np.int32)
+        vol_offsets = np.zeros((0,), dtype=np.int64)
+    else:
+        vol_conn = None
+        vol_types = None
+        vol_offsets = None
 
     ts = FemTimeStep(
         step_index=0,
@@ -382,11 +391,11 @@ def read_gmsh_msh(path: str | Path) -> FemDataset:
         num_volume_cells=num_vol,
         num_surface_cells=num_surf,
         cell_types_summary=summary,
-        volume_points=pts,
+        volume_points=pts if include_volume else None,
         volume_connectivity=vol_conn,
         volume_cell_types=vol_types,
         volume_offsets=vol_offsets,
-        raw_volume_cell_fields=raw_vol_fields,
+        raw_volume_cell_fields=raw_vol_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
     )
     return FemDataset(

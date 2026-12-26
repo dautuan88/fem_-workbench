@@ -299,12 +299,12 @@
       "editor/title": [
         {
           "command": "femWorkbench.openInGmshStudio",
-          "when": "resourceExtname == .geo || (resourceExtname == .py && femWorkbench.activePyIsFem)",
+          "when": "resourceExtname == .geo || (resourceExtname == .py && femWorkbench.activePyIsGmsh)",
           "group": "navigation"
         },
         {
           "command": "femWorkbench.runFenicsx",
-          "when": "resourceExtname == .py && femWorkbench.activePyIsFem",
+          "when": "resourceExtname == .py && femWorkbench.activePyIsFenicsx",
           "group": "navigation"
         },
         {
@@ -375,11 +375,6 @@
           "type": "number",
           "default": 64,
           "description": "Threshold (MB) above which the viewer warns or prefers surface decimation / Python backend streaming."
-        },
-        "femWorkbench.fastSkinOnly": {
-          "type": "boolean",
-          "default": false,
-          "description": "Skip volumetric cell cache when loading huge meshes so outer surface previews load faster over Remote SSH."
         },
         "femWorkbench.compressWirePayload": {
           "type": "boolean",

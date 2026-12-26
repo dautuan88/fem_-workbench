@@ -11,9 +11,9 @@ from typing import Any
 
 import numpy as np
 
-from ..derived import compute_von_mises
+from ..derived import append_derived_von_mises
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import extract_surface_and_wireframe
+from ..surface import extract_surface_and_wireframe, extract_surface_and_wireframe_flat
 
 _XML_DTYPE_MAP: dict[str, str] = {
     "Int8": "i1",
@@ -247,31 +247,7 @@ def _build_fields_from_piece(
             )
 
     # Auto-derive Von Mises if a 6/9-component stress tensor exists and VonMises is absent
-    existing_lower = {k.lower() for k in fields_out}
-    if not any("mises" in k for k in existing_lower):
-        for f in list(fields_out.values()):
-            lname = f.name.lower()
-            if f.num_components in (6, 9) and (
-                "stress" in lname or "sigm" in lname or "cauchy" in lname or "sigma" in lname
-            ):
-                try:
-                    vm = compute_von_mises(f.data, component_names=f.component_names)
-                    vm_name = f"{f.name}_VonMises"
-                    fields_out[vm_name] = FemField(
-                        name=vm_name,
-                        association=f.association,
-                        data=vm,
-                        component_names=["VonMises"],
-                        unit=f.unit,
-                        provenance="derived",
-                        source_name=f.name,
-                    )
-                    if f.name in raw_vol_cell_fields:
-                        raw_vol_cell_fields[vm_name] = compute_von_mises(
-                            raw_vol_cell_fields[f.name], component_names=f.component_names
-                        )
-                except Exception as exc:
-                    warnings.append(f"Skipped Von Mises derivation for '{f.name}': {exc}")
+    append_derived_von_mises(fields_out, raw_vol_cell_fields, warnings)
 
 
 def _cells_from_connectivity_offsets(
@@ -290,7 +266,7 @@ def _cells_from_connectivity_offsets(
     return cells
 
 
-def read_vtk_xml(path: Path) -> FemDataset:
+def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
     """Read a .vtu or .vtp XML file into a FemDataset."""
     raw = path.read_bytes()
     root, appended = _split_xml_and_appended(raw)
@@ -312,10 +288,13 @@ def read_vtk_xml(path: Path) -> FemDataset:
         raise ValueError(f"No <Piece> elements found in {path}")
 
     all_points: list[np.ndarray] = []
-    all_cells: list[tuple[int, np.ndarray]] = []
+    conn_parts: list[np.ndarray] = []
+    offset_parts: list[np.ndarray] = []
+    type_parts: list[np.ndarray] = []
     point_offset = 0
+    conn_offset = 0
 
-    # Merge multi-piece geometries safely, tracking piece cell/point counts
+    # Merge multi-piece geometries directly as flat arrays (zero per-cell Python tuple allocation)
     for piece in pieces:
         pts_node = piece.find("Points/DataArray")
         if pts_node is None:
@@ -329,11 +308,14 @@ def read_vtk_xml(path: Path) -> FemDataset:
             if cells_node is None:
                 raise ValueError("Missing <Cells> in UnstructuredGrid piece")
             arrays = {da.attrib.get("Name", ""): da for da in cells_node.findall("DataArray")}
-            conn = _parse_data_array(arrays["connectivity"], appended, endian_char, header_type, compressor).astype(np.int64)
-            offsets = _parse_data_array(arrays["offsets"], appended, endian_char, header_type, compressor).astype(np.int64)
-            types = _parse_data_array(arrays["types"], appended, endian_char, header_type, compressor).astype(np.int64)
-            conn = conn + point_offset
-            all_cells.extend(_cells_from_connectivity_offsets(conn, offsets, types))
+            conn = _parse_data_array(arrays["connectivity"], appended, endian_char, header_type, compressor).astype(np.int64, copy=False)
+            offsets = _parse_data_array(arrays["offsets"], appended, endian_char, header_type, compressor).astype(np.int64, copy=False)
+            types = _parse_data_array(arrays["types"], appended, endian_char, header_type, compressor).astype(np.int32, copy=False)
+            if offsets.size > 0:
+                conn_parts.append(conn + point_offset if point_offset else conn)
+                offset_parts.append(offsets + conn_offset if conn_offset else offsets)
+                type_parts.append(types)
+                conn_offset += int(offsets[-1])
         elif container.tag == "PolyData":
             for section, ctype in (("Polys", 7), ("Strips", 6), ("Lines", 4), ("Verts", 1)):
                 sec = piece.find(section)
@@ -342,19 +324,39 @@ def read_vtk_xml(path: Path) -> FemDataset:
                 arrays = {da.attrib.get("Name", ""): da for da in sec.findall("DataArray")}
                 if "connectivity" not in arrays or "offsets" not in arrays:
                     continue
-                conn = _parse_data_array(arrays["connectivity"], appended, endian_char, header_type, compressor).astype(np.int64)
-                offsets = _parse_data_array(arrays["offsets"], appended, endian_char, header_type, compressor).astype(np.int64)
+                conn = _parse_data_array(arrays["connectivity"], appended, endian_char, header_type, compressor).astype(np.int64, copy=False)
+                offsets = _parse_data_array(arrays["offsets"], appended, endian_char, header_type, compressor).astype(np.int64, copy=False)
                 if offsets.size == 0:
                     continue
-                conn = conn + point_offset
-                all_cells.extend(_cells_from_connectivity_offsets(conn, offsets, None, default_type=ctype))
+                conn_parts.append(conn + point_offset if point_offset else conn)
+                offset_parts.append(offsets + conn_offset if conn_offset else offsets)
+                type_parts.append(np.full(offsets.size, ctype, dtype=np.int32))
+                conn_offset += int(offsets[-1])
         else:
             raise ValueError(f"Unsupported VTK XML dataset tag: {container.tag}")
 
         point_offset += pts.shape[0]
 
     merged_points = np.vstack(all_points) if len(all_points) > 1 else all_points[0]
-    polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
+    vol_conn = (
+        (np.concatenate(conn_parts) if len(conn_parts) > 1 else conn_parts[0]).astype(np.int64, copy=False)
+        if conn_parts
+        else np.zeros((0,), dtype=np.int64)
+    )
+    vol_offsets = (
+        (np.concatenate(offset_parts) if len(offset_parts) > 1 else offset_parts[0]).astype(np.int64, copy=False)
+        if offset_parts
+        else np.zeros((0,), dtype=np.int64)
+    )
+    vol_types = (
+        (np.concatenate(type_parts) if len(type_parts) > 1 else type_parts[0]).astype(np.int32, copy=False)
+        if type_parts
+        else np.zeros((0,), dtype=np.int32)
+    )
+    total_cells = int(vol_offsets.shape[0])
+    polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe_flat(
+        vol_conn, vol_offsets, vol_types
+    )
 
     warnings: list[str] = []
     fields_out: dict[str, FemField] = {}
@@ -367,7 +369,7 @@ def read_vtk_xml(path: Path) -> FemDataset:
             header_type,
             compressor,
             surf_to_cell,
-            len(all_cells),
+            total_cells,
             fields_out,
             raw_vol_cell_fields,
             warnings,
@@ -381,15 +383,11 @@ def read_vtk_xml(path: Path) -> FemDataset:
             header_type,
             compressor,
             surf_to_cell,
-            len(all_cells),
+            total_cells,
             fields_out,
             raw_vol_cell_fields,
             warnings,
         )
-
-    vol_conn = np.concatenate([c[1] for c in all_cells]).astype(np.int64) if all_cells else np.zeros((0,), dtype=np.int64)
-    vol_types = np.asarray([c[0] for c in all_cells], dtype=np.int32)
-    vol_offsets = np.cumsum([len(c[1]) for c in all_cells], dtype=np.int64) if all_cells else np.zeros((0,), dtype=np.int64)
 
     ts = FemTimeStep(
         step_index=0,
@@ -402,11 +400,11 @@ def read_vtk_xml(path: Path) -> FemDataset:
         num_volume_cells=num_vol,
         num_surface_cells=num_surf,
         cell_types_summary=summary,
-        volume_points=merged_points,
-        volume_connectivity=vol_conn,
-        volume_cell_types=vol_types,
-        volume_offsets=vol_offsets,
-        raw_volume_cell_fields=raw_vol_cell_fields,
+        volume_points=merged_points if include_volume else None,
+        volume_connectivity=vol_conn if include_volume else None,
+        volume_cell_types=vol_types if include_volume else None,
+        volume_offsets=vol_offsets if include_volume else None,
+        raw_volume_cell_fields=raw_vol_cell_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
     )
     fmt = "vtu" if path.suffix.lower() == ".vtu" else "vtp"
@@ -417,11 +415,6 @@ def read_vtk_xml(path: Path) -> FemDataset:
         timesteps=[ts],
         warnings=warnings,
     )
-
-
-def _read_legacy_ascii_tokens(lines: list[str], start_idx: int) -> tuple[list[str], int]:
-    """Read legacy VTK tokens lazily starting from start_idx."""
-    return lines, start_idx
 
 
 def read_legacy_vtk(path: Path) -> FemDataset:
@@ -590,18 +583,7 @@ def read_legacy_vtk(path: Path) -> FemDataset:
             remapped_fields[k] = f
 
     # Auto-derive Von Mises for stress tensors
-    if not any("mises" in k.lower() for k in remapped_fields):
-        for f in list(remapped_fields.values()):
-            if f.num_components in (6, 9) and ("stress" in f.name.lower() or "sigm" in f.name.lower()):
-                vm = compute_von_mises(f.data, component_names=f.component_names)
-                remapped_fields[f"{f.name}_VonMises"] = FemField(
-                    name=f"{f.name}_VonMises",
-                    association=f.association,
-                    data=vm,
-                    component_names=["VonMises"],
-                    provenance="derived",
-                    source_name=f.name,
-                )
+    append_derived_von_mises(remapped_fields, None, warnings, name_keywords=("stress", "sigm"))
 
     ts = FemTimeStep(
         step_index=0,
@@ -783,7 +765,7 @@ def _offset_vtk_cells(arr: np.ndarray, offset: int) -> np.ndarray:
     return out
 
 
-def read_pvtu(path: str | Path) -> FemDataset:
+def read_pvtu(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Read parallel VTK UnstructuredGrid (.pvtu) referencing one or more MPI rank .vtu pieces."""
     p = Path(path)
     root = ET.fromstring(p.read_text(encoding="utf-8", errors="replace"))
@@ -801,7 +783,7 @@ def read_pvtu(path: str | Path) -> FemDataset:
         if not target.exists():
             warnings.append(f"Missing PVTU piece file: {target}")
             continue
-        sub = read_vtk_file(target)
+        sub = read_vtk_file(target, include_volume=include_volume)
         sub_datasets.append(sub)
         warnings.extend(sub.warnings)
 
@@ -903,14 +885,14 @@ def read_pvtu(path: str | Path) -> FemDataset:
     )
 
 
-def read_vtk_file(path: str | Path) -> FemDataset:
+def read_vtk_file(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Dispatch .vtu, .vtp, .pvtu, or .vtk files."""
     p = Path(path)
     ext = p.suffix.lower()
     if ext in (".vtu", ".vtp"):
-        return read_vtk_xml(p)
+        return read_vtk_xml(p, include_volume=include_volume)
     if ext == ".pvtu":
-        return read_pvtu(p)
+        return read_pvtu(p, include_volume=include_volume)
     if ext == ".vtk":
         return read_legacy_vtk(p)
     raise ValueError(f"Unsupported VTK extension: {ext}")

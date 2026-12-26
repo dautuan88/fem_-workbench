@@ -35,13 +35,13 @@ import vtkGenericRenderWindow from '@kitware/vtk.js/Rendering/Misc/GenericRender
 import { DecodedFwbPayload, decodeFwb1, decodeFwbAny } from '../parsers/fwbCodec.js';
 import {
   FieldAssociation,
+  FwbBufferRef,
   FwbFieldMeta,
   FwbTimestepMeta,
   HostToWebviewMessage,
   WebviewToHostMessage,
 } from '../types/fem.js';
 import {
-  buildLodDecimatedPolys,
   buildShrunkPolysAndPoints,
   ColorScaleMode,
   computeFieldDifference,
@@ -49,6 +49,7 @@ import {
   computeMinMaxLocations,
   computeSlicePlaneGeometry,
   computeSurfaceTopologyDiagnostics,
+  computeVonMisesFromBuffer,
   extractTopKTuples,
   ExtremeTupleRow,
   getDiagnosticGuide,
@@ -56,8 +57,17 @@ import {
   normalizeVec3,
   parseViewBookmark,
   serializeViewBookmark,
+  TopologyDiagnostics,
   ViewBookmark,
 } from './caeHelpers.js';
+import {
+  buildWebviewShellHtml,
+  COLORMAP_CHOICES,
+  extremeRowsToCsv,
+  renderLineProfileSvg,
+  renderQualityHistogramSvg,
+  renderTimeSeriesSvg,
+} from './charts.js';
 import {
   evaluateCalculatorExpression,
   FieldLookupEntry,
@@ -71,17 +81,6 @@ declare function acquireVsCodeApi(): {
 };
 
 const vscode = acquireVsCodeApi();
-
-const COLORMAP_CHOICES = [
-  'Cool to Warm',
-  'Cool to Warm (Extended)',
-  'Viridis (matplotlib)',
-  'Plasma (matplotlib)',
-  'Inferno (matplotlib)',
-  'Blue to Red Rainbow',
-  'jet',
-  'Grayscale',
-];
 
 function computeScalarArray(
   field: FwbFieldMeta,
@@ -107,46 +106,7 @@ function computeScalarArray(
   }
 
   if (componentMode === '__von_mises__' && (nc === 6 || nc === 9)) {
-    const out = new Float32Array(n);
-    const upper = field.componentNames.map((c) => c.toUpperCase());
-    const isCodeAster =
-      nc === 6 && upper.length >= 6 && (upper[4].includes('XZ') || upper[4].includes('SIXZ'));
-    const isVoigt =
-      nc === 6 &&
-      !isCodeAster &&
-      upper.length >= 6 &&
-      (upper[3].includes('YZ') || upper[3].includes('SIYZ'));
-    for (let i = 0; i < n; i++) {
-      const b = i * nc;
-      const sxx = raw[b];
-      const syy = nc === 9 ? raw[b + 4] : raw[b + 1];
-      const szz = nc === 9 ? raw[b + 8] : raw[b + 2];
-      let sxy = 0;
-      let syz = 0;
-      let sxz = 0;
-      if (nc === 9) {
-        sxy = 0.5 * (raw[b + 1] + raw[b + 3]);
-        sxz = 0.5 * (raw[b + 2] + raw[b + 6]);
-        syz = 0.5 * (raw[b + 5] + raw[b + 7]);
-      } else if (isCodeAster) {
-        sxy = raw[b + 3];
-        sxz = raw[b + 4];
-        syz = raw[b + 5];
-      } else if (isVoigt) {
-        syz = raw[b + 3];
-        sxz = raw[b + 4];
-        sxy = raw[b + 5];
-      } else {
-        sxy = raw[b + 3];
-        syz = raw[b + 4];
-        sxz = raw[b + 5];
-      }
-      const vmSq =
-        0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) +
-        3 * (sxy * sxy + syz * syz + sxz * sxz);
-      out[i] = Math.sqrt(Math.max(0, vmSq));
-    }
-    return out;
+    return computeVonMisesFromBuffer(raw, nc, field.componentNames);
   }
 
   const idx = Math.max(0, Math.min(nc - 1, parseInt(componentMode, 10) || 0));
@@ -201,7 +161,6 @@ class FemWebviewApp {
   private elgaCloudEnabled = false;
   private lodEnabled = false;
   private lodActive = false;
-  private lodPolyData = vtkPolyData.newInstance();
   private lastPickedPointId: number | null = null;
   private lastTimeSamples: Array<{ timeValue: number; label: string; value: number; xyz: [number, number, number] }> = [];
   private customFields: CustomCalcField[] = [];
@@ -265,6 +224,9 @@ class FemWebviewApp {
     maxVal: number;
   } | null = null;
   private axesEnabled = true;
+  private cachedTopoKey: string | null = null;
+  private cachedTopoResult: TopologyDiagnostics | null = null;
+  private volumeSliceDebounceTimer: number | null = null;
   private playTimer: number | null = null;
   private playFps = 2;
   private playBounce = false;
@@ -277,8 +239,10 @@ class FemWebviewApp {
 
   private transferChunks = new Map<
     string,
-    { total: number; buffer: Uint8Array; kind: 'dataset' | 'slice' | 'compare' }
+    { total: number; buffer: Uint8Array; kind: 'dataset' | 'slice' | 'compare' | 'timestep'; timestepIndex?: number }
   >();
+  private lazyStepPayloads = new Map<number, DecodedFwbPayload>();
+  private pendingTimesteps = new Set<number>();
 
   // VTK pipeline objects
   private grw!: ReturnType<typeof vtkGenericRenderWindow.newInstance>;
@@ -371,7 +335,6 @@ class FemWebviewApp {
   private elGmshExportFmt!: HTMLSelectElement;
   private elChkCadCurves!: HTMLInputElement;
   private elChkCadPoints!: HTMLInputElement;
-  private elPipelineList!: HTMLElement;
   private elGroupsSection!: HTMLElement;
   private elGroupChips!: HTMLElement;
   private elFieldSelect!: HTMLSelectElement;
@@ -446,6 +409,7 @@ class FemWebviewApp {
   private elExtremeTableBody!: HTMLElement;
   private elChkLod!: HTMLInputElement;
   private elChkElgaCloud!: HTMLInputElement;
+  private elChkOutline!: HTMLInputElement;
 
   constructor(root: HTMLElement) {
     this.buildDom(root);
@@ -456,471 +420,7 @@ class FemWebviewApp {
   }
 
   private buildDom(root: HTMLElement): void {
-    root.innerHTML = `
-      <div id="fw-root" class="fw-root">
-        <header class="fw-topbar">
-          <div class="fw-title-group">
-            <button id="btn-toggle-sidebar" class="fw-btn" title="Toggle Sidebar & Pipeline (Pipeline)">Pipeline</button>
-            <span id="lbl-filename" class="fw-filename">FEM 3D Viewer</span>
-            <span id="lbl-solver" class="fw-badge">VTK</span>
-            <span id="lbl-stats" class="fw-stats"></span>
-          </div>
-          <div class="fw-actions">
-            <button id="btn-probe" class="fw-btn" title="Probe point values [P]">Probe</button>
-            <button id="btn-measure" class="fw-btn" title="Measure 2-point distance [M]">Measure</button>
-            <button id="btn-minmax" class="fw-btn" title="Show 3D Min/Max pins">Min/Max</button>
-            <button id="btn-plot-line" class="fw-btn" title="Plot Over Line or Over Time profile">Plot</button>
-            <button id="btn-table" class="fw-btn" title="Top-25 Extreme Nodes/Cells SpreadSheet">Table</button>
-            <button id="btn-compare" class="fw-btn" title="Side-by-side Split Compare & Diff (B - A)">Compare</button>
-            <div class="fw-menu-popover">
-              <button id="btn-screenshot" class="fw-btn" title="Export viewport or report PNG">PNG ▾</button>
-              <div id="screenshot-menu" class="fw-menu-list hidden">
-                <button id="btn-shot-1x" class="fw-btn">Capture Current View (PNG)</button>
-                <button id="btn-shot-report" class="fw-btn">Report 2x (White BG + Legend)</button>
-                <button id="btn-shot-alpha" class="fw-btn">Report 2x (Transparent BG)</button>
-              </div>
-            </div>
-            <button id="btn-reset-cam" class="fw-btn" title="Fit / Reset Camera [F / R]">Reset View</button>
-            <button id="btn-focus-hud" class="fw-btn" title="Toggle Focus HUD [H]">Focus</button>
-            <button id="btn-reload" class="fw-btn" title="Reload file">Reload</button>
-          </div>
-        </header>
-
-        <div class="fw-main">
-          <aside id="sidebar" class="fw-sidebar">
-            <div id="warnings-box"></div>
-
-            <div class="fw-tab-bar" role="tablist">
-              <button class="fw-tab-btn active" data-tab="all">All</button>
-              <button class="fw-tab-btn" data-tab="model">Model</button>
-              <button class="fw-tab-btn" data-tab="color">Color</button>
-              <button class="fw-tab-btn" data-tab="filters">Filters</button>
-              <button id="tab-btn-gmsh" class="fw-tab-btn" data-tab="gmsh" style="display:none">Gmsh</button>
-            </div>
-
-            <div class="fw-section">
-              <div class="fw-section-title">Pipeline Browser</div>
-              <div id="pipeline-list" class="fw-pipeline-list"></div>
-            </div>
-
-            <div id="gmsh-section" class="fw-section" data-cat="gmsh" style="display:none">
-              <div class="fw-section-title">Gmsh Desktop Studio</div>
-              <div class="fw-gmsh-grid">
-                <button id="btn-gmsh-1d" class="fw-btn">1D</button>
-                <button id="btn-gmsh-2d" class="fw-btn">2D</button>
-                <button id="btn-gmsh-3d" class="fw-btn">3D</button>
-                <button id="btn-gmsh-refine" class="fw-btn">Refine</button>
-              </div>
-              <div class="fw-row">
-                <label><input id="chk-gmsh-recombine" type="checkbox" /> Recombine Quad/Hex</label>
-              </div>
-              <div class="fw-row">
-                <label><input id="chk-gmsh-autoremesh" type="checkbox" /> Auto-Remesh on Save</label>
-              </div>
-              <div class="fw-row">
-                <label>Order</label>
-                <select id="sel-gmsh-order" class="fw-select">
-                  <option value="1" selected>1st Order (Linear)</option>
-                  <option value="2">2nd Order (Quadratic)</option>
-                </select>
-              </div>
-              <div class="fw-row">
-                <label>Size Factor</label>
-                <input id="inp-gmsh-size" class="fw-input" type="number" step="0.1" min="0.1" max="10" value="1.0" />
-              </div>
-              <div class="fw-row">
-                <label>2D Algo</label>
-                <select id="sel-gmsh-algo2d" class="fw-select">
-                  <option value="6" selected>Frontal-Delaunay</option>
-                  <option value="5">Delaunay</option>
-                  <option value="1">MeshAdapt</option>
-                  <option value="2">Automatic</option>
-                </select>
-              </div>
-              <div class="fw-row">
-                <label>3D Algo</label>
-                <select id="sel-gmsh-algo3d" class="fw-select">
-                  <option value="1" selected>Delaunay</option>
-                  <option value="10">HXT (Parallel)</option>
-                  <option value="4">Frontal</option>
-                </select>
-              </div>
-              <div class="fw-row">
-                <label>Smoothing</label>
-                <input id="inp-gmsh-smooth" class="fw-input" type="number" min="0" max="50" step="1" value="0" title="Laplace 2D smoothing iterations" />
-              </div>
-              <div class="fw-row">
-                <label><input id="chk-gmsh-curvature" type="checkbox" /> Curvature Sizing</label>
-              </div>
-              <div class="fw-row">
-                <label>Optimize</label>
-                <select id="sel-gmsh-optimize" class="fw-select">
-                  <option value="none" selected>None</option>
-                  <option value="Netgen">Netgen (3D)</option>
-                  <option value="HighOrder">HighOrder (P2)</option>
-                </select>
-              </div>
-              <div class="fw-row">
-                <label><input id="chk-cad-curves" type="checkbox" checked /> CAD Curves</label>
-                <label><input id="chk-cad-points" type="checkbox" checked /> CAD Pts</label>
-              </div>
-              <div class="fw-row">
-                <button id="btn-gmsh-pick-cad" class="fw-btn" style="width:100%" title="Click a surface in 3D view to inspect its CAD Tag and insert Physical Group / MeshSize into .geo/.py">Pick CAD Surface Tag</button>
-              </div>
-              <div id="gmsh-cad-inspector" class="fw-entity-card hidden"></div>
-              <div id="gmsh-entities-list" class="fw-gmsh-entities"></div>
-              <div class="fw-row">
-                <select id="sel-gmsh-export" class="fw-select">
-                  <option value="med">.med (Code_Aster)</option>
-                  <option value="vtu">.vtu (ParaView)</option>
-                  <option value="msh">.msh (Gmsh)</option>
-                  <option value="inp">.inp (Abaqus)</option>
-                  <option value="stl">.stl (Surface)</option>
-                </select>
-                <button id="btn-gmsh-export" class="fw-btn">Export</button>
-              </div>
-            </div>
-
-            <div id="quality-section" class="fw-section" data-cat="model" style="display:none">
-              <div class="fw-section-title">Mesh Quality &amp; Topology</div>
-              <div class="fw-triple-grid">
-                <button id="btn-gmsh-q-sicn" class="fw-btn">SICN</button>
-                <button id="btn-gmsh-q-gamma" class="fw-btn">Gamma</button>
-                <button id="btn-gmsh-q-ar" class="fw-btn">AR</button>
-              </div>
-              <div class="fw-row">
-                <button id="btn-isolate-bad-q" class="fw-btn" style="width:100%">Isolate Bad (SICN &lt; 0.2)</button>
-              </div>
-              <div class="fw-row">
-                <button id="btn-free-edges" class="fw-btn" title="Highlight open free boundary and non-manifold edges">Free Edges</button>
-                <span id="lbl-topo-status" class="fw-status-badge">—</span>
-              </div>
-              <svg id="quality-histogram" class="fw-quality-hist" viewBox="0 0 220 54"></svg>
-              <div id="gmsh-quality-summary" class="fw-quality-summary"></div>
-            </div>
-
-            <div id="groups-section" class="fw-section" data-cat="model" style="display:none">
-              <div class="fw-section-title">Physical Groups & Sets</div>
-              <div id="bc-load-bar" class="fw-row" style="display:none">
-                <label><input id="chk-bc-symbols" type="checkbox" checked /> BC/Load 3D</label>
-                <span id="bc-load-badge" class="fw-status-badge"></span>
-              </div>
-              <div id="group-chips" class="fw-group-chips"></div>
-            </div>
-
-            <details class="fw-accordion" data-cat="color" open>
-              <summary>Representation &amp; Camera</summary>
-              <div class="fw-accordion-body">
-                <div class="fw-row">
-                  <label>Style [W]</label>
-                  <select id="sel-repr" class="fw-select">
-                    <option value="surfaceEdges">Surface + Edges</option>
-                    <option value="surface">Surface</option>
-                    <option value="wireframe">Wireframe</option>
-                    <option value="points">Points</option>
-                  </select>
-                </div>
-                <div class="fw-row">
-                  <label>Opacity</label>
-                  <input id="rng-opacity" type="range" min="0.1" max="1" step="0.05" value="1" />
-                </div>
-                <div class="fw-row">
-                  <label>Shrink <span id="lbl-shrink">1.00</span></label>
-                  <input id="rng-shrink" type="range" min="0.6" max="1" step="0.05" value="1" title="Shrink elements toward centroid to inspect interior connectivity" />
-                </div>
-                <div class="fw-row">
-                  <label title="Decimate mesh during mouse orbit for 500k+ meshes"><input id="chk-lod" type="checkbox" /> Orbit LOD</label>
-                  <label title="Show unsmoothed Code_Aster ELGA Gauss points"><input id="chk-elga-cloud" type="checkbox" /> ELGA Points</label>
-                </div>
-                <div class="fw-row">
-                  <label>Backdrop</label>
-                  <select id="sel-bg" class="fw-select">
-                    <option value="slate">Slate Dark</option>
-                    <option value="navy">Deep Blue</option>
-                    <option value="light">Engineering Light</option>
-                  </select>
-                </div>
-                <div class="fw-row">
-                  <label>Mouse</label>
-                  <select id="sel-mouse-preset" class="fw-select" title="Left/Middle/Right orbit/pan/zoom convention">
-                    <option value="paraview" selected>ParaView / VTK</option>
-                    <option value="gmsh">Gmsh (L:Rot, R:Pan, M:Zoom)</option>
-                    <option value="abaqus">Abaqus/ANSYS (M:Rot, R:Pan)</option>
-                    <option value="macTrackpad">Mac Trackpad (Pinch Zoom)</option>
-                  </select>
-                </div>
-                <div class="fw-btn-grid">
-                  <button class="fw-btn cam-preset" data-view="iso" title="Isometric [6]">Iso</button>
-                  <button class="fw-btn cam-preset" data-view="x" title="+X View [1]">+X</button>
-                  <button class="fw-btn cam-preset" data-view="y" title="+Y View [3]">+Y</button>
-                  <button class="fw-btn cam-preset" data-view="z" title="+Z View [5]">+Z</button>
-                  <button id="btn-axes" class="fw-btn active">Axes</button>
-                </div>
-                <div class="fw-range-pair">
-                  <button id="btn-save-view" class="fw-btn" title="Save .fwb-view.json bookmark">Save View</button>
-                  <button id="btn-load-view" class="fw-btn" title="Load .fwb-view.json bookmark">Load View</button>
-                </div>
-              </div>
-            </details>
-
-            <details class="fw-accordion" data-cat="color" open>
-              <summary>Coloring &amp; Engineering Scale</summary>
-              <div class="fw-accordion-body">
-                <div class="fw-row">
-                  <label>Field</label>
-                  <select id="sel-field" class="fw-select"></select>
-                </div>
-                <div class="fw-row">
-                  <label>Comp</label>
-                  <select id="sel-comp" class="fw-select"></select>
-                </div>
-                <div class="fw-row">
-                  <label>Palette</label>
-                  <select id="sel-cmap" class="fw-select"></select>
-                </div>
-                <div class="fw-range-pair">
-                  <select id="sel-cmap-bands" class="fw-select" title="Colorbar contour bands">
-                    <option value="256" selected>Smooth</option>
-                    <option value="8">8 Bands</option>
-                    <option value="12">12 Bands</option>
-                    <option value="16">16 Bands</option>
-                  </select>
-                  <select id="sel-cmap-scale" class="fw-select" title="Color mapping scale">
-                    <option value="linear" selected>Linear</option>
-                    <option value="log10">Log10</option>
-                  </select>
-                </div>
-                <div class="fw-row">
-                  <label>Unit</label>
-                  <input id="inp-color-unit" class="fw-input" type="text" placeholder="Auto (e.g. MPa, mm)" />
-                </div>
-                <div class="fw-row">
-                  <label><input id="chk-autorange" type="checkbox" checked /> Auto Range</label>
-                  <button id="btn-reset-range" class="fw-btn">Fit</button>
-                </div>
-                <div class="fw-range-pair">
-                  <input id="inp-min" class="fw-input" type="number" step="any" placeholder="Min" disabled />
-                  <input id="inp-max" class="fw-input" type="number" step="any" placeholder="Max" disabled />
-                </div>
-                <div class="fw-row">
-                  <label title="Highlight values above Yield / Allowable Limit in red"><input id="chk-yield-clamp" type="checkbox" /> Yield Cap (Re)</label>
-                  <input id="inp-yield-limit" class="fw-input" type="number" step="any" value="250" style="width:92px" />
-                </div>
-              </div>
-            </details>
-
-            <details id="acc-warp" class="fw-accordion" data-cat="filters">
-              <summary>Filter: Warp By Vector</summary>
-              <div class="fw-accordion-body">
-                <div class="fw-row">
-                  <label><input id="chk-deform" type="checkbox" /> Enable Warp</label>
-                </div>
-                <div class="fw-row">
-                  <label>Vector</label>
-                  <select id="sel-deform-field" class="fw-select"></select>
-                </div>
-                <div class="fw-row">
-                  <label>Scale</label>
-                  <input id="inp-deform-scale" class="fw-input" type="number" step="any" value="1" />
-                </div>
-                <div class="fw-row">
-                  <label title="Oscillate displacement sinusoidally (~sin ωt for modal / harmonic views)"><input id="chk-warp-harmonic" type="checkbox" /> Modal ~sin(ωt)</label>
-                  <button id="btn-warp-play" class="fw-btn" disabled>Animate Mode</button>
-                </div>
-              </div>
-            </details>
-
-            <details id="acc-thresh" class="fw-accordion" data-cat="filters">
-              <summary>Filter: Threshold</summary>
-              <div class="fw-accordion-body">
-                <div class="fw-row">
-                  <label><input id="chk-thresh" type="checkbox" /> Isolate Range</label>
-                  <button id="btn-thresh-fit" class="fw-btn">Auto</button>
-                </div>
-                <div class="fw-range-pair">
-                  <input id="inp-thresh-min" class="fw-input" type="number" step="any" placeholder="Min" />
-                  <input id="inp-thresh-max" class="fw-input" type="number" step="any" placeholder="Max" />
-                </div>
-              </div>
-            </details>
-
-            <details id="acc-slice" class="fw-accordion" data-cat="filters">
-              <summary>Filter: Clip / Solid Slice</summary>
-              <div class="fw-accordion-body">
-                <div class="fw-row">
-                  <label>Mode</label>
-                  <select id="sel-slice-mode" class="fw-select">
-                    <option value="off">Off</option>
-                    <option value="clip">Clip (Half-Space)</option>
-                    <option value="slice">Surface Contour Cut</option>
-                    <option value="volumeSlice">Solid Volumetric Slice (Python)</option>
-                  </select>
-                </div>
-                <div class="fw-row">
-                  <label>Preset</label>
-                  <select id="sel-slice-axis" class="fw-select">
-                    <option value="x">X Normal (1, 0, 0)</option>
-                    <option value="y">Y Normal (0, 1, 0)</option>
-                    <option value="z" selected>Z Normal (0, 0, 1)</option>
-                    <option value="diag">45° XZ Normal</option>
-                    <option value="custom">Custom Normal</option>
-                  </select>
-                </div>
-                <div class="fw-triple-grid">
-                  <input id="inp-slice-nx" class="fw-input" type="number" step="0.1" value="0" title="Normal X" />
-                  <input id="inp-slice-ny" class="fw-input" type="number" step="0.1" value="0" title="Normal Y" />
-                  <input id="inp-slice-nz" class="fw-input" type="number" step="0.1" value="1" title="Normal Z" />
-                </div>
-                <div class="fw-row">
-                  <label>Offset</label>
-                  <input id="rng-slice-pos" type="range" min="0" max="100" value="50" />
-                </div>
-                <div class="fw-row">
-                  <label><input id="chk-slice-flip" type="checkbox" /> Flip Normal</label>
-                  <label><input id="chk-slice-preview" type="checkbox" checked /> Plane Gizmo</label>
-                </div>
-              </div>
-            </details>
-
-            <details id="acc-glyph" class="fw-accordion" data-cat="filters">
-              <summary>Filter: 3D Vector Glyphs</summary>
-              <div class="fw-accordion-body">
-                <div class="fw-row">
-                  <label><input id="chk-glyph" type="checkbox" /> Show Arrows</label>
-                </div>
-                <div class="fw-row">
-                  <label>Vector</label>
-                  <select id="sel-glyph-field" class="fw-select"></select>
-                </div>
-                <div class="fw-row">
-                  <label>Stride</label>
-                  <input id="inp-glyph-stride" class="fw-input" type="number" min="1" max="100" value="2" />
-                </div>
-                <div class="fw-row">
-                  <label>Scale</label>
-                  <input id="inp-glyph-scale" class="fw-input" type="number" step="any" value="1" />
-                </div>
-              </div>
-            </details>
-
-            <details id="acc-calc" class="fw-accordion" data-cat="filters">
-              <summary>Filter: Calculator</summary>
-              <div class="fw-accordion-body">
-                <input id="inp-calc-name" class="fw-input" type="text" placeholder="Result name (e.g. Disp_mm)" />
-                <input id="inp-calc-expr" class="fw-input" type="text" placeholder="Formula: mag(DEPL) * 1000" />
-                <div class="fw-row">
-                  <button id="btn-calc-apply" class="fw-btn" style="width:100%">Compute Derived Field</button>
-                </div>
-                <div id="calc-error" style="color:#fca5a5;font-size:10px;"></div>
-              </div>
-            </details>
-          </aside>
-
-          <div id="sidebar-resizer" class="fw-resizer" title="Drag to resize sidebar"></div>
-
-          <div id="viewport" class="fw-viewport">
-            <button id="btn-exit-focus" class="fw-focus-pill hidden">Exit Focus [H]</button>
-
-            <div id="viewcube" class="fw-viewcube" title="Quick Camera Views">
-              <button class="fw-btn cam-preset fw-viewcube-iso" data-view="iso">Iso [6]</button>
-              <button class="fw-btn cam-preset" data-view="x">+X</button>
-              <button class="fw-btn cam-preset" data-view="-x">-X</button>
-              <button class="fw-btn cam-preset" data-view="y">+Y</button>
-              <button class="fw-btn cam-preset" data-view="-y">-Y</button>
-              <button class="fw-btn cam-preset" data-view="z">+Z</button>
-              <button class="fw-btn cam-preset" data-view="-z">-Z</button>
-            </div>
-
-            <div id="pin-layer" class="fw-pin-layer">
-              <div id="pin-max" class="fw-pin max hidden"></div>
-              <div id="pin-min" class="fw-pin min hidden"></div>
-            </div>
-          </div>
-
-          <div id="compare-pane" class="fw-compare-pane hidden">
-            <div class="fw-compare-header">
-              <strong id="lbl-compare-title">Compare (B)</strong>
-              <div class="fw-actions">
-                <label><input id="chk-compare-link" type="checkbox" checked /> Link Cam</label>
-                <label title="Compute (B - A) when meshes share node/cell count"><input id="chk-compare-diff" type="checkbox" /> Diff (B−A)</label>
-                <button id="btn-compare-close" class="fw-btn">Close</button>
-              </div>
-            </div>
-            <div id="compare-viewport" class="fw-compare-viewport"></div>
-          </div>
-
-          <div id="probe-card" class="fw-probe-card hidden"></div>
-          <div id="measure-card" class="fw-measure-card hidden"></div>
-
-          <div id="colorbar" class="fw-colorbar hidden">
-            <div id="cb-title" class="fw-colorbar-title"></div>
-            <div id="cb-sub" class="fw-colorbar-sub"></div>
-            <div class="fw-colorbar-body">
-              <canvas id="cb-canvas" width="18" height="140"></canvas>
-              <div class="fw-colorbar-ticks">
-                <span id="cb-max">1</span>
-                <span id="cb-mid">0.5</span>
-                <span id="cb-min">0</span>
-              </div>
-            </div>
-          </div>
-
-          <div id="status-overlay" class="fw-overlay-status">
-            <div id="status-text">Waiting for FEM mesh data...</div>
-          </div>
-        </div>
-
-        <section id="chart-drawer" class="fw-chart-drawer hidden">
-          <div class="fw-chart-header">
-            <strong id="chart-title">Plot Over Line</strong>
-            <div class="fw-actions">
-              <select id="sel-plot-axis" class="fw-select" style="width:145px">
-                <option value="x">Centerline X</option>
-                <option value="y">Centerline Y</option>
-                <option value="z">Centerline Z</option>
-                <option value="picked">Picked A → B Line</option>
-                <option value="overTime">Point Over Time</option>
-              </select>
-              <button id="btn-export-csv" class="fw-btn">Export CSV</button>
-              <button id="btn-close-chart" class="fw-btn">Close</button>
-            </div>
-          </div>
-          <svg id="chart-svg" class="fw-chart-svg" viewBox="0 0 640 120" preserveAspectRatio="none"></svg>
-        </section>
-
-        <section id="table-drawer" class="fw-table-drawer hidden">
-          <div class="fw-chart-header">
-            <strong id="table-title">SpreadSheet View (Top-25 Extremes)</strong>
-            <div class="fw-actions">
-              <button id="btn-table-csv" class="fw-btn">Export CSV</button>
-              <button id="btn-close-table" class="fw-btn">Close</button>
-            </div>
-          </div>
-          <table class="fw-extreme-table">
-            <thead>
-              <tr><th>#</th><th>Tuple ID</th><th>Value</th><th>Coordinates (X, Y, Z)</th></tr>
-            </thead>
-            <tbody id="extreme-table-body"></tbody>
-          </table>
-        </section>
-
-        <footer id="timebar" class="fw-timebar hidden">
-          <button id="btn-prev-step" class="fw-btn">Prev</button>
-          <button id="btn-play" class="fw-btn" title="Play/Pause [Space]">Play</button>
-          <button id="btn-next-step" class="fw-btn">Next</button>
-          <input id="rng-step" type="range" min="0" max="0" value="0" style="flex:1" />
-          <span id="lbl-time" class="fw-time-label">Step 0</span>
-          <label title="Loop back and forth across steps"><input id="chk-time-bounce" type="checkbox" /> Bounce</label>
-          <label title="Lock colorbar Min/Max across all timesteps"><input id="chk-global-range" type="checkbox" /> Global Range</label>
-          <select id="sel-fps" class="fw-select" style="width:74px">
-            <option value="1">1 fps</option>
-            <option value="2" selected>2 fps</option>
-            <option value="5">5 fps</option>
-            <option value="10">10 fps</option>
-          </select>
-        </footer>
-      </div>
-    `;
+    root.innerHTML = buildWebviewShellHtml();
 
     this.elRoot = root.querySelector('#fw-root')!;
     this.elViewport = root.querySelector('#viewport')!;
@@ -933,7 +433,6 @@ class FemWebviewApp {
     this.elSolverBadge = root.querySelector('#lbl-solver')!;
     this.elStats = root.querySelector('#lbl-stats')!;
     this.elWarnings = root.querySelector('#warnings-box')!;
-    this.elPipelineList = root.querySelector('#pipeline-list')!;
     this.elGmshSection = root.querySelector('#gmsh-section')!;
     this.elQualitySection = root.querySelector('#quality-section')!;
     this.elQualityHist = root.querySelector('#quality-histogram')!;
@@ -1034,6 +533,7 @@ class FemWebviewApp {
     this.elExtremeTableBody = root.querySelector('#extreme-table-body')!;
     this.elChkLod = root.querySelector('#chk-lod')!;
     this.elChkElgaCloud = root.querySelector('#chk-elga-cloud')!;
+    this.elChkOutline = root.querySelector('#chk-outline')!;
 
     for (const name of COLORMAP_CHOICES) {
       const opt = document.createElement('option');
@@ -1462,6 +962,19 @@ class FemWebviewApp {
     btnMinMax.addEventListener('click', () => {
       this.minMaxPinsEnabled = !this.minMaxPinsEnabled;
       btnMinMax.classList.toggle('active', this.minMaxPinsEnabled);
+      if (
+        this.minMaxPinsEnabled &&
+        !this.minMaxWorldPts &&
+        this.activeFieldName !== '__solid__' &&
+        this.activeRenderScalars.length > 0
+      ) {
+        this.minMaxWorldPts = computeMinMaxLocations(
+          this.activeRenderPoints,
+          this.activeRenderPolys,
+          this.activeRenderScalars,
+          this.activeRenderAssoc
+        );
+      }
       this.updateMinMaxPinsScreenPos();
     });
 
@@ -1473,7 +986,6 @@ class FemWebviewApp {
       this.pickLineActor.setVisibility(this.plotLineEnabled && this.plotAxis === 'picked' && this.pickedLinePts.length === 2);
       if (this.plotLineEnabled) this.updatePlotOverLine();
       else this.grw.getRenderWindow().render();
-      this.renderPipelineBrowser();
     });
     document.getElementById('btn-close-chart')?.addEventListener('click', () => {
       this.plotLineEnabled = false;
@@ -1481,7 +993,6 @@ class FemWebviewApp {
       this.elChartDrawer.classList.add('hidden');
       this.pickLineActor.setVisibility(false);
       this.grw.getRenderWindow().render();
-      this.renderPipelineBrowser();
     });
     this.elPlotAxis.addEventListener('change', () => {
       this.plotAxis = this.elPlotAxis.value as typeof this.plotAxis;
@@ -1532,13 +1043,8 @@ class FemWebviewApp {
     });
     document.getElementById('btn-table-csv')?.addEventListener('click', () => {
       if (this.lastExtremeRows.length === 0) return;
-      const rows = [
-        'rank,id,value,x,y,z',
-        ...this.lastExtremeRows.map(
-          (r, idx) => `${idx + 1},${r.id},${r.value},${r.xyz[0]},${r.xyz[1]},${r.xyz[2]}`
-        ),
-      ];
-      const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+      const csvText = extremeRowsToCsv(this.activeFieldName, this.lastExtremeRows);
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1573,6 +1079,11 @@ class FemWebviewApp {
     this.elChkElgaCloud.addEventListener('change', () => {
       this.elgaCloudEnabled = this.elChkElgaCloud.checked;
       this.updateElgaCloudPipeline();
+      this.grw.getRenderWindow().render();
+    });
+    this.elChkOutline.addEventListener('change', () => {
+      this.outlineEnabled = this.elChkOutline.checked;
+      this.outlineActor.setVisibility(this.outlineEnabled);
       this.grw.getRenderWindow().render();
     });
 
@@ -1789,19 +1300,36 @@ class FemWebviewApp {
       this.elSliceNy.value = String(Number(this.sliceNormal[1].toFixed(3)));
       this.elSliceNz.value = String(Number(this.sliceNormal[2].toFixed(3)));
     };
-    const triggerSliceRefresh = (prevMode: typeof this.sliceMode) => {
+    const triggerSliceRefresh = (prevMode: typeof this.sliceMode, isLiveInput = false) => {
       if (this.sliceMode !== 'off') this.elAccSlice.open = true;
       if (this.sliceMode === 'volumeSlice') {
-        this.requestBackendVolumeSlice();
+        if (this.volumeSliceDebounceTimer !== null) {
+          window.clearTimeout(this.volumeSliceDebounceTimer);
+          this.volumeSliceDebounceTimer = null;
+        }
+        if (isLiveInput) {
+          this.applySlicePipeline();
+          this.volumeSliceDebounceTimer = window.setTimeout(() => {
+            this.volumeSliceDebounceTimer = null;
+            if (this.sliceMode === 'volumeSlice') {
+              this.requestBackendVolumeSlice();
+            }
+          }, 180);
+        } else {
+          this.requestBackendVolumeSlice();
+        }
       } else if (prevMode === 'volumeSlice') {
+        if (this.volumeSliceDebounceTimer !== null) {
+          window.clearTimeout(this.volumeSliceDebounceTimer);
+          this.volumeSliceDebounceTimer = null;
+        }
         this.slicePayload = null;
         this.applyActiveStep(false);
       } else {
         this.applySlicePipeline();
       }
-      this.renderPipelineBrowser();
     };
-    const onSlicePresetChange = () => {
+    const onSlicePresetChange = (isLiveInput = false) => {
       const prevMode = this.sliceMode;
       this.sliceMode = this.elSliceMode.value as typeof this.sliceMode;
       this.sliceAxis = this.elSliceAxis.value as typeof this.sliceAxis;
@@ -1813,7 +1341,7 @@ class FemWebviewApp {
       this.slicePercent = parseFloat(this.elSlicePercent.value);
       this.sliceFlip = this.elSliceFlip.checked;
       this.slicePreviewEnabled = this.elSlicePreview.checked;
-      triggerSliceRefresh(prevMode);
+      triggerSliceRefresh(prevMode, isLiveInput);
     };
     const onSliceCustomNormal = () => {
       const prevMode = this.sliceMode;
@@ -1826,11 +1354,12 @@ class FemWebviewApp {
       );
       triggerSliceRefresh(prevMode);
     };
-    this.elSliceMode.addEventListener('change', onSlicePresetChange);
-    this.elSliceAxis.addEventListener('change', onSlicePresetChange);
-    this.elSlicePercent.addEventListener('input', onSlicePresetChange);
-    this.elSliceFlip.addEventListener('change', onSlicePresetChange);
-    this.elSlicePreview.addEventListener('change', onSlicePresetChange);
+    this.elSliceMode.addEventListener('change', () => onSlicePresetChange(false));
+    this.elSliceAxis.addEventListener('change', () => onSlicePresetChange(false));
+    this.elSlicePercent.addEventListener('input', () => onSlicePresetChange(true));
+    this.elSlicePercent.addEventListener('change', () => onSlicePresetChange(false));
+    this.elSliceFlip.addEventListener('change', () => onSlicePresetChange(false));
+    this.elSlicePreview.addEventListener('change', () => onSlicePresetChange(false));
     this.elSliceNx.addEventListener('change', onSliceCustomNormal);
     this.elSliceNy.addEventListener('change', onSliceCustomNormal);
     this.elSliceNz.addEventListener('change', onSliceCustomNormal);
@@ -1840,7 +1369,6 @@ class FemWebviewApp {
       this.glyphEnabled = this.elGlyphEnabled.checked;
       if (this.glyphEnabled) this.elAccGlyph.open = true;
       this.updateGlyphPipeline();
-      this.renderPipelineBrowser();
     });
     this.elGlyphField.addEventListener('change', () => {
       this.glyphFieldName = this.elGlyphField.value;
@@ -1935,19 +1463,21 @@ class FemWebviewApp {
     this.elBtnFreeEdges.addEventListener('click', () => {
       this.freeEdgesEnabled = !this.freeEdgesEnabled;
       this.elBtnFreeEdges.classList.toggle('active', this.freeEdgesEnabled);
+      if (this.freeEdgesEnabled && !this.cachedTopoResult) {
+        this.applyActiveStep(false);
+        return;
+      }
       this.freeEdgesActor.setVisibility(this.freeEdgesEnabled && this.freeEdgesPolyData.getNumberOfLines() > 0);
       this.grw.getRenderWindow().render();
-      this.renderPipelineBrowser();
     });
     this.elChkBcSymbols.addEventListener('change', () => {
       this.showBcSymbols = this.elChkBcSymbols.checked;
       this.bcPtsActor.setVisibility(this.showBcSymbols && this.bcPtsPolyData.getNumberOfPoints() > 0);
       this.loadGlyphActor.setVisibility(this.showBcSymbols && this.loadGlyphPolyData.getNumberOfPoints() > 0);
       this.grw.getRenderWindow().render();
-      this.renderPipelineBrowser();
     });
     this.elBtnIsolateBadQ.addEventListener('click', () => {
-      const ts = this.payload?.header.timesteps[this.activeStep];
+      const ts = this.resolveStepData(this.activeStep)?.ts;
       if (!ts) return;
       const sicn = this.getCombinedFields(ts).find((f) => f.name === 'Quality_SICN');
       if (!sicn) return;
@@ -2011,8 +1541,8 @@ class FemWebviewApp {
         this.cellPicker.addPickList(this.actor);
         this.cellPicker.pick([x, y, 0], renderer);
         const cellId = this.cellPicker.getCellId();
-        const ts = this.payload.header.timesteps[this.activeStep];
-        if (cellId >= 0 && ts) {
+        const curStep = this.resolveStepData(this.activeStep);
+        if (cellId >= 0 && curStep) {
           if (this.sliceMode === 'clip' || this.sliceMode === 'slice') {
             this.elGmshCadInspector.classList.remove('hidden');
             this.elGmshCadInspector.innerHTML =
@@ -2021,10 +1551,10 @@ class FemWebviewApp {
           }
           const mappedCellId = this.activeCellToSourceCell ? (this.activeCellToSourceCell[cellId] ?? -1) : cellId;
           const tagField =
-            ts.fields.find((f) => f.name === 'Gmsh_SurfaceTag') ??
-            ts.fields.find((f) => f.name === 'Gmsh_SurfacePhysicalID');
+            curStep.ts.fields.find((f) => f.name === 'Gmsh_SurfaceTag') ??
+            curStep.ts.fields.find((f) => f.name === 'Gmsh_SurfacePhysicalID');
           if (tagField && mappedCellId >= 0) {
-            const arr = this.getFieldData(this.payload, tagField);
+            const arr = this.getFieldData(curStep.payload, tagField);
             const surfTag = Math.round(arr[mappedCellId] ?? 0);
             if (surfTag > 0) this.inspectCadSurfaceTag(surfTag);
           }
@@ -2113,6 +1643,7 @@ class FemWebviewApp {
         total: msg.totalBytes,
         buffer: new Uint8Array(msg.totalBytes),
         kind: msg.kind ?? 'dataset',
+        timestepIndex: msg.timestepIndex,
       });
       if ((msg.kind ?? 'dataset') === 'dataset') {
         const kb = (msg.totalBytes / 1024).toFixed(1);
@@ -2121,10 +1652,15 @@ class FemWebviewApp {
     } else if (msg.type === 'loadChunk') {
       const entry = this.transferChunks.get(msg.transferId);
       if (!entry) return;
+      const rawChunk = msg.chunk as unknown;
       const chunkBytes =
-        msg.chunk instanceof Uint8Array
-          ? msg.chunk
-          : new Uint8Array(msg.chunk as unknown as ArrayBuffer);
+        rawChunk instanceof Uint8Array
+          ? rawChunk
+          : rawChunk instanceof ArrayBuffer
+            ? new Uint8Array(rawChunk)
+            : Array.isArray(rawChunk)
+              ? Uint8Array.from(rawChunk)
+              : Uint8Array.from(Object.values(rawChunk as Record<string, number>));
       entry.buffer.set(chunkBytes, msg.offset);
       if (entry.kind === 'dataset' && entry.total > 0) {
         const loaded = Math.min(entry.total, msg.offset + chunkBytes.byteLength);
@@ -2153,7 +1689,7 @@ class FemWebviewApp {
   }
 
   private requestBackendVolumeSlice(): void {
-    const ts = this.payload?.header.timesteps[this.activeStep];
+    const ts = this.resolveStepData(this.activeStep)?.ts ?? this.payload?.header.timesteps[this.activeStep];
     if (!ts) return;
     const geom = computeSlicePlaneGeometry(ts.bounds, this.sliceNormal, this.slicePercent, this.sliceFlip);
     vscode.postMessage({
@@ -2448,7 +1984,7 @@ class FemWebviewApp {
         'ANSYS_Component',
         'MED_ElementFamily',
       ];
-      const tsNow = this.payload?.header.timesteps[this.activeStep];
+      const tsNow = this.resolveStepData(this.activeStep)?.ts ?? h.timesteps[0];
       for (const g of h.groups) {
         const gLabel = g.groupNames?.join(', ') || g.name;
         const label = `${g.category ?? 'GRP'}: ${gLabel}`;
@@ -2482,7 +2018,7 @@ class FemWebviewApp {
         chip.textContent = label;
         chip.dataset.groupName = gLabel;
         chip.addEventListener('click', () => {
-          const curTs = this.payload?.header.timesteps[this.activeStep];
+          const curTs = this.resolveStepData(this.activeStep)?.ts;
           if (!curTs || !curTs.fields.some((f) => f.name === resolvedField)) return;
           setActiveChip(chip);
           this.activeFieldName = resolvedField;
@@ -2507,6 +2043,8 @@ class FemWebviewApp {
 
     const ts0 = h.timesteps[0];
     this.lastPickedPointId = null;
+    this.cachedTopoKey = null;
+    this.cachedTopoResult = null;
     this.lodEnabled = Boolean(ts0 && ts0.numSurfaceCells > 50000);
     this.elChkLod.checked = this.lodEnabled;
     this.populateFieldSelectors(ts0);
@@ -2610,7 +2148,7 @@ class FemWebviewApp {
 
   private populateComponentSelector(): void {
     this.elCompSelect.innerHTML = '';
-    const ts = this.payload?.header.timesteps[this.activeStep];
+    const ts = this.resolveStepData(this.activeStep)?.ts;
     const field = ts ? this.getCombinedFields(ts).find((f) => f.name === this.activeFieldName) : undefined;
     if (!field || field.numComponents <= 1) {
       const opt = document.createElement('option');
@@ -2647,7 +2185,7 @@ class FemWebviewApp {
 
   private recomputeSmartDeformScale(): void {
     if (!this.payload || !this.deformFieldName) return;
-    const ts = this.payload.header.timesteps[this.activeStep];
+    const ts = this.resolveStepData(this.activeStep)?.ts;
     const field = ts?.fields.find((f) => f.name === this.deformFieldName);
     if (!ts || !field) return;
     const b = ts.bounds;
@@ -2662,7 +2200,7 @@ class FemWebviewApp {
 
   private recomputeSmartGlyphScale(): void {
     if (!this.payload || !this.glyphFieldName) return;
-    const ts = this.payload.header.timesteps[this.activeStep];
+    const ts = this.resolveStepData(this.activeStep)?.ts;
     const field = ts?.fields.find((f) => f.name === this.glyphFieldName);
     if (!ts || !field) return;
     const b = ts.bounds;
@@ -2675,147 +2213,40 @@ class FemWebviewApp {
     }
   }
 
-  private renderPipelineBrowser(): void {
-    if (!this.payload) return;
-    const baseName = this.payload.header.sourcePath.split(/[\\/]/).pop() ?? 'Dataset';
-    const items: Array<{ label: string; indent: boolean; active: boolean; toggle: () => void }> = [
-      {
-        label: baseName,
-        indent: false,
-        active: this.sourceVisible,
-        toggle: () => {
-          this.sourceVisible = !this.sourceVisible;
-          this.actor.setVisibility(this.sourceVisible);
-          this.grw.getRenderWindow().render();
-          this.renderPipelineBrowser();
-        },
-      },
-      {
-        label: 'Outline (Bounds)',
-        indent: true,
-        active: this.outlineEnabled,
-        toggle: () => {
-          this.outlineEnabled = !this.outlineEnabled;
-          this.outlineActor.setVisibility(this.outlineEnabled);
-          this.grw.getRenderWindow().render();
-          this.renderPipelineBrowser();
-        },
-      },
-      {
-        label: `WarpByVector (${this.deformFieldName || '-'})`,
-        indent: true,
-        active: this.deformEnabled,
-        toggle: () => {
-          if (this.elDeformEnabled.disabled) return;
-          this.deformEnabled = !this.deformEnabled;
-          this.elDeformEnabled.checked = this.deformEnabled;
-          this.applyActiveStep(false);
-        },
-      },
-      {
-        label: 'Threshold',
-        indent: true,
-        active: this.thresholdEnabled,
-        toggle: () => {
-          this.thresholdEnabled = !this.thresholdEnabled;
-          this.elThreshEnabled.checked = this.thresholdEnabled;
-          this.applyActiveStep(false);
-        },
-      },
-      {
-        label: `Plane (${this.sliceMode})`,
-        indent: true,
-        active: this.sliceMode !== 'off',
-        toggle: () => {
-          this.sliceMode = this.sliceMode === 'off' ? 'slice' : 'off';
-          this.elSliceMode.value = this.sliceMode;
-          this.slicePayload = null;
-          this.applyActiveStep(false);
-        },
-      },
-      {
-        label: 'Glyph3D (Vectors)',
-        indent: true,
-        active: this.glyphEnabled,
-        toggle: () => {
-          if (this.elGlyphEnabled.disabled) return;
-          this.glyphEnabled = !this.glyphEnabled;
-          this.elGlyphEnabled.checked = this.glyphEnabled;
-          this.updateGlyphPipeline();
-          this.renderPipelineBrowser();
-        },
-      },
-      {
-        label: 'PlotOverLine',
-        indent: true,
-        active: this.plotLineEnabled,
-        toggle: () => {
-          this.plotLineEnabled = !this.plotLineEnabled;
-          document.getElementById('btn-plot-line')?.classList.toggle('active', this.plotLineEnabled);
-          this.elChartDrawer.classList.toggle('hidden', !this.plotLineEnabled);
-          if (this.plotLineEnabled) this.updatePlotOverLine();
-          this.renderPipelineBrowser();
-        },
-      },
-      {
-        label: 'Free Boundary Edges',
-        indent: true,
-        active: this.freeEdgesEnabled,
-        toggle: () => {
-          this.freeEdgesEnabled = !this.freeEdgesEnabled;
-          this.elBtnFreeEdges.classList.toggle('active', this.freeEdgesEnabled);
-          this.freeEdgesActor.setVisibility(this.freeEdgesEnabled && this.freeEdgesPolyData.getNumberOfLines() > 0);
-          this.grw.getRenderWindow().render();
-          this.renderPipelineBrowser();
-        },
-      },
-    ];
-
-    if (this.bcPtsPolyData.getNumberOfPoints() > 0 || this.loadGlyphPolyData.getNumberOfPoints() > 0) {
-      items.push({
-        label: 'BC / Load Symbols',
-        indent: true,
-        active: this.showBcSymbols,
-        toggle: () => {
-          this.showBcSymbols = !this.showBcSymbols;
-          this.elChkBcSymbols.checked = this.showBcSymbols;
-          this.bcPtsActor.setVisibility(this.showBcSymbols && this.bcPtsPolyData.getNumberOfPoints() > 0);
-          this.loadGlyphActor.setVisibility(this.showBcSymbols && this.loadGlyphPolyData.getNumberOfPoints() > 0);
-          this.grw.getRenderWindow().render();
-          this.renderPipelineBrowser();
-        },
-      });
+  private resolveStepData(stepIdx: number): { payload: DecodedFwbPayload; ts: FwbTimestepMeta } | null {
+    if (!this.payload) return null;
+    const baseTs = this.payload.header.timesteps[stepIdx];
+    if (!baseTs) return null;
+    if (baseTs.metadata?.deferred === true) {
+      const lazy = this.lazyStepPayloads.get(stepIdx);
+      const lazyTs = lazy?.header.timesteps[0];
+      return lazy && lazyTs ? { payload: lazy, ts: lazyTs } : null;
     }
+    return { payload: this.payload, ts: baseTs };
+  }
 
-    this.elPipelineList.innerHTML = '';
-    for (const item of items) {
-      const row = document.createElement('div');
-      row.className = `fw-pipe-item${item.indent ? ' indent' : ''}`;
-      const lbl = document.createElement('span');
-      lbl.textContent = item.label;
-      const pill = document.createElement('button');
-      pill.className = `fw-pipe-pill${item.active ? ' on' : ''}`;
-      pill.textContent = item.active ? 'ON' : 'OFF';
-      pill.addEventListener('click', item.toggle);
-      row.append(lbl, pill);
-      this.elPipelineList.appendChild(row);
+  private getCurrentStepTs(): { payload: DecodedFwbPayload; ts: FwbTimestepMeta } | null {
+    if (this.sliceMode === 'volumeSlice' && this.slicePayload) {
+      const ts = this.slicePayload.header.timesteps[0];
+      if (ts) return { payload: this.slicePayload, ts };
     }
+    return this.resolveStepData(this.activeStep);
   }
 
   private runCalculatorField(): void {
-    if (!this.payload) return;
-    const ts = this.payload.header.timesteps[this.activeStep];
-    if (!ts) return;
+    const curStep = this.resolveStepData(this.activeStep);
+    if (!curStep) return;
+    const { payload: stepPayload, ts } = curStep;
 
     const expr = this.elCalcExpr.value.trim();
     const outName = this.elCalcName.value.trim() || `Calc_${this.customFields.length + 1}`;
     this.elCalcError.textContent = '';
 
     try {
-      const pts = this.payload.sliceFloat32(ts.pointsBuffer);
+      const pts = stepPayload.sliceFloat32(ts.pointsBuffer);
       const map = new Map<string, FieldLookupEntry>();
       for (const f of ts.fields) {
-        map.set(f.name, { meta: f, raw: this.payload.sliceFloat32(f.buffer) });
+        map.set(f.name, { meta: f, raw: stepPayload.sliceFloat32(f.buffer) });
       }
       for (const cf of this.customFields) {
         map.set(cf.meta.name, { meta: cf.meta, raw: cf.data });
@@ -2850,13 +2281,22 @@ class FemWebviewApp {
   }
 
   private applyActiveStep(resetCameraFlag: boolean): void {
-    const activePayload =
-      this.sliceMode === 'volumeSlice' && this.slicePayload ? this.slicePayload : this.payload;
-    if (!activePayload || !this.payload) return;
-    const stepIdx = activePayload === this.slicePayload ? 0 : this.activeStep;
-    const ts = activePayload.header.timesteps[stepIdx];
+    if (!this.payload) return;
     const baseTs = this.payload.header.timesteps[this.activeStep];
-    if (!ts || !baseTs) return;
+    if (!baseTs) return;
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) {
+      this.elTimeSlider.value = String(this.activeStep);
+      this.elTimeLabel.textContent = `${baseTs.label} (${this.activeStep + 1}/${this.payload.header.timesteps.length}) [Loading...]`;
+      if (!this.pendingTimesteps.has(this.activeStep)) {
+        this.pendingTimesteps.add(this.activeStep);
+        vscode.postMessage({ type: 'requestTimestep', timestepIndex: this.activeStep });
+      }
+      return;
+    }
+    const activePayload = stepCtx.payload;
+    const ts = stepCtx.ts;
+    const stepIdx = this.activeStep;
 
     this.elStats.textContent = `${ts.numPoints.toLocaleString()} pts · ${ts.numSurfaceCells.toLocaleString()} surf · ${baseTs.numVolumeCells.toLocaleString()} vol`;
     this.elTimeSlider.value = String(this.activeStep);
@@ -2916,31 +2356,52 @@ class FemWebviewApp {
       }
     }
 
-    // Topology diagnostics on un-shrunk surface mesh
-    const topo = computeSurfaceTopologyDiagnostics(renderPts, polys);
-    if (topo.freeEdgeLines.length > 0) {
-      const fePts = vtkPoints.newInstance();
-      fePts.setData(renderPts, 3);
-      this.freeEdgesPolyData.setPoints(fePts);
-      const feLines = vtkCellArray.newInstance();
-      feLines.setData(topo.freeEdgeLines);
-      this.freeEdgesPolyData.setLines(feLines);
+    // Topology diagnostics cached by connectivity key; skip eager pass on 50k+ meshes unless Free Edges is toggled on
+    const topoKey = `${activePayload === this.slicePayload ? 'slice' : 'main'}:${stepIdx}:${this.thresholdEnabled ? `${this.threshMin}_${this.threshMax}` : 'full'}:${polys.length}:${ts.numSurfaceCells}`;
+    const shouldComputeTopo = this.freeEdgesEnabled || ts.numSurfaceCells < 50000;
+    if (shouldComputeTopo) {
+      let topo = this.cachedTopoKey === topoKey ? this.cachedTopoResult : null;
+      const topoDirty = topo === null;
+      if (!topo) {
+        topo = computeSurfaceTopologyDiagnostics(renderPts, polys);
+        this.cachedTopoKey = topoKey;
+        this.cachedTopoResult = topo;
+      }
+      if (topo.freeEdgeLines.length > 0 && (this.freeEdgesEnabled || topoDirty)) {
+        const fePts = vtkPoints.newInstance();
+        fePts.setData(renderPts, 3);
+        this.freeEdgesPolyData.setPoints(fePts);
+        if (topoDirty || this.freeEdgesPolyData.getNumberOfLines() === 0) {
+          const feLines = vtkCellArray.newInstance();
+          feLines.setData(topo.freeEdgeLines);
+          this.freeEdgesPolyData.setLines(feLines);
+        }
+        this.freeEdgesPolyData.modified();
+      } else if (topoDirty && topo.freeEdgeLines.length === 0) {
+        this.freeEdgesPolyData.setPoints(vtkPoints.newInstance());
+        this.freeEdgesPolyData.setLines(vtkCellArray.newInstance());
+        this.freeEdgesPolyData.modified();
+      }
+      this.freeEdgesActor.setVisibility(this.freeEdgesEnabled && topo.freeEdgeLines.length > 0);
+      if (topo.totalBoundaryEdges === 0) {
+        this.elTopoStatus.textContent = '1D/Pts Only';
+        this.elTopoStatus.className = 'fw-status-badge';
+      } else if (topo.isWatertight) {
+        this.elTopoStatus.textContent = 'Watertight Closed';
+        this.elTopoStatus.className = 'fw-status-badge ok';
+      } else {
+        const nmPart = topo.nonManifoldEdgeCount > 0 ? ` · NM: ${topo.nonManifoldEdgeCount}` : '';
+        this.elTopoStatus.textContent = `Free Edges: ${topo.freeEdgeCount}${nmPart}`;
+        this.elTopoStatus.className = 'fw-status-badge warn';
+      }
     } else {
-      this.freeEdgesPolyData.setPoints(vtkPoints.newInstance());
-      this.freeEdgesPolyData.setLines(vtkCellArray.newInstance());
-    }
-    this.freeEdgesPolyData.modified();
-    this.freeEdgesActor.setVisibility(this.freeEdgesEnabled && topo.freeEdgeLines.length > 0);
-    if (topo.totalBoundaryEdges === 0) {
-      this.elTopoStatus.textContent = '1D/Pts Only';
+      if (this.cachedTopoKey !== topoKey) {
+        this.cachedTopoKey = null;
+        this.cachedTopoResult = null;
+      }
+      this.freeEdgesActor.setVisibility(false);
+      this.elTopoStatus.textContent = 'On Demand (50k+)';
       this.elTopoStatus.className = 'fw-status-badge';
-    } else if (topo.isWatertight) {
-      this.elTopoStatus.textContent = 'Watertight Closed';
-      this.elTopoStatus.className = 'fw-status-badge ok';
-    } else {
-      const nmPart = topo.nonManifoldEdgeCount > 0 ? ` · NM: ${topo.nonManifoldEdgeCount}` : '';
-      this.elTopoStatus.textContent = `Free Edges: ${topo.freeEdgeCount}${nmPart}`;
-      this.elTopoStatus.className = 'fw-status-badge warn';
     }
 
     if (this.shrinkFactor < 0.9999 && polys.length > 0) {
@@ -3052,7 +2513,7 @@ class FemWebviewApp {
     }
 
     this.minMaxWorldPts =
-      activeField && scalars.length > 0
+      this.minMaxPinsEnabled && activeField && scalars.length > 0
         ? computeMinMaxLocations(renderPts, polys, scalars, assoc)
         : null;
 
@@ -3065,7 +2526,6 @@ class FemWebviewApp {
     if (this.plotLineEnabled) this.updatePlotOverLine();
     if (this.tableVisible) this.renderExtremeTable();
     if (this.compareVisible && this.comparePayload) this.renderCompareView();
-    this.renderPipelineBrowser();
 
     if (resetCameraFlag) {
       this.resetCamera();
@@ -3076,18 +2536,16 @@ class FemWebviewApp {
   }
 
   private updateGlyphPipeline(): void {
-    const activePayload =
-      this.sliceMode === 'volumeSlice' && this.slicePayload ? this.slicePayload : this.payload;
-    if (!this.glyphEnabled || !activePayload || !this.glyphFieldName) {
+    const stepCtx = this.getCurrentStepTs();
+    if (!this.glyphEnabled || !stepCtx || !this.glyphFieldName) {
       this.glyphActor.setVisibility(false);
       this.grw.getRenderWindow().render();
       return;
     }
 
-    const stepIdx = activePayload === this.slicePayload ? 0 : this.activeStep;
-    const ts = activePayload.header.timesteps[stepIdx];
-    const vf = ts ? this.getCombinedFields(ts).find((f) => f.name === this.glyphFieldName) : undefined;
-    if (!ts || !vf || vf.numComponents < 2) {
+    const { payload: activePayload, ts } = stepCtx;
+    const vf = this.getCombinedFields(ts).find((f) => f.name === this.glyphFieldName);
+    if (!vf || vf.numComponents < 2) {
       this.glyphActor.setVisibility(false);
       return;
     }
@@ -3176,43 +2634,12 @@ class FemWebviewApp {
     this.lastLineSamples = samples;
     if (samples.length === 0) return;
 
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const s of samples) {
-      if (s.value < minY) minY = s.value;
-      if (s.value > maxY) maxY = s.value;
-    }
-    if (minY === maxY) maxY = minY + 1e-9;
-
     const maxS = samples[samples.length - 1].s || 1;
-    const W = 640;
-    const H = 120;
-    const padL = 52;
-    const padR = 14;
-    const padT = 12;
-    const padB = 20;
-
-    const ptsAttr = samples
-      .map((pt) => {
-        const px = padL + (pt.s / maxS) * (W - padL - padR);
-        const py = H - padB - ((pt.value - minY) / (maxY - minY)) * (H - padT - padB);
-        return `${px.toFixed(1)},${py.toFixed(1)}`;
-      })
-      .join(' ');
-
     this.elChartTitle.textContent =
       this.plotAxis === 'picked'
         ? `Plot Over Line (${this.activeFieldName} along picked A → B, len=${formatNum(maxS)})`
         : `Plot Over Line (${this.activeFieldName} along ${this.plotAxis.toUpperCase()} centerline)`;
-    this.elChartSvg.innerHTML = `
-      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
-      <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
-      <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${ptsAttr}"/>
-      <text x="4" y="${padT + 8}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(maxY)}</text>
-      <text x="4" y="${H - padB}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(minY)}</text>
-      <text x="${padL}" y="${H - 5}" fill="#94a3b8" font-size="10" font-family="monospace">s=0</text>
-      <text x="${W - 72}" y="${H - 5}" fill="#94a3b8" font-size="10" font-family="monospace">s=${formatNum(maxS)}</text>
-    `;
+    this.elChartSvg.innerHTML = renderLineProfileSvg(samples, formatNum);
   }
 
   private updateColorbar(field: FwbFieldMeta, minVal: number, maxVal: number): void {
@@ -3321,24 +2748,7 @@ class FemWebviewApp {
   }
 
   private renderQualityHistogram(hist: ReturnType<typeof computeHistogramBins>): void {
-    if (hist.bins.length === 0) {
-      this.elQualityHist.innerHTML = '';
-      return;
-    }
-    const W = 220;
-    const H = 54;
-    const padX = 4;
-    const barW = (W - padX * 2) / hist.bins.length;
-    const bars = hist.bins
-      .map((b, idx) => {
-        const bh = Math.max(2, b.frac * (H - 16));
-        const x = padX + idx * barW + 1;
-        const y = H - 12 - bh;
-        const fill = b.to <= 0.2 ? '#ef4444' : b.to <= 0.4 ? '#f59e0b' : '#38bdf8';
-        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, barW - 2).toFixed(1)}" height="${bh.toFixed(1)}" fill="${fill}" rx="1"><title>[${b.from.toFixed(2)}, ${b.to.toFixed(2)}]: ${b.count}</title></rect>`;
-      })
-      .join('');
-    this.elQualityHist.innerHTML = `${bars}<text x="4" y="${H - 2}" fill="#94a3b8" font-size="8" font-family="monospace">${hist.min.toFixed(2)}</text><text x="${W - 26}" y="${H - 2}" fill="#94a3b8" font-size="8" font-family="monospace">${hist.max.toFixed(2)}</text>`;
+    this.elQualityHist.innerHTML = renderQualityHistogramSvg(hist);
   }
 
   private updateMinMaxPinsScreenPos(): void {
@@ -3409,7 +2819,7 @@ class FemWebviewApp {
   private applyViewBookmarkJson(json: string): void {
     try {
       const bm = parseViewBookmark(json);
-      const tsNow = this.payload?.header.timesteps[this.activeStep];
+      const tsNow = this.resolveStepData(this.activeStep)?.ts;
       const availableFields = tsNow ? this.getCombinedFields(tsNow) : [];
       const hasField =
         bm.activeFieldName === '__solid__' || availableFields.some((f) => f.name === bm.activeFieldName);
@@ -3583,12 +2993,9 @@ class FemWebviewApp {
 
   private showProbeResult(pointId: number, pos: number[]): void {
     this.lastPickedPointId = pointId;
-    const activePayload =
-      this.sliceMode === 'volumeSlice' && this.slicePayload ? this.slicePayload : this.payload;
-    if (!activePayload) return;
-    const stepIdx = activePayload === this.slicePayload ? 0 : this.activeStep;
-    const ts = activePayload.header.timesteps[stepIdx];
-    if (!ts) return;
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return;
+    const { payload: activePayload, ts } = stepCtx;
 
     const rows: string[] = [];
     for (const f of this.getCombinedFields(ts)) {
@@ -3628,10 +3035,12 @@ class FemWebviewApp {
     if (!this.payload) return [0, 1];
     let gMin = Infinity;
     let gMax = -Infinity;
-    for (const ts of this.payload.header.timesteps) {
-      const f = this.getCombinedFields(ts).find((x) => x.name === fieldName);
+    for (let sIdx = 0; sIdx < this.payload.header.timesteps.length; sIdx++) {
+      const resolved = this.resolveStepData(sIdx);
+      if (!resolved) continue;
+      const f = this.getCombinedFields(resolved.ts).find((x) => x.name === fieldName);
       if (!f) continue;
-      const sc = computeScalarArray(f, this.getFieldData(this.payload, f), compMode);
+      const sc = computeScalarArray(f, this.getFieldData(resolved.payload, f), compMode);
       const [mn, mx] = arrayMinMax(sc);
       if (mn < gMin) gMin = mn;
       if (mx > gMax) gMax = mx;
@@ -3679,6 +3088,7 @@ class FemWebviewApp {
 
   private stepDelta(delta: number, isAutoPlay = false): void {
     if (!this.payload) return;
+    if (isAutoPlay && this.pendingTimesteps.size > 0) return;
     const total = this.payload.header.timesteps.length;
     if (total <= 1) return;
     if (isAutoPlay && this.playBounce) {
@@ -3773,7 +3183,7 @@ class FemWebviewApp {
     actions.append(btnSurf, btnVol, btnSize);
     this.elGmshCadInspector.appendChild(actions);
 
-    const ts = h.timesteps[this.activeStep];
+    const ts = this.resolveStepData(this.activeStep)?.ts;
     if (ts?.fields.some((f) => f.name === 'Gmsh_SurfaceTag')) {
       const btnIso = document.createElement('button');
       btnIso.id = 'btn-cad-isolate';
@@ -3796,7 +3206,7 @@ class FemWebviewApp {
   }
 
   private selectFieldByName(name: string): void {
-    const ts = this.payload?.header.timesteps[this.activeStep];
+    const ts = this.resolveStepData(this.activeStep)?.ts;
     if (!ts || !this.getCombinedFields(ts).some((f) => f.name === name)) return;
     this.activeFieldName = name;
     this.elFieldSelect.value = name;
@@ -3836,10 +3246,19 @@ class FemWebviewApp {
       } else if (entry.kind === 'compare') {
         this.onCompareLoaded(decoded);
         this.hideStatus();
+      } else if (entry.kind === 'timestep') {
+        const sIdx = entry.timestepIndex ?? 0;
+        this.pendingTimesteps.delete(sIdx);
+        this.lazyStepPayloads.set(sIdx, decoded);
+        if (this.activeStep === sIdx) {
+          this.applyActiveStep(false);
+        }
       } else {
         const isDifferentFile = this.payload?.header.sourcePath !== decoded.header.sourcePath;
         this.payload = decoded;
         this.slicePayload = null;
+        this.lazyStepPayloads.clear();
+        this.pendingTimesteps.clear();
         this.customFields = [];
         this.activeCellToSourceCell = null;
         if (isDifferentFile) {
@@ -3855,42 +3274,53 @@ class FemWebviewApp {
           this.elDeformEnabled.checked = false;
           this.warpHarmonicEnabled = false;
           this.elWarpHarmonic.checked = false;
+          this.outlineEnabled = false;
+          this.elChkOutline.checked = false;
+          this.outlineActor.setVisibility(false);
         }
         this.onDatasetLoaded();
         this.hideStatus();
       }
     } catch (err) {
+      if (entry.kind === 'timestep' && entry.timestepIndex !== undefined) {
+        this.pendingTimesteps.delete(entry.timestepIndex);
+      }
       this.showError('Failed to decode FEM binary payload', String(err));
     }
   }
 
   private applyOrbitLod(moving: boolean): void {
-    if (!this.payload || this.sliceMode === 'clip' || this.sliceMode === 'slice') return;
+    if (!this.payload) return;
     if (moving && this.lodEnabled && !this.lodActive) {
-      const lodPolys = buildLodDecimatedPolys(this.activeRenderPolys, 12000);
-      if (lodPolys.length < this.activeRenderPolys.length) {
-        const lp = vtkPoints.newInstance();
-        lp.setData(this.activeRenderPoints, 3);
-        this.lodPolyData.setPoints(lp);
-        const lc = vtkCellArray.newInstance();
-        lc.setData(lodPolys);
-        this.lodPolyData.setPolys(lc);
-        this.lodPolyData.modified();
-        this.mapper.setInputData(this.lodPolyData);
+      if (this.representationMode === 'surfaceEdges') {
+        this.actor.getProperty().setEdgeVisibility(false);
         this.lodActive = true;
       }
     } else if (!moving && this.lodActive) {
-      this.mapper.setInputData(this.polyData);
       this.lodActive = false;
-      this.grw.getRenderWindow().render();
+      this.applyRepresentation();
     }
   }
 
   private updateElgaCloudPipeline(): void {
-    const ts = this.payload?.header.timesteps[this.activeStep];
+    const stepCtx = this.resolveStepData(this.activeStep);
+    const ts = stepCtx?.ts;
     const clouds = (
       ts?.metadata as
-        | { elgaClouds?: Record<string, { label: string; nga: number; points: number[]; values: number[] }> }
+        | {
+            elgaClouds?: Record<
+              string,
+              {
+                label: string;
+                nga: number;
+                numPoints?: number;
+                points?: number[];
+                values?: number[];
+                pointsBuffer?: FwbBufferRef;
+                valuesBuffer?: FwbBufferRef;
+              }
+            >;
+          }
         | undefined
     )?.elgaClouds;
     const keys = clouds ? Object.keys(clouds) : [];
@@ -3898,18 +3328,22 @@ class FemWebviewApp {
     const matchedKey = keys.find((k) => k === baseName || k === this.activeFieldName) ?? keys[0];
     this.elChkElgaCloud.disabled = !matchedKey;
 
-    if (!this.elgaCloudEnabled || !clouds || !matchedKey) {
+    if (!this.elgaCloudEnabled || !clouds || !matchedKey || !stepCtx) {
       this.elgaCloudActor.setVisibility(false);
       return;
     }
     const cloud = clouds[matchedKey];
-    const nPts = Math.floor(cloud.points.length / 3);
-    if (nPts === 0) {
+    const flat = cloud.pointsBuffer
+      ? stepCtx.payload.sliceFloat32(cloud.pointsBuffer)
+      : Float32Array.from(cloud.points ?? []);
+    const vals = cloud.valuesBuffer
+      ? stepCtx.payload.sliceFloat32(cloud.valuesBuffer)
+      : Float32Array.from(cloud.values ?? []);
+    const nPts = Math.floor(flat.length / 3);
+    if (nPts === 0 || vals.length === 0) {
       this.elgaCloudActor.setVisibility(false);
       return;
     }
-    const flat = Float32Array.from(cloud.points);
-    const vals = Float32Array.from(cloud.values);
     const verts = new Uint32Array(nPts * 2);
     for (let i = 0; i < nPts; i++) {
       verts[i * 2] = 1;
@@ -3929,20 +3363,23 @@ class FemWebviewApp {
 
   private renderPlotOverTime(): void {
     if (!this.payload || this.payload.header.timesteps.length === 0) return;
-    const tsNow = this.payload.header.timesteps[this.activeStep];
-    if (!tsNow) return;
+    const curStep = this.resolveStepData(this.activeStep);
+    if (!curStep) return;
     const targetId = this.lastPickedPointId ?? 0;
+    const totalSteps = this.payload.header.timesteps.length;
     const samples: Array<{ timeValue: number; label: string; value: number; xyz: [number, number, number] }> = [];
-    for (const ts of this.payload.header.timesteps) {
-      const f = this.getCombinedFields(ts).find((x) => x.name === this.activeFieldName);
+    for (let sIdx = 0; sIdx < totalSteps; sIdx++) {
+      const resolved = this.resolveStepData(sIdx);
+      if (!resolved) continue;
+      const f = this.getCombinedFields(resolved.ts).find((x) => x.name === this.activeFieldName);
       if (!f) continue;
-      const arr = computeScalarArray(f, this.getFieldData(this.payload, f), this.activeComponent);
-      const pts = this.payload.sliceFloat32(ts.pointsBuffer);
+      const arr = computeScalarArray(f, this.getFieldData(resolved.payload, f), this.activeComponent);
+      const pts = resolved.payload.sliceFloat32(resolved.ts.pointsBuffer);
       const idx = Math.min(targetId, Math.max(0, arr.length - 1));
-      const ptIdx = f.association === 'point' ? Math.min(targetId, Math.max(0, ts.numPoints - 1)) : 0;
+      const ptIdx = f.association === 'point' ? Math.min(targetId, Math.max(0, resolved.ts.numPoints - 1)) : 0;
       samples.push({
-        timeValue: ts.timeValue,
-        label: ts.label,
+        timeValue: resolved.ts.timeValue,
+        label: resolved.ts.label,
         value: arr[idx] ?? 0,
         xyz: [pts[ptIdx * 3] ?? 0, pts[ptIdx * 3 + 1] ?? 0, pts[ptIdx * 3 + 2] ?? 0],
       });
@@ -3953,43 +3390,10 @@ class FemWebviewApp {
       this.elChartTitle.textContent = `Point Over Time: No values for ${this.activeFieldName}`;
       return;
     }
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const s of samples) {
-      if (s.value < minY) minY = s.value;
-      if (s.value > maxY) maxY = s.value;
-    }
-    if (minY === maxY) maxY = minY + 1e-9;
 
-    const W = 640;
-    const H = 120;
-    const padL = 52;
-    const padR = 14;
-    const padT = 12;
-    const padB = 20;
-    const t0 = samples[0].timeValue;
-    const tEnd = samples[samples.length - 1].timeValue;
-    const tSpan = tEnd > t0 ? tEnd - t0 : Math.max(1, samples.length - 1);
-
-    const ptsAttr = samples
-      .map((s, idx) => {
-        const fracX = tEnd > t0 ? (s.timeValue - t0) / tSpan : idx / Math.max(1, samples.length - 1);
-        const px = padL + fracX * (W - padL - padR);
-        const py = H - padB - ((s.value - minY) / (maxY - minY)) * (H - padT - padB);
-        return `${px.toFixed(1)},${py.toFixed(1)}`;
-      })
-      .join(' ');
-
-    this.elChartTitle.textContent = `Point #${targetId} Over Time (${this.activeFieldName}, ${samples.length} steps)`;
-    this.elChartSvg.innerHTML = `
-      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
-      <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
-      <polyline fill="none" stroke="#22c55e" stroke-width="2" points="${ptsAttr}"/>
-      <text x="4" y="${padT + 8}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(maxY)}</text>
-      <text x="4" y="${H - padB}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(minY)}</text>
-      <text x="${padL}" y="${H - 5}" fill="#94a3b8" font-size="10" font-family="monospace">t=${formatNum(t0)}</text>
-      <text x="${W - 72}" y="${H - 5}" fill="#94a3b8" font-size="10" font-family="monospace">t=${formatNum(tEnd)}</text>
-    `;
+    const loadedNote = samples.length < totalSteps ? `/${totalSteps} loaded` : ' steps';
+    this.elChartTitle.textContent = `Point #${targetId} Over Time (${this.activeFieldName}, ${samples.length}${loadedNote})`;
+    this.elChartSvg.innerHTML = renderTimeSeriesSvg(samples, formatNum);
   }
 
   private renderExtremeTable(): void {

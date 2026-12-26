@@ -17,6 +17,12 @@ import {
 
 const CHUNK_SIZE_BYTES = 2 * 1024 * 1024; // 2 MiB chunks keep IPC smooth on Remote SSH
 
+interface LazyPvdStepSpec {
+  index: number;
+  timeValue: number;
+  files: string[];
+}
+
 export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
   public static readonly viewType = 'femWorkbench.viewer';
   public static readonly npzViewType = 'femWorkbench.npzViewer';
@@ -32,6 +38,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       lastAutoRemeshAt: number;
       inflightCts?: vscode.CancellationTokenSource;
       runRemesh?: () => Promise<void>;
+      lazyPvdSteps?: LazyPvdStepSpec[];
+      lazyPvdStepCache?: Map<number, Uint8Array>;
     }
   >();
 
@@ -141,6 +149,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       lastAutoRemeshAt: 0,
       inflightCts: undefined as vscode.CancellationTokenSource | undefined,
       runRemesh: undefined as (() => Promise<void>) | undefined,
+      lazyPvdSteps: undefined as LazyPvdStepSpec[] | undefined,
+      lazyPvdStepCache: undefined as Map<number, Uint8Array> | undefined,
     };
     FemViewerProvider.allPanels.set(webviewPanel, panelState);
 
@@ -182,6 +192,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         await this.trySendSiblingBookmark(uri, webviewPanel);
       } else if (msg.type === 'requestReload') {
         await this.loadAndStream(uri, webviewPanel, newOperationToken());
+      } else if (msg.type === 'requestTimestep') {
+        await this.streamLazyPvdTimestep(uri, webviewPanel, msg.timestepIndex, token);
       } else if (msg.type === 'cancelOperation') {
         panelState.inflightCts?.cancel();
         await this.postMsg(webviewPanel, { type: 'status', message: 'Operation cancelled.' });
@@ -495,8 +507,9 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     panel: vscode.WebviewPanel,
     payloadBytes: Uint8Array,
     fileName: string,
-    kind: 'dataset' | 'slice' | 'compare',
-    token?: vscode.CancellationToken
+    kind: 'dataset' | 'slice' | 'compare' | 'timestep',
+    token?: vscode.CancellationToken,
+    timestepIndex?: number
   ): Promise<void> {
     const transferId = crypto.randomUUID();
     await this.postMsg(panel, {
@@ -506,6 +519,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       fileName,
       warnings: [],
       kind,
+      timestepIndex,
     });
 
     for (let offset = 0; offset < payloadBytes.byteLength; offset += CHUNK_SIZE_BYTES) {
@@ -525,7 +539,90 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       });
     }
 
-    await this.postMsg(panel, { type: 'loadComplete', transferId, kind });
+    await this.postMsg(panel, { type: 'loadComplete', transferId, kind, timestepIndex });
+  }
+
+  private async loadSinglePvdGroup(
+    pvdUri: vscode.Uri,
+    timeValue: number,
+    files: string[],
+    stepIndex: number,
+    warnings: string[]
+  ): Promise<ParsedTimestepInput | null> {
+    const pvdDir = vscode.Uri.file(path.dirname(pvdUri.fsPath));
+    let best: ParsedTimestepInput | null = null;
+    for (const relFile of files) {
+      const relNorm = normalizeVtkRelativePath(relFile);
+      const targetUri = vscode.Uri.joinPath(pvdDir, relNorm);
+      try {
+        const parsed = relNorm.toLowerCase().endsWith('.pvtu')
+          ? await this.parsePvtuPureTs(targetUri)
+          : parseVtkFileBuffer(await vscode.workspace.fs.readFile(targetUri), targetUri.fsPath);
+        if (parsed.warnings) warnings.push(...parsed.warnings);
+        for (const ts of parsed.timesteps) {
+          const hasPhys = ts.fields.some((f) => !f.name.startsWith('vtk'));
+          const prevHasPhys = best?.fields.some((f) => !f.name.startsWith('vtk')) ?? false;
+          if (!best || (hasPhys && !prevHasPhys) || hasPhys === prevHasPhys) {
+            best = {
+              ...ts,
+              index: stepIndex,
+              timeValue,
+              label: `t = ${timeValue}`,
+            };
+          }
+        }
+      } catch (err) {
+        warnings.push(`Skipped missing step file '${relFile}': ${String(err)}`);
+      }
+    }
+    return best;
+  }
+
+  private async streamLazyPvdTimestep(
+    pvdUri: vscode.Uri,
+    panel: vscode.WebviewPanel,
+    stepIdx: number,
+    token?: vscode.CancellationToken
+  ): Promise<void> {
+    const state = FemViewerProvider.allPanels.get(panel);
+    const stepSpec = state?.lazyPvdSteps?.[stepIdx];
+    if (!state || !stepSpec) return;
+
+    let cached = state.lazyPvdStepCache?.get(stepIdx);
+    if (!cached) {
+      const warnings: string[] = [];
+      const loaded = await this.loadSinglePvdGroup(
+        pvdUri,
+        stepSpec.timeValue,
+        stepSpec.files,
+        stepIdx,
+        warnings
+      );
+      if (!loaded) {
+        await this.postMsg(panel, {
+          type: 'error',
+          message: `Failed to load timestep ${stepIdx} from ${path.basename(pvdUri.fsPath)}`,
+        });
+        return;
+      }
+      cached = encodeFwb1({
+        sourcePath: pvdUri.fsPath,
+        format: 'pvd',
+        solverHint: 'fenicsx',
+        warnings,
+        timesteps: [loaded],
+      });
+      state.lazyPvdStepCache?.set(stepIdx, cached);
+    }
+
+    await this.streamPayloadBytes(
+      panel,
+      cached,
+      path.basename(pvdUri.fsPath),
+      'timestep',
+      token,
+      stepIdx
+    );
   }
 
   private async streamVolumeSlice(
@@ -613,7 +710,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       );
       await this.streamPayloadBytes(panel, res.bytes, path.basename(uri.fsPath), 'dataset', token);
       await this.postMsg(panel, { type: 'gmshExportDone', outputPath: saveUri.fsPath });
-      const exportWarnings = Array.isArray(res.summary?.warnings) ? (res.summary.warnings as string[]) : [];
+      const exportWarnings = res.warnings;
       const medMismatchWarn = exportWarnings.find((w) => w.includes('MED') && w.includes('4.2'));
       const canOpenInViewer = !saveUri.fsPath.toLowerCase().endsWith('.stl');
       if (medMismatchWarn) {
@@ -739,11 +836,18 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       '.rst',
       '.rth',
     ]);
+    const operatingMode = cfg.get<string>('operatingMode', 'auto');
+    if (operatingMode === 'visualizer-only' && ext === '.py') {
+      throw new Error(
+        `Execution of Python Gmsh script '${path.basename(uri.fsPath)}' is disabled while femWorkbench.operatingMode is set to 'visualizer-only'.`
+      );
+    }
+
     const usePython =
       pythonOnlyExts.has(ext) ||
       ext === '.py' ||
-      (backendMode === 'python-preferred') ||
-      (backendMode === 'auto' && fileSizeMB > maxDirectMB);
+      (operatingMode !== 'visualizer-only' && backendMode === 'python-preferred') ||
+      (operatingMode !== 'visualizer-only' && backendMode === 'auto' && fileSizeMB > maxDirectMB);
 
     if (usePython) {
       if (backendMode === 'typescript-only' && (pythonOnlyExts.has(ext) || ext === '.py')) {
@@ -760,13 +864,12 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         const res = await this.pythonBridge.runGmshPayload(uri.fsPath, {}, token);
         return res.bytes;
       }
-      const fastSkinOnly = cfg.get<boolean>('fastSkinOnly', false);
       await this.postMsg(panel, {
         type: 'status',
         message: `Running Python FEM backend (fem-workbench-core) for ${path.basename(uri.fsPath)}...`,
         cancellable: true,
       });
-      const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token, fastSkinOnly);
+      const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token);
       return res.bytes;
     }
 
@@ -782,41 +885,77 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       if (entries.length === 0) {
         throw new Error(`No <DataSet> entries found in ${path.basename(uri.fsPath)}`);
       }
-      const pvdDir = vscode.Uri.file(path.dirname(uri.fsPath));
-      const timesteps: ParsedTimestepInput[] = [];
-      const warnings: string[] = [];
+      const groupedSteps: LazyPvdStepSpec[] = [];
       for (const entry of entries) {
-        const relNorm = normalizeVtkRelativePath(entry.file);
-        const targetUri = vscode.Uri.joinPath(pvdDir, relNorm);
-        try {
-          const parsed = relNorm.toLowerCase().endsWith('.pvtu')
-            ? await this.parsePvtuPureTs(targetUri)
-            : parseVtkFileBuffer(await vscode.workspace.fs.readFile(targetUri), targetUri.fsPath);
-          for (const ts of parsed.timesteps) {
-            const hasPhys = ts.fields.some((f) => !f.name.startsWith('vtk'));
-            if (timesteps.length > 0 && Math.abs(timesteps[timesteps.length - 1].timeValue - entry.timestep) <= 1e-12) {
-              const prevHasPhys = timesteps[timesteps.length - 1].fields.some((f) => !f.name.startsWith('vtk'));
-              if (hasPhys && !prevHasPhys) {
-                timesteps[timesteps.length - 1] = {
-                  ...ts,
-                  index: timesteps[timesteps.length - 1].index,
-                  timeValue: entry.timestep,
-                  label: `t = ${entry.timestep}`,
-                };
-                continue;
-              }
-            }
-            timesteps.push({
-              ...ts,
-              index: timesteps.length,
-              timeValue: entry.timestep,
-              label: `t = ${entry.timestep}`,
-            });
-          }
-          if (parsed.warnings) warnings.push(...parsed.warnings);
-        } catch (err) {
-          warnings.push(`Skipped missing step file '${entry.file}': ${String(err)}`);
+        const last = groupedSteps[groupedSteps.length - 1];
+        if (last && Math.abs(last.timeValue - entry.timestep) <= 1e-12) {
+          last.files.push(entry.file);
+        } else {
+          groupedSteps.push({ index: groupedSteps.length, timeValue: entry.timestep, files: [entry.file] });
         }
+      }
+
+      const panelState = FemViewerProvider.allPanels.get(panel);
+      if (panelState) {
+        panelState.lazyPvdSteps = undefined;
+        panelState.lazyPvdStepCache = undefined;
+      }
+
+      // Stream step 0 immediately and lazily fetch steps 1..N-1 on demand when >2 timesteps exist
+      if (groupedSteps.length > 2) {
+        const warnings: string[] = [];
+        const step0 = await this.loadSinglePvdGroup(
+          uri,
+          groupedSteps[0].timeValue,
+          groupedSteps[0].files,
+          0,
+          warnings
+        );
+        if (!step0) {
+          throw new Error(`Failed to load initial step 0 in ${path.basename(uri.fsPath)}.`);
+        }
+        const emptyU32 = new Uint32Array(0);
+        const emptyF32 = new Float32Array(0);
+        const timesteps: ParsedTimestepInput[] = [
+          step0,
+          ...groupedSteps.slice(1).map((spec) => ({
+            index: spec.index,
+            timeValue: spec.timeValue,
+            label: `t = ${spec.timeValue}`,
+            points: emptyF32,
+            polys: emptyU32,
+            lines: emptyU32,
+            numVolumeCells: step0.numVolumeCells,
+            numSurfaceCells: step0.numSurfaceCells,
+            cellTypesSummary: step0.cellTypesSummary,
+            fields: [],
+            metadata: { deferred: true },
+          })),
+        ];
+        if (panelState) {
+          panelState.lazyPvdSteps = groupedSteps;
+          panelState.lazyPvdStepCache = new Map();
+        }
+        return encodeFwb1({
+          sourcePath: uri.fsPath,
+          format: 'pvd',
+          solverHint: 'fenicsx',
+          warnings,
+          timesteps,
+        });
+      }
+
+      const warnings: string[] = [];
+      const timesteps: ParsedTimestepInput[] = [];
+      for (const spec of groupedSteps) {
+        const loaded = await this.loadSinglePvdGroup(
+          uri,
+          spec.timeValue,
+          spec.files,
+          timesteps.length,
+          warnings
+        );
+        if (loaded) timesteps.push(loaded);
       }
       if (timesteps.length === 0) {
         throw new Error(`None of the dataset files in ${path.basename(uri.fsPath)} could be loaded.`);

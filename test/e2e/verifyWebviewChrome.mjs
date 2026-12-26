@@ -109,11 +109,11 @@ function findChrome() {
   return null;
 }
 
-function buildPayload(inputRel, cliSubCmd = 'load', extraArgs = []) {
+function buildPayloadAbs(absPath, cliSubCmd = 'load', extraArgs = []) {
   const tmpFile = path.join(os.tmpdir(), `fwb-e2e-${Date.now()}-${Math.random().toString(16).slice(2)}.fwb`);
   execFileSync(
     pyBin,
-    ['-m', 'fem_workbench_core', cliSubCmd, path.join(root, inputRel), '--out', tmpFile, ...extraArgs],
+    ['-m', 'fem_workbench_core', cliSubCmd, absPath, '--out', tmpFile, ...extraArgs],
     {
       cwd: root,
       env: { ...process.env, PYTHONPATH: path.join(root, 'python') },
@@ -123,6 +123,142 @@ function buildPayload(inputRel, cliSubCmd = 'load', extraArgs = []) {
   const bytes = fs.readFileSync(tmpFile);
   fs.unlinkSync(tmpFile);
   return bytes;
+}
+
+function buildPayload(inputRel, cliSubCmd = 'load', extraArgs = []) {
+  return buildPayloadAbs(path.join(root, inputRel), cliSubCmd, extraArgs);
+}
+
+function createLargeHexBinaryVtu(nx, ny, nz) {
+  const numPts = (nx + 1) * (ny + 1) * (nz + 1);
+  const numCells = nx * ny * nz;
+  const strideX = (ny + 1) * (nz + 1);
+  const strideY = nz + 1;
+  const pts = new Float32Array(numPts * 3);
+  const depl = new Float32Array(numPts * 3);
+  for (let i = 0; i <= nx; i++) {
+    for (let j = 0; j <= ny; j++) {
+      for (let k = 0; k <= nz; k++) {
+        const pid = i * strideX + j * strideY + k;
+        pts[pid * 3] = i;
+        pts[pid * 3 + 1] = j;
+        pts[pid * 3 + 2] = k;
+        depl[pid * 3] = i * 0.02;
+      }
+    }
+  }
+  const conn = new Int32Array(numCells * 8);
+  const offsets = new Int32Array(numCells);
+  const types = new Uint8Array(numCells);
+  let cIdx = 0;
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < ny; j++) {
+      for (let k = 0; k < nz; k++) {
+        const n0 = i * strideX + j * strideY + k;
+        const base = cIdx * 8;
+        conn[base] = n0;
+        conn[base + 1] = n0 + strideX;
+        conn[base + 2] = n0 + strideX + strideY;
+        conn[base + 3] = n0 + strideY;
+        conn[base + 4] = n0 + 1;
+        conn[base + 5] = n0 + strideX + 1;
+        conn[base + 6] = n0 + strideX + strideY + 1;
+        conn[base + 7] = n0 + strideY + 1;
+        offsets[cIdx] = (cIdx + 1) * 8;
+        types[cIdx] = 12;
+        cIdx++;
+      }
+    }
+  }
+  const wrap = (typed) => {
+    const body = Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength);
+    const hdr = Buffer.alloc(4);
+    hdr.writeUInt32LE(body.length, 0);
+    return Buffer.concat([hdr, body]);
+  };
+  const blocks = [wrap(pts), wrap(depl), wrap(conn), wrap(offsets), wrap(types)];
+  const byteOffsets = [];
+  let cursor = 0;
+  for (const b of blocks) {
+    byteOffsets.push(cursor);
+    cursor += b.length;
+  }
+  const head = Buffer.from(
+    `<?xml version="1.0"?>\n<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">\n  <UnstructuredGrid>\n    <Piece NumberOfPoints="${numPts}" NumberOfCells="${numCells}">\n      <Points><DataArray type="Float32" NumberOfComponents="3" format="appended" offset="${byteOffsets[0]}"/></Points>\n      <PointData><DataArray type="Float32" Name="DEPL" NumberOfComponents="3" format="appended" offset="${byteOffsets[1]}"/></PointData>\n      <Cells><DataArray type="Int32" Name="connectivity" format="appended" offset="${byteOffsets[2]}"/><DataArray type="Int32" Name="offsets" format="appended" offset="${byteOffsets[3]}"/><DataArray type="UInt8" Name="types" format="appended" offset="${byteOffsets[4]}"/></Cells>\n    </Piece>\n  </UnstructuredGrid>\n  <AppendedData encoding="raw">_`,
+    'utf8'
+  );
+  const tail = Buffer.from('\n  </AppendedData>\n</VTKFile>', 'utf8');
+  return Buffer.concat([head, ...blocks, tail]);
+}
+
+function buildLazyFwbPair(step0FwbBuf) {
+  // Parse an existing single-step FWB1 buffer and emit (manifest-with-deferred-steps, step2-single-fwb)
+  const magic = step0FwbBuf.subarray(0, 4).toString('ascii');
+  if (magic !== 'FWB1') throw new Error('Expected uncompressed FWB1 for lazy test construction');
+  const hdrLen = step0FwbBuf.readUInt32LE(4);
+  const binaryBase = 8 + hdrLen;
+  const hdr = JSON.parse(step0FwbBuf.subarray(8, binaryBase).toString('utf8'));
+  const body = step0FwbBuf.subarray(binaryBase);
+  const ts0 = hdr.timesteps[0];
+
+  const mkLazyManifestHdr = {
+    ...hdr,
+    sourcePath: 'transient_series.pvd',
+    format: 'pvd',
+    timesteps: [
+      ts0,
+      {
+        index: 1,
+        timeValue: 0.5,
+        label: 't = 0.5 s',
+        numPoints: ts0.numPoints,
+        numSurfaceCells: ts0.numSurfaceCells,
+        numVolumeCells: ts0.numVolumeCells,
+        bounds: ts0.bounds,
+        pointsBuffer: { byteOffset: 0, byteLength: 0, dtype: 'float32' },
+        polysBuffer: { byteOffset: 0, byteLength: 0, dtype: 'uint32' },
+        linesBuffer: { byteOffset: 0, byteLength: 0, dtype: 'uint32' },
+        fields: [],
+        metadata: { deferred: true },
+      },
+      {
+        index: 2,
+        timeValue: 1.0,
+        label: 't = 1.0 s',
+        numPoints: ts0.numPoints,
+        numSurfaceCells: ts0.numSurfaceCells,
+        numVolumeCells: ts0.numVolumeCells,
+        bounds: ts0.bounds,
+        pointsBuffer: { byteOffset: 0, byteLength: 0, dtype: 'float32' },
+        polysBuffer: { byteOffset: 0, byteLength: 0, dtype: 'uint32' },
+        linesBuffer: { byteOffset: 0, byteLength: 0, dtype: 'uint32' },
+        fields: [],
+        metadata: { deferred: true },
+      },
+    ],
+  };
+  const encodeHdr = (hdrObj) => {
+    const rawBytes = Buffer.from(JSON.stringify(hdrObj), 'utf8');
+    const pad = (8 - ((8 + rawBytes.length) % 8)) % 8;
+    const prefix = Buffer.alloc(8 + rawBytes.length + pad);
+    prefix.write('FWB1', 0, 'ascii');
+    prefix.writeUInt32LE(rawBytes.length + pad, 4);
+    rawBytes.copy(prefix, 8);
+    if (pad) prefix.fill(0x20, 8 + rawBytes.length);
+    return prefix;
+  };
+
+  const s2HdrObj = {
+    ...hdr,
+    sourcePath: 'transient_series.pvd',
+    format: 'pvd',
+    timesteps: [{ ...ts0, index: 2, timeValue: 1.0, label: 't = 1.0 s' }],
+  };
+
+  return {
+    manifest: Buffer.concat([encodeHdr(mkLazyManifestHdr), body]),
+    step2: Buffer.concat([encodeHdr(s2HdrObj), body]),
+  };
 }
 
 async function createCdpClient(wsUrl) {
@@ -180,10 +316,25 @@ async function main() {
     process.exit(1);
   }
 
-  // Generate real FWB1 payloads for VTU, Gmsh live Python script, Abaqus INP, and ANSYS CDB
+  // Generate real FWB1 payloads for VTU, 135k-cell large VTU, lazy PVD, Gmsh live Python script, Abaqus INP, and ANSYS CDB
+  const bigVtuDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-e2e-135k-'));
+  const bigVtuTmp = path.join(bigVtuDir, 'grid_135k.vtu');
+  fs.writeFileSync(bigVtuTmp, createLargeHexBinaryVtu(60, 50, 45));
+  let bigVtuFwb;
+  try {
+    bigVtuFwb = buildPayloadAbs(bigVtuTmp, 'load', ['--compress', 'never']);
+  } finally {
+    fs.rmSync(bigVtuDir, { recursive: true, force: true });
+  }
+  const vtuUncompressed = buildPayload('examples/cantilever_beam.vtu', 'load', ['--compress', 'never']);
+  const lazyPvdPair = buildLazyFwbPair(vtuUncompressed);
+
   const payloads = {
     vtu: buildPayload('examples/cantilever_beam.vtu', 'load'),
     vtu_z: buildPayload('examples/cantilever_beam.vtu', 'load', ['--compress', 'always']),
+    bigvtu: bigVtuFwb,
+    pvd_manifest: lazyPvdPair.manifest,
+    pvd_step2: lazyPvdPair.step2,
     gmsh: buildPayload('examples/gmsh_pipe_flange.py', 'gmsh'),
     inp: buildPayload('examples/abaqus_bracket.inp', 'load'),
     cdb: buildPayload('examples/ansys_beam.cdb', 'load'),
@@ -224,14 +375,14 @@ async function main() {
     window.acquireVsCodeApi = () => ({
       postMessage: (m) => window.__hostOutbound.push(m),
     });
-    window.__streamFwb = async (key, name, kind = 'dataset') => {
+    window.__streamFwb = async (key, name, kind = 'dataset', timestepIndex = undefined) => {
       const resp = await fetch('/payload/' + key);
       const ab = await resp.arrayBuffer();
       const bytes = new Uint8Array(ab);
       const id = 'e2e-' + key + '-' + Date.now();
-      window.postMessage({ type: 'loadStart', transferId: id, totalBytes: bytes.byteLength, fileName: name, warnings: [], kind }, '*');
+      window.postMessage({ type: 'loadStart', transferId: id, totalBytes: bytes.byteLength, fileName: name, warnings: [], kind, timestepIndex }, '*');
       window.postMessage({ type: 'loadChunk', transferId: id, offset: 0, chunk: bytes }, '*');
-      window.postMessage({ type: 'loadComplete', transferId: id, kind }, '*');
+      window.postMessage({ type: 'loadComplete', transferId: id, kind, timestepIndex }, '*');
     };
   </script>
 </head>
@@ -483,15 +634,14 @@ async function main() {
           const badge = document.getElementById('bc-load-badge')?.textContent || '';
           const chk = document.getElementById('chk-bc-symbols');
           chk?.click();
-          const offInPipe = Array.from(document.querySelectorAll('#pipeline-list .fw-pipe-item')).find((r) =>
-            r.textContent?.includes('BC / Load Symbols')
-          )?.querySelector('button')?.textContent;
+          const unchecked = chk?.checked === false;
           chk?.click();
-          return { barVis, badge, offInPipe };
+          const rechecked = chk?.checked === true;
+          return { barVis, badge, unchecked, rechecked };
         })()`);
         assert.equal(bcCheck.barVis, true, `${key} BC/Load 3D toggle bar should be visible`);
         assert.equal(bcCheck.badge, 'BC: 4 · Load: 2', `${key} BC/Load badge mismatch: ${bcCheck.badge}`);
-        assert.equal(bcCheck.offInPipe, 'OFF', 'Toggling BC symbols off should sync Pipeline Browser pill');
+        assert.equal(bcCheck.unchecked && bcCheck.rechecked, true, 'BC symbols checkbox must toggle cleanly');
       }
 
       const shot = await cdp.call('Page.captureScreenshot', { format: 'png' });
@@ -545,11 +695,9 @@ async function main() {
       const drawerHiddenOn = document.getElementById('chart-drawer')?.classList.contains('hidden');
       const polyPts = document.querySelector('#chart-svg polyline')?.getAttribute('points') || '';
 
-      // Toggle PlotOverLine off via Pipeline Browser eye button to verify #btn-plot-line .active sync
-      const pipeRows = Array.from(document.querySelectorAll('#pipeline-list .fw-pipe-item'));
-      const plotRow = pipeRows.find((r) => r.textContent?.includes('PlotOverLine'));
-      plotRow?.querySelector('button')?.click();
-      const plotBtnActiveAfterPipe = document.getElementById('btn-plot-line')?.classList.contains('active');
+      // Toggle PlotOverLine off via Close button and verify #btn-plot-line .active sync
+      document.getElementById('btn-close-chart')?.click();
+      const plotBtnActiveAfterClose = document.getElementById('btn-plot-line')?.classList.contains('active');
 
       return {
         calcErr,
@@ -557,7 +705,7 @@ async function main() {
         plotBtnActiveOn,
         drawerHiddenOn,
         hasPolyline: polyPts.length > 5,
-        plotBtnActiveAfterPipe,
+        plotBtnActiveAfterClose,
       };
     })()`);
     assert.equal(postProcCheck.calcErr, '', `Calculator error: ${postProcCheck.calcErr}`);
@@ -565,7 +713,7 @@ async function main() {
     assert.equal(postProcCheck.plotBtnActiveOn, true, 'Plot Line button should be active');
     assert.equal(postProcCheck.drawerHiddenOn, false, 'Chart drawer should open on Plot Line');
     assert.equal(postProcCheck.hasPolyline, true, 'PlotOverLine SVG should contain polyline points');
-    assert.equal(postProcCheck.plotBtnActiveAfterPipe, false, 'Toggling PlotOverLine in Pipeline Browser must sync btn-plot-line active class');
+    assert.equal(postProcCheck.plotBtnActiveAfterClose, false, 'Closing chart drawer must sync btn-plot-line active class');
 
     // Verify Stage 1-3 UX upgrades on VTU: Tabs, Focus HUD, CAD shortcuts, ViewCube, Colorbar Bands/Log/Yield, Slice Gizmo, Min/Max Pins, Bookmark, Screenshot, Diagnostics
     const vtuRect = await cdp.evalJs(`(() => {
@@ -730,10 +878,12 @@ async function main() {
 
       document.getElementById('btn-free-edges')?.click();
       const freeActive = document.getElementById('btn-free-edges')?.classList.contains('active');
-      const freePipeText = Array.from(document.querySelectorAll('#pipeline-list .fw-pipe-item')).find((r) =>
-        r.textContent?.includes('Free Boundary Edges')
-      )?.querySelector('button')?.textContent;
       document.getElementById('btn-free-edges')?.click();
+      const freeInactive = !document.getElementById('btn-free-edges')?.classList.contains('active');
+      const chkOutline = document.getElementById('chk-outline');
+      chkOutline?.click();
+      const outlineChecked = Boolean(chkOutline?.checked);
+      chkOutline?.click();
 
       const chkHarmonic = document.getElementById('chk-warp-harmonic');
       chkHarmonic?.click();
@@ -744,11 +894,11 @@ async function main() {
       await new Promise((r) => setTimeout(r, 90));
       playBtn?.click();
       const playStoppedText = playBtn?.textContent || '';
-      return { shrinkLabel, freeActive, freePipeText, playEnabled, playRunningText, playStoppedText };
+      return { shrinkLabel, freeActive, freeInactive, outlineChecked, playEnabled, playRunningText, playStoppedText };
     })()`);
     assert.equal(iter1Check.shrinkLabel, '0.75', `Shrink label should read 0.75, got: ${iter1Check.shrinkLabel}`);
-    assert.equal(iter1Check.freeActive, true, 'Free Edges button should toggle active');
-    assert.equal(iter1Check.freePipeText, 'ON', 'Pipeline Browser should sync Free Boundary Edges ON');
+    assert.equal(iter1Check.freeActive && iter1Check.freeInactive, true, 'Free Edges button should toggle active cleanly');
+    assert.equal(iter1Check.outlineChecked, true, 'Outline checkbox should toggle cleanly');
     assert.equal(iter1Check.playEnabled, true, 'Animate Mode button should enable when Warp + Harmonic checked');
     assert.equal(iter1Check.playRunningText, 'Stop Mode', 'Animate Mode should show Stop Mode while running');
     assert.equal(iter1Check.playStoppedText, 'Animate Mode', 'Animate Mode should restore label when stopped');
@@ -826,6 +976,73 @@ async function main() {
     assert.equal(loops23Check.hasCompareCanvas, true, 'Compare pane should render second WebGL canvas');
     assert.ok(loops23Check.diffTitle.includes('Diff (B−A)'), `Diff toggle should compute Diff (B−A), got: ${loops23Check.diffTitle}`);
     assert.equal(loops23Check.compareClosed, true, 'Close Compare button should hide compare pane');
+
+    // P2 Stage: 135k-cell binary VTU rendering with compacted boundary vertices + Lazy multi-step PVD on-demand streaming
+    await cdp.evalJs(`(() => {
+      document.getElementById('lbl-filename').textContent = '__loading_big__';
+      document.getElementById('status-overlay').innerHTML = '<div id="status-text">Loading 135k VTU...</div>';
+      window.__streamFwb('bigvtu', 'grid_135k.vtu');
+    })()`);
+    await cdp.evalJs(`new Promise((res, rej) => {
+      const t0 = Date.now();
+      const poll = () => {
+        const fn = document.getElementById('lbl-filename')?.textContent || '';
+        const err = document.querySelector('.fw-error-box')?.textContent || '';
+        if (err) return rej(new Error('Webview error on 135k VTU: ' + err));
+        const overlayHidden = document.getElementById('status-overlay')?.classList.contains('hidden');
+        if (overlayHidden && fn.includes('grid_135k.vtu')) return res(true);
+        if (Date.now() - t0 > 12000) return rej(new Error('Timeout rendering 135k VTU, fn=' + fn));
+        setTimeout(poll, 50);
+      };
+      poll();
+    })`);
+    const bigRect = await cdp.evalJs(`(async () => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const r = document.querySelector('#viewport canvas').getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height, stats: document.getElementById('lbl-stats')?.textContent || '' };
+    })()`);
+    const normStats = bigRect.stats.replace(/[\s,\u00a0\u202f]/g, '');
+    assert.ok(normStats.includes('135000vol'), `Expected 135000 vol in stats, got: ${bigRect.stats}`);
+    assert.ok(normStats.includes('15902pts'), `Expected compacted 15902 surface pts in stats, got: ${bigRect.stats}`);
+    const bigShot = await cdp.call('Page.captureScreenshot', { format: 'png' });
+    const bigPx = samplePngDistinctColors(bigShot.data, bigRect);
+    assert.ok(bigPx.distinctColors >= 8, `135k VTU WebGL render failed: ${JSON.stringify(bigPx)}`);
+    console.log(`✔ Chrome WebGL rendered 135k-cell binary VTU: ${bigRect.stats} (${bigPx.distinctColors}+ colors)`);
+
+    // Verify lazy PVD 3-step streaming on demand
+    await cdp.evalJs(`(() => {
+      document.getElementById('lbl-filename').textContent = '__loading_pvd__';
+      document.getElementById('status-overlay').innerHTML = '<div id="status-text">Loading Lazy PVD...</div>';
+      window.__streamFwb('pvd_manifest', 'transient_series.pvd');
+    })()`);
+    await cdp.evalJs(`new Promise((res, rej) => {
+      const t0 = Date.now();
+      const poll = () => {
+        const fn = document.getElementById('lbl-filename')?.textContent || '';
+        const overlayHidden = document.getElementById('status-overlay')?.classList.contains('hidden');
+        if (overlayHidden && fn.includes('transient_series.pvd')) return res(true);
+        if (Date.now() - t0 > 8000) return rej(new Error('Timeout loading lazy PVD, fn=' + fn));
+        setTimeout(poll, 50);
+      };
+      poll();
+    })`);
+    const lazyCheck = await cdp.evalJs(`(async () => {
+      window.__hostOutbound.length = 0;
+      const slider = document.getElementById('rng-step');
+      slider.value = '2';
+      slider.dispatchEvent(new Event('input'));
+      const loadingLabel = document.getElementById('lbl-time')?.textContent || '';
+      const reqMsg = window.__hostOutbound.find((m) => m.type === 'requestTimestep');
+      await window.__streamFwb('pvd_step2', 'transient_series.pvd', 'timestep', 2);
+      await new Promise((r) => setTimeout(r, 80));
+      const settledLabel = document.getElementById('lbl-time')?.textContent || '';
+      return { loadingLabel, reqStep: reqMsg?.timestepIndex, settledLabel };
+    })()`);
+    assert.ok(lazyCheck.loadingLabel.includes('[Loading...]'), `Expected deferred step loading indicator, got: ${lazyCheck.loadingLabel}`);
+    assert.equal(lazyCheck.reqStep, 2, `Expected requestTimestep(2), got: ${lazyCheck.reqStep}`);
+    assert.equal(lazyCheck.settledLabel.includes('[Loading...]'), false, `Lazy step 2 label did not clear [Loading...]: ${lazyCheck.settledLabel}`);
+    assert.ok(lazyCheck.settledLabel.includes('(3/3)'), `Expected step (3/3) label, got: ${lazyCheck.settledLabel}`);
+    console.log(`✔ Chrome WebGL verified lazy multi-step PVD streaming: ${lazyCheck.settledLabel}`);
 
     assert.equal(cdp.consoleErrors.length, 0, `Console errors: ${cdp.consoleErrors.join('; ')}`);
     assert.equal(cdp.exceptions.length, 0, `Uncaught exceptions: ${cdp.exceptions.join('; ')}`);

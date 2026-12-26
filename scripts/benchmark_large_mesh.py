@@ -17,10 +17,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
 from fem_workbench_core import load_fem_dataset, run_gmsh_workflow  # noqa: E402
 from fem_workbench_core.schema import FemDataset, FemField, FemTimeStep, encode_fwb1  # noqa: E402
-from fem_workbench_core.surface import extract_surface_and_wireframe, slice_volumetric_dataset  # noqa: E402
+from fem_workbench_core.surface import (  # noqa: E402
+    extract_surface_and_wireframe,
+    extract_surface_and_wireframe_flat,
+    slice_volumetric_dataset,
+)
 
 
-def build_hex_grid(nx: int, ny: int, nz: int) -> tuple[np.ndarray, list[tuple[int, np.ndarray]], np.ndarray]:
+def build_hex_grid_flat(nx: int, ny: int, nz: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     xs = np.linspace(0.0, 10.0, nx + 1, dtype=np.float32)
     ys = np.linspace(0.0, 2.0, ny + 1, dtype=np.float32)
     zs = np.linspace(0.0, 1.0, nz + 1, dtype=np.float32)
@@ -36,7 +40,7 @@ def build_hex_grid(nx: int, ny: int, nz: int) -> tuple[np.ndarray, list[tuple[in
         indexing="ij",
     )
     n0 = ix * stride_x + iy * stride_y + iz
-    conn = np.stack(
+    conn2d = np.stack(
         [
             n0,
             n0 + stride_x,
@@ -49,18 +53,21 @@ def build_hex_grid(nx: int, ny: int, nz: int) -> tuple[np.ndarray, list[tuple[in
         ],
         axis=-1,
     ).reshape(-1, 8)
-    cells = [(12, row) for row in conn]
+    n_cells = int(conn2d.shape[0])
+    conn = conn2d.ravel().astype(np.int64)
+    offsets = np.arange(8, (n_cells + 1) * 8, 8, dtype=np.int64)
+    types = np.full(n_cells, 12, dtype=np.int32)
     disp = np.column_stack([0.001 * pts[:, 0], 0.005 * (pts[:, 0] ** 2), np.zeros(len(pts), dtype=np.float32)])
-    return pts, cells, disp.astype(np.float32)
+    return pts, conn, offsets, types, disp.astype(np.float32)
 
 
-def run_hex_benchmark(nx: int, ny: int, nz: int) -> dict[str, object]:
+def run_hex_benchmark(nx: int, ny: int, nz: int, include_slice: bool = False) -> dict[str, object]:
     t0 = time.perf_counter()
-    pts, cells, disp = build_hex_grid(nx, ny, nz)
+    pts, conn, offsets, types, disp = build_hex_grid_flat(nx, ny, nz)
     t_gen = time.perf_counter() - t0
 
     t1 = time.perf_counter()
-    polys, lines, _s2c, summary, num_vol, num_surf = extract_surface_and_wireframe(cells)
+    polys, lines, _s2c, summary, num_vol, num_surf = extract_surface_and_wireframe_flat(conn, offsets, types)
     t_skin = time.perf_counter() - t1
 
     ds = FemDataset(
@@ -78,6 +85,10 @@ def run_hex_benchmark(nx: int, ny: int, nz: int) -> dict[str, object]:
                 num_volume_cells=num_vol,
                 num_surface_cells=num_surf,
                 cell_types_summary=summary,
+                volume_points=pts if include_slice else None,
+                volume_connectivity=conn if include_slice else None,
+                volume_cell_types=types if include_slice else None,
+                volume_offsets=offsets if include_slice else None,
                 fields={"DEPL": FemField("DEPL", "point", disp, ["DX", "DY", "DZ"], "m", "raw")},
             )
         ],
@@ -93,10 +104,14 @@ def run_hex_benchmark(nx: int, ny: int, nz: int) -> dict[str, object]:
 
     raw_back = zlib.decompress(comp_bytes[8:])
     assert raw_back[:4] == b"FWB1" and len(raw_back) == len(raw_bytes)
+    hdr_len = int.from_bytes(raw_bytes[4:8], "little")
+    hdr = json.loads(raw_bytes[8 : 8 + hdr_len].decode("utf-8").strip())
+    wire_pts = int(hdr["timesteps"][0]["numPoints"])
 
-    return {
+    out: dict[str, object] = {
         "grid": f"{nx}x{ny}x{nz}",
         "numPoints": int(len(pts)),
+        "compactedPoints": wire_pts,
         "numVolumeCells": int(num_vol),
         "numSurfaceCells": int(num_surf),
         "gridGenSec": round(t_gen, 4),
@@ -107,6 +122,14 @@ def run_hex_benchmark(nx: int, ny: int, nz: int) -> dict[str, object]:
         "compressedMB": round(len(comp_bytes) / (1024 * 1024), 3),
         "compressionRatio": round(len(raw_bytes) / max(1, len(comp_bytes)), 2),
     }
+
+    if include_slice:
+        ts_s0 = time.perf_counter()
+        sliced = slice_volumetric_dataset(ds, origin=(5.0, 1.0, 0.5), normal=(1.0, 0.0, 0.0))
+        out["volumetricSliceSec"] = round(time.perf_counter() - ts_s0, 4)
+        out["volumetricSlicePolys"] = int(sliced.timesteps[0].num_surface_cells)
+
+    return out
 
 
 def _create_bench_rmed(path: Path, n_cells: int = 8000) -> None:
@@ -138,12 +161,9 @@ def run_all_format_benchmarks(include_1m: bool) -> dict[str, object]:
         ("vtu_cantilever", examples / "cantilever_beam.vtu"),
         ("vtp_vessel", examples / "pressure_vessel.vtp"),
         ("vtk_modal", examples / "modal_plate.vtk"),
-        ("pvd_collection", examples / "fem-workbench.json" if False else examples / "cantilever_beam.vtu"),
         ("inp_abaqus", examples / "abaqus_bracket.inp"),
         ("cdb_ansys", examples / "ansys_beam.cdb"),
     ]:
-        if label == "pvd_collection":
-            continue
         t0 = time.perf_counter()
         ds = load_fem_dataset(fpath)
         dt = time.perf_counter() - t0
@@ -192,7 +212,7 @@ def run_all_format_benchmarks(include_1m: bool) -> dict[str, object]:
     if include_1m:
         grid_list.append((100, 100, 100))
     for nx, ny, nz in grid_list:
-        results["scaling"].append(run_hex_benchmark(nx, ny, nz))
+        results["scaling"].append(run_hex_benchmark(nx, ny, nz, include_slice=True))
 
     return results
 

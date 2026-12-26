@@ -65,7 +65,9 @@ class FemField:
                 "magnitudeMin": fmin,
                 "magnitudeMax": fmax,
             }
-        mags = np.linalg.norm(self.data.astype(np.float64), axis=1)
+        max_abs = max(abs(fmin), abs(fmax))
+        vecs = self.data if max_abs < 1e15 else self.data.astype(np.float64)
+        mags = np.linalg.norm(vecs, axis=1)
         mags = mags[np.isfinite(mags)]
         if mags.size == 0:
             return {"min": fmin, "max": fmax, "magnitudeMin": 0.0, "magnitudeMax": 0.0}
@@ -167,6 +169,94 @@ class FemDataset:
         }
 
 
+def _extract_cell_vertex_indices(arr: np.ndarray) -> tuple[np.ndarray, int]:
+    """Extract vertex indices (excluding cell vertex counts) cleanly, returning (verts, uniform_width)."""
+    if arr.size == 0:
+        return np.zeros((0,), dtype=np.uint32), 0
+    if arr.size % 5 == 0 and np.all(arr[::5] == 4):
+        return arr.reshape(-1, 5)[:, 1:].ravel(), 5
+    if arr.size % 4 == 0 and np.all(arr[::4] == 3):
+        return arr.reshape(-1, 4)[:, 1:].ravel(), 4
+    if arr.size % 3 == 0 and np.all(arr[::3] == 2):
+        return arr.reshape(-1, 3)[:, 1:].ravel(), 3
+    mask = np.ones(arr.size, dtype=bool)
+    i = 0
+    n_tot = arr.size
+    while i < n_tot:
+        mask[i] = False
+        cnt = int(arr[i])
+        if cnt <= 0 or i + cnt >= n_tot:
+            break
+        i += 1 + cnt
+    return arr[mask], -1
+
+
+def _remap_vtk_cell_array(arr: np.ndarray, remap: np.ndarray, uniform_width: int) -> np.ndarray:
+    if arr.size == 0:
+        return arr
+    out = arr.copy()
+    if uniform_width > 0:
+        view = out.reshape(-1, uniform_width)
+        view[:, 1:] = remap[view[:, 1:]]
+        return out
+    i = 0
+    n_tot = out.size
+    while i < n_tot:
+        cnt = int(out[i])
+        if cnt <= 0 or i + cnt >= n_tot:
+            break
+        out[i + 1 : i + 1 + cnt] = remap[out[i + 1 : i + 1 + cnt]]
+        i += 1 + cnt
+    return out
+
+
+def _compact_timestep_surface(
+    ts: FemTimeStep,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, FemField], int | None]:
+    """Prune unreferenced interior nodes when surface cells cover < 85% of total mesh points."""
+    n_pts = ts.num_points
+    if n_pts == 0 or (ts.polys.size == 0 and ts.lines.size == 0):
+        return ts.points, ts.polys, ts.lines, ts.fields, None
+
+    p_verts, p_width = _extract_cell_vertex_indices(ts.polys)
+    l_verts, l_width = _extract_cell_vertex_indices(ts.lines)
+    all_verts = (
+        np.concatenate((p_verts, l_verts))
+        if p_verts.size > 0 and l_verts.size > 0
+        else (p_verts if p_verts.size > 0 else l_verts)
+    )
+    if all_verts.size == 0:
+        return ts.points, ts.polys, ts.lines, ts.fields, None
+
+    valid_verts = all_verts[all_verts < n_pts]
+    used = np.unique(valid_verts)
+    if used.size == 0 or used.size >= int(0.85 * n_pts):
+        return ts.points, ts.polys, ts.lines, ts.fields, None
+
+    remap = np.zeros(n_pts, dtype=np.uint32)
+    remap[used] = np.arange(used.size, dtype=np.uint32)
+    comp_pts = ts.points[used]
+    comp_polys = _remap_vtk_cell_array(ts.polys, remap, p_width)
+    comp_lines = _remap_vtk_cell_array(ts.lines, remap, l_width)
+
+    comp_fields: dict[str, FemField] = {}
+    for fname, f in ts.fields.items():
+        if f.association == "point" and f.num_tuples == n_pts:
+            comp_fields[fname] = FemField(
+                name=f.name,
+                association=f.association,
+                data=f.data[used],
+                component_names=f.component_names,
+                unit=f.unit,
+                provenance=f.provenance,
+                source_name=f.source_name,
+                metadata=f.metadata,
+            )
+        else:
+            comp_fields[fname] = f
+    return comp_pts, comp_polys, comp_lines, comp_fields, n_pts
+
+
 def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
     """Encode a FemDataset into aligned binary FWB1 wire payload (optionally zlib-wrapped as FWBZ).
 
@@ -196,12 +286,13 @@ def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
 
     timesteps_meta: list[dict[str, Any]] = []
     for ts in dataset.timesteps:
-        pts_ref = append_array(ts.points.astype("<f4", copy=False), np.dtype("<f4"))
-        polys_ref = append_array(ts.polys.astype("<u4", copy=False), np.dtype("<u4"))
-        lines_ref = append_array(ts.lines.astype("<u4", copy=False), np.dtype("<u4"))
+        pts_arr, polys_arr, lines_arr, fields_map, orig_n_pts = _compact_timestep_surface(ts)
+        pts_ref = append_array(pts_arr.astype("<f4", copy=False), np.dtype("<f4"))
+        polys_ref = append_array(polys_arr.astype("<u4", copy=False), np.dtype("<u4"))
+        lines_ref = append_array(lines_arr.astype("<u4", copy=False), np.dtype("<u4"))
 
         fields_meta: list[dict[str, Any]] = []
-        for f in ts.fields.values():
+        for f in fields_map.values():
             buf_ref = append_array(f.data.astype("<f4", copy=False), np.dtype("<f4"))
             st = f.stats()
             fields_meta.append(
@@ -223,21 +314,50 @@ def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
                 }
             )
 
+        if pts_arr.size == 0:
+            bounds = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        else:
+            mn = np.min(pts_arr, axis=0)
+            mx = np.max(pts_arr, axis=0)
+            bounds = [float(mn[0]), float(mx[0]), float(mn[1]), float(mx[1]), float(mn[2]), float(mx[2])]
+
+        ts_meta = dict(ts.metadata)
+        if orig_n_pts is not None:
+            ts_meta["uncompactedNumPoints"] = orig_n_pts
+
+        # Serialize ELGA Gauss point clouds into FWB1 binary buffers instead of JSON float lists
+        raw_clouds = ts_meta.get("elgaClouds")
+        if isinstance(raw_clouds, dict) and raw_clouds:
+            bin_clouds: dict[str, Any] = {}
+            for ck, cv in raw_clouds.items():
+                if not isinstance(cv, dict):
+                    continue
+                c_pts = np.asarray(cv.get("points", ()), dtype=np.float32).reshape(-1)
+                c_vals = np.asarray(cv.get("values", ()), dtype=np.float32).reshape(-1)
+                bin_clouds[ck] = {
+                    "label": cv.get("label", ck),
+                    "nga": int(cv.get("nga", 1)),
+                    "numPoints": int(cv.get("numPoints", c_pts.size // 3)),
+                    "pointsBuffer": append_array(c_pts.astype("<f4", copy=False), np.dtype("<f4")),
+                    "valuesBuffer": append_array(c_vals.astype("<f4", copy=False), np.dtype("<f4")),
+                }
+            ts_meta["elgaClouds"] = bin_clouds
+
         timesteps_meta.append(
             {
                 "index": ts.step_index,
                 "timeValue": ts.time_value,
                 "label": ts.label,
-                "numPoints": ts.num_points,
+                "numPoints": int(pts_arr.shape[0]),
                 "numSurfaceCells": ts.num_surface_cells,
                 "numVolumeCells": ts.num_volume_cells,
                 "cellTypesSummary": ts.cell_types_summary,
-                "bounds": ts.bounds(),
+                "bounds": bounds,
                 "pointsBuffer": pts_ref,
                 "polysBuffer": polys_ref,
                 "linesBuffer": lines_ref,
                 "fields": fields_meta,
-                "metadata": ts.metadata,
+                "metadata": ts_meta,
             }
         )
 

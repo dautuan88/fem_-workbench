@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
@@ -102,3 +102,48 @@ def compute_vector_magnitude(vectors: np.ndarray) -> np.ndarray:
     if arr.ndim == 1:
         return np.abs(arr).astype(np.float32)
     return np.linalg.norm(arr, axis=1).astype(np.float32)
+
+
+def append_derived_von_mises(
+    fields_dict: dict[str, Any],
+    raw_vol_fields: dict[str, np.ndarray] | None,
+    warnings: list[str],
+    name_keywords: tuple[str, ...] = ("stress", "sigm", "cauchy", "sigma"),
+    skip_keywords: tuple[str, ...] = ("mises",),
+    suffix: str = "_VonMises",
+    comp_label: str = "VonMises",
+    default_code_aster_ordering: bool = False,
+) -> None:
+    """Derive scalar equivalent Von Mises stress for matching 6/9-component tensors if absent."""
+    from .schema import FemField
+
+    existing_lower = {k.lower() for k in fields_dict}
+    if any(any(sk in k for sk in skip_keywords) for k in existing_lower):
+        return
+    for fname, fld in list(fields_dict.items()):
+        lname = fname.lower()
+        if fld.num_components not in (6, 9) or not any(kw in lname for kw in name_keywords):
+            continue
+        ordering: TensorOrdering = (
+            "code_aster" if (default_code_aster_ordering and not fld.component_names) else "auto"
+        )
+        try:
+            vm = compute_von_mises(fld.data, component_names=fld.component_names, ordering=ordering)
+            vm_name = f"{fname}{suffix}"
+            fields_dict[vm_name] = FemField(
+                name=vm_name,
+                association=fld.association,
+                data=vm,
+                component_names=[comp_label],
+                unit=fld.unit,
+                provenance="derived",
+                source_name=fname,
+            )
+            if raw_vol_fields is not None and fname in raw_vol_fields:
+                raw_vol_fields[vm_name] = compute_von_mises(
+                    raw_vol_fields[fname],
+                    component_names=fld.component_names,
+                    ordering=ordering,
+                )
+        except Exception as exc:
+            warnings.append(f"Skipped Von Mises derivation for '{fname}': {exc}")

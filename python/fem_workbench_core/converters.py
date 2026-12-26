@@ -22,7 +22,7 @@ from .readers.xdmf_reader import read_xdmf
 from .schema import FemDataset, FemTimeStep, encode_fwb1
 
 
-def load_fem_dataset(path: str | Path) -> FemDataset:
+def load_fem_dataset(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Load any supported FEM mesh or result file into a unified FemDataset."""
     p = Path(path)
     if not p.exists():
@@ -30,25 +30,25 @@ def load_fem_dataset(path: str | Path) -> FemDataset:
     ext = p.suffix.lower()
 
     if ext in (".vtu", ".vtp", ".pvtu", ".vtk"):
-        return read_vtk_file(p)
+        return read_vtk_file(p, include_volume=include_volume)
     if ext == ".pvd":
-        return read_pvd(p)
+        return read_pvd(p, include_volume=include_volume)
     if ext in (".med", ".rmed"):
-        return read_med_rmed(p)
+        return read_med_rmed(p, include_volume=include_volume)
     if ext in (".xdmf", ".xmf"):
-        return read_xdmf(p)
+        return read_xdmf(p, include_volume=include_volume)
     if ext == ".bp":
         return read_bp(p)
     if ext == ".npz":
         return read_npz(p)
     if ext == ".msh":
-        return read_gmsh_msh(p)
+        return read_gmsh_msh(p, include_volume=include_volume)
     if ext in (".geo", ".brep", ".step", ".stp", ".iges", ".igs"):
-        return run_gmsh_workflow(p)
+        return run_gmsh_workflow(p, include_volume=include_volume)
     if ext == ".inp":
-        return read_abaqus_inp(p)
+        return read_abaqus_inp(p, include_volume=include_volume)
     if ext in (".cdb", ".dat"):
-        return read_ansys_cdb(p)
+        return read_ansys_cdb(p, include_volume=include_volume)
     if ext in (".odb", ".rst", ".rth", ".rmg", ".rfl"):
         return load_proprietary_or_explain(p)
     raise ValueError(f"Unsupported FEM file format: '{ext}' ({p})")

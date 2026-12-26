@@ -4,6 +4,15 @@ const os = require('node:os');
 const path = require('node:path');
 const vscode = require('vscode');
 
+async function waitFor(predicate, timeoutMs = 4000, stepMs = 40) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return true;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  return false;
+}
+
 async function run() {
   const ext = vscode.extensions.getExtension('fem-workbench.fem-workbench');
   assert.ok(ext, 'Expected fem-workbench extension to be loaded in Extension Host');
@@ -126,7 +135,38 @@ async function run() {
       'utf8'
     );
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(pvtuFile), 'femWorkbench.viewer');
-    await new Promise((r) => setTimeout(r, 400));
+    const openedPvtu = await waitFor(() =>
+      vscode.window.tabGroups.all.some((g) =>
+        g.tabs.some((t) => (t.label || '').includes('parallel_test.pvtu'))
+      )
+    );
+    assert.equal(openedPvtu, true, 'Expected parallel_test.pvtu CustomEditor tab to open');
+
+    // Verify 3-step .pvd lazy timeseries CustomEditor opens cleanly with real .vtu pieces
+    await fs.writeFile(path.join(tmpPvtuDir, 'step1.vtu'), pieceVtu, 'utf8');
+    await fs.writeFile(path.join(tmpPvtuDir, 'step2.vtu'), pieceVtu, 'utf8');
+    const pvdFile = path.join(tmpPvtuDir, 'series_test.pvd');
+    await fs.writeFile(
+      pvdFile,
+      [
+        '<?xml version="1.0"?>',
+        '<VTKFile type="Collection" version="0.1">',
+        '  <Collection>',
+        '    <DataSet timestep="0.0" file="piece0.vtu"/>',
+        '    <DataSet timestep="0.5" file="step1.vtu"/>',
+        '    <DataSet timestep="1.0" file="step2.vtu"/>',
+        '  </Collection>',
+        '</VTKFile>',
+      ].join('\n'),
+      'utf8'
+    );
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(pvdFile), 'femWorkbench.viewer');
+    const openedPvd = await waitFor(() =>
+      vscode.window.tabGroups.all.some((g) =>
+        g.tabs.some((t) => (t.label || '').includes('series_test.pvd'))
+      )
+    );
+    assert.equal(openedPvd, true, 'Expected series_test.pvd CustomEditor tab to open');
   } finally {
     await fs.rm(tmpPvtuDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -139,10 +179,12 @@ async function run() {
   const fenicsUri = vscode.Uri.file(path.join(repoRoot, 'examples', 'fenicsx_demo.py'));
   const fenicsDoc = await vscode.workspace.openTextDocument(fenicsUri);
   await vscode.window.showTextDocument(fenicsDoc);
+  assert.ok(fenicsDoc.getText().includes('dolfinx'), 'Expected examples/fenicsx_demo.py to contain dolfinx');
 
-  // Give custom editor webviews a brief moment to initialize and ensure no activation error occurred
-  await new Promise((r) => setTimeout(r, 800));
-  console.log('✔ VS Code Extension Host integration suite passed (activation, LSP SignatureHelp, CustomEditors).');
+  const openedTabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs.map((t) => t.label));
+  assert.ok(openedTabs.some((l) => l.includes('cantilever_beam.vtu')), 'Expected cantilever_beam.vtu tab');
+  assert.ok(openedTabs.some((l) => l.includes('code_aster_demo.export')), 'Expected code_aster_demo.export tab');
+  console.log('✔ VS Code Extension Host integration suite passed (activation, LSP SignatureHelp, CustomEditors, PVTU, PVD).');
 }
 
 module.exports = { run };

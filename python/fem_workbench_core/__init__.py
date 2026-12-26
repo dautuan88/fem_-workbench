@@ -7,6 +7,7 @@ from .quality import compute_element_qualities
 from .schema import FemDataset, FemField, FemTimeStep, encode_fwb1
 from .surface import (
     extract_surface_and_wireframe,
+    extract_surface_and_wireframe_flat,
     slice_surface_or_volume_plane,
     slice_volumetric_dataset,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "encode_fwb1",
     "export_fwb_payload",
     "extract_surface_and_wireframe",
+    "extract_surface_and_wireframe_flat",
     "inspect_fem_file",
     "load_fem_dataset",
     "run_gmsh_workflow",

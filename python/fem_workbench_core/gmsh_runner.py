@@ -35,6 +35,7 @@ def run_gmsh_workflow(
     optimize_method: str | None = None,
     export_path: str | Path | None = None,
     msh_version_2: bool = False,
+    include_volume: bool = True,
 ) -> FemDataset:
     """Load a .geo/.brep/.step or execute a Python gmsh script, extract CAD + Mesh + Quality into FemDataset."""
     try:
@@ -150,7 +151,7 @@ def run_gmsh_workflow(
                     f"Unsupported Gmsh export format '{exp_ext}'. Supported: .msh, .med, .vtu, .inp, .stl, .vtk"
                 )
 
-        ds_out = _extract_active_gmsh_dataset(gmsh, p)
+        ds_out = _extract_active_gmsh_dataset(gmsh, p, include_volume=include_volume)
         if export_warnings:
             ds_out.warnings = list(dict.fromkeys([*ds_out.warnings, *export_warnings]))
         return ds_out
@@ -163,7 +164,7 @@ def run_gmsh_workflow(
             gmsh.finalize()
 
 
-def _extract_active_gmsh_dataset(gmsh: Any, source_path: Path) -> FemDataset:
+def _extract_active_gmsh_dataset(gmsh: Any, source_path: Path, include_volume: bool = True) -> FemDataset:
     """Extract CAD entities, Physical Groups, 1D/2D/3D mesh, and Gmsh native element qualities."""
     node_tags, node_coords, _ = gmsh.model.mesh.getNodes()
     tag_to_idx = {int(t): idx for idx, t in enumerate(node_tags)}
@@ -392,9 +393,18 @@ def _extract_active_gmsh_dataset(gmsh: Any, source_path: Path) -> FemDataset:
         warnings.append(f"Gmsh detected {q_stats['invertedCount']} inverted/negative-SICN element(s).")
     warnings = list(dict.fromkeys(warnings))
 
-    vol_conn = np.concatenate([c[1] for c in render_cells]).astype(np.int64) if render_cells else np.zeros((0,), dtype=np.int64)
-    vol_types = np.asarray([c[0] for c in render_cells], dtype=np.int32)
-    vol_offsets = np.cumsum([len(c[1]) for c in render_cells], dtype=np.int64) if render_cells else np.zeros((0,), dtype=np.int64)
+    if include_volume and render_cells:
+        vol_conn: np.ndarray | None = np.concatenate([c[1] for c in render_cells]).astype(np.int64)
+        vol_types: np.ndarray | None = np.asarray([c[0] for c in render_cells], dtype=np.int32)
+        vol_offsets: np.ndarray | None = np.cumsum([len(c[1]) for c in render_cells], dtype=np.int64)
+    elif include_volume:
+        vol_conn = np.zeros((0,), dtype=np.int64)
+        vol_types = np.zeros((0,), dtype=np.int32)
+        vol_offsets = np.zeros((0,), dtype=np.int64)
+    else:
+        vol_conn = None
+        vol_types = None
+        vol_offsets = None
 
     ts = FemTimeStep(
         step_index=0,
@@ -407,11 +417,11 @@ def _extract_active_gmsh_dataset(gmsh: Any, source_path: Path) -> FemDataset:
         num_volume_cells=num_vol,
         num_surface_cells=num_surf,
         cell_types_summary=summary,
-        volume_points=pts,
+        volume_points=pts if include_volume else None,
         volume_connectivity=vol_conn,
         volume_cell_types=vol_types,
         volume_offsets=vol_offsets,
-        raw_volume_cell_fields=raw_vol_fields,
+        raw_volume_cell_fields=raw_vol_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
     )
     return FemDataset(

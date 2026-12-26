@@ -7,7 +7,7 @@ import { FemViewerProvider } from './editors/femViewerProvider.js';
 import { CodeAsterRunner } from './solvers/codeAsterRunner.js';
 import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
 import { EnvironmentOnboardingManager } from './solvers/environmentOnboarding.js';
-import { isFemPythonSource } from './solvers/onboardingHelpers.js';
+import { isFemPythonSource, isFenicsxPythonSource, isGmshPythonSource } from './solvers/onboardingHelpers.js';
 import { FenicsxRunner } from './solvers/fenicsxRunner.js';
 import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
 import { FemProjectExplorer } from './views/femProjectExplorer.js';
@@ -23,7 +23,7 @@ function resolveTargetUri(arg?: unknown): vscode.Uri | undefined {
 
 export function activate(context: vscode.ExtensionContext): void {
   const pythonBridge = new PythonBridge(context);
-  const codeAsterRunner = new CodeAsterRunner(context);
+  const codeAsterRunner = new CodeAsterRunner(context, undefined, pythonBridge);
   const onboarding = new EnvironmentOnboardingManager(context, pythonBridge, () =>
     codeAsterRunner.inspectRunnerAvailability()
   );
@@ -40,15 +40,25 @@ export function activate(context: vscode.ExtensionContext): void {
   const syncActivePyContext = (editor: vscode.TextEditor | undefined) => {
     if (!editor || path.extname(editor.document.uri.fsPath).toLowerCase() !== '.py') {
       void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFem', false);
+      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsGmsh', false);
+      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFenicsx', false);
       return;
     }
     const sample = editor.document.getText().slice(0, 4000);
     void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFem', isFemPythonSource(sample));
+    void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsGmsh', isGmshPythonSource(sample));
+    void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFenicsx', isFenicsxPythonSource(sample));
   };
   syncActivePyContext(vscode.window.activeTextEditor);
 
   context.subscriptions.push(
+    pythonBridge,
     onboarding,
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('femWorkbench.pythonPath')) {
+        pythonBridge.invalidatePythonCache();
+      }
+    }),
     ...FemViewerProvider.register(context, pythonBridge, viewerProvider),
     ExportFormEditorProvider.register(context),
     vscode.window.registerTreeDataProvider('femWorkbench.explorer', explorer),
@@ -234,7 +244,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand('femWorkbench.generateStudy', async () => {
-      await generateSimulationStudyInteractive(() => explorer.refresh());
+      await generateSimulationStudyInteractive(() => explorer.refresh(), pythonBridge);
     }),
 
     vscode.commands.registerCommand('femWorkbench.convertToVtu', async (arg?: unknown) => {

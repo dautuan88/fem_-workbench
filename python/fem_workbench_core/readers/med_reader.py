@@ -10,7 +10,7 @@ import numpy as np
 if TYPE_CHECKING:
     import h5py
 
-from ..derived import compute_von_mises
+from ..derived import append_derived_von_mises, compute_von_mises
 from ..schema import FemDataset, FemField, FemTimeStep
 from ..surface import extract_surface_and_wireframe
 
@@ -247,7 +247,7 @@ def _read_med_mesh(
     return pts, all_cells, type_ranges, groups, cell_families, node_families
 
 
-def read_med_rmed(path: str | Path) -> FemDataset:
+def read_med_rmed(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Read Code_Aster / Salome-Meca .med or .rmed HDF5 file."""
     try:
         import h5py
@@ -284,9 +284,18 @@ def read_med_rmed(path: str | Path) -> FemDataset:
         polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
         n_points = pts.shape[0]
         n_total_cells = len(all_cells)
-        vol_conn = np.concatenate([c[1] for c in all_cells]).astype(np.int64) if all_cells else np.zeros((0,), dtype=np.int64)
-        vol_types = np.asarray([c[0] for c in all_cells], dtype=np.int32)
-        vol_offsets = np.cumsum([len(c[1]) for c in all_cells], dtype=np.int64) if all_cells else np.zeros((0,), dtype=np.int64)
+        if include_volume and all_cells:
+            vol_conn: np.ndarray | None = np.concatenate([c[1] for c in all_cells]).astype(np.int64)
+            vol_types: np.ndarray | None = np.asarray([c[0] for c in all_cells], dtype=np.int32)
+            vol_offsets: np.ndarray | None = np.cumsum([len(c[1]) for c in all_cells], dtype=np.int64)
+        elif include_volume:
+            vol_conn = np.zeros((0,), dtype=np.int64)
+            vol_types = np.zeros((0,), dtype=np.int32)
+            vol_offsets = np.zeros((0,), dtype=np.int64)
+        else:
+            vol_conn = None
+            vol_types = None
+            vol_offsets = None
         raw_vol_fields_by_step: dict[tuple[int, float], dict[str, np.ndarray]] = {}
 
         # Collect fields per timestep from /CHA
@@ -477,8 +486,8 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                                 "label": scalar_label,
                                 "nga": max_nga,
                                 "numPoints": int(g_pts.shape[0]),
-                                "points": [round(float(x), 6) for x in g_pts.reshape(-1)],
-                                "values": [round(float(v), 6) for v in g_scalar.reshape(-1)],
+                                "points": np.asarray(g_pts, dtype=np.float32).reshape(-1),
+                                "values": np.asarray(g_scalar, dtype=np.float32).reshape(-1),
                             }
 
         timesteps: list[FemTimeStep] = []
@@ -513,7 +522,7 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                     num_volume_cells=num_vol,
                     num_surface_cells=num_surf,
                     cell_types_summary=summary,
-                    volume_points=pts,
+                    volume_points=pts if include_volume else None,
                     volume_connectivity=vol_conn,
                     volume_cell_types=vol_types,
                     volume_offsets=vol_offsets,
@@ -532,36 +541,20 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                         component_names=["FamilyID"],
                         provenance="raw",
                     )
-                    raw_vol_fields["MED_ElementFamily"] = cell_families.astype(np.float32)
+                    if include_volume:
+                        raw_vol_fields["MED_ElementFamily"] = cell_families.astype(np.float32)
 
                 # Auto-compute Von Mises for Code_Aster SIGM_* fields if SIEQ_* is not already present
-                if not any("sieq" in k.lower() or "mises" in k.lower() for k in fields_dict):
-                    for fname, fld in list(fields_dict.items()):
-                        if "sigm" in fname.lower() and fld.num_components in (6, 9):
-                            try:
-                                vm = compute_von_mises(
-                                    fld.data,
-                                    component_names=fld.component_names,
-                                    ordering="code_aster" if not fld.component_names else "auto",
-                                )
-                                vm_name = f"{fname}_VMIS"
-                                fields_dict[vm_name] = FemField(
-                                    name=vm_name,
-                                    association=fld.association,
-                                    data=vm,
-                                    component_names=["VMIS"],
-                                    unit=fld.unit,
-                                    provenance="derived",
-                                    source_name=fname,
-                                )
-                                if fname in raw_vol_fields:
-                                    raw_vol_fields[vm_name] = compute_von_mises(
-                                        raw_vol_fields[fname],
-                                        component_names=fld.component_names,
-                                        ordering="code_aster" if not fld.component_names else "auto",
-                                    )
-                            except Exception as exc:
-                                warnings.append(f"Skipped Von Mises derivation for '{fname}': {exc}")
+                append_derived_von_mises(
+                    fields_dict,
+                    raw_vol_fields if include_volume else None,
+                    warnings,
+                    name_keywords=("sigm",),
+                    skip_keywords=("sieq", "mises"),
+                    suffix="_VMIS",
+                    comp_label="VMIS",
+                    default_code_aster_ordering=True,
+                )
 
                 step_clouds = elga_clouds_by_step.get((ndt, pdt), {})
                 timesteps.append(
@@ -576,11 +569,11 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                         num_volume_cells=num_vol,
                         num_surface_cells=num_surf,
                         cell_types_summary=summary,
-                        volume_points=pts,
+                        volume_points=pts if include_volume else None,
                         volume_connectivity=vol_conn,
                         volume_cell_types=vol_types,
                         volume_offsets=vol_offsets,
-                        raw_volume_cell_fields=raw_vol_fields,
+                        raw_volume_cell_fields=raw_vol_fields if include_volume else {},
                         surface_to_volume_cell=surf_to_cell,
                         metadata={"elgaClouds": step_clouds} if step_clouds else {},
                     )

@@ -28,7 +28,7 @@ _DIST_ALIASES: dict[str, tuple[str, ...]] = {
 def probe_environment() -> dict[str, Any]:
     """Inspect current Python environment cleanly via importlib.metadata (avoids slow VTK/MPI init)."""
     packages = {}
-    for pkg in ("numpy", "h5py", "scipy", "gmsh", "meshio", "pyvista", "vtk", "dolfinx", "mpi4py", "petsc4py", "adios2"):
+    for pkg in ("numpy", "h5py", "gmsh", "meshio", "dolfinx", "mpi4py", "petsc4py", "adios2"):
         spec = importlib.util.find_spec(pkg)
         version = None
         if spec is not None:
@@ -76,7 +76,6 @@ def main(argv: list[str] | None = None) -> int:
     p_load = sub.add_parser("load", help="Serialize FEM file into compact FWB1 binary payload")
     p_load.add_argument("input_path")
     p_load.add_argument("--out", required=True, help="Output .fwb payload path")
-    p_load.add_argument("--skin-only", action="store_true", help="Drop volumetric cache for faster large-mesh preview")
     p_load.add_argument("--compress", choices=["never", "auto", "always"], default="never", help="Wire payload compression mode")
 
     p_slice = sub.add_parser("slice", help="Slice a volumetric FEM dataset with a plane and output FWB1")
@@ -120,20 +119,12 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False))
             return 0
         if args.command == "load":
-            ds = load_fem_dataset(args.input_path)
-            if getattr(args, "skin_only", False):
-                for ts in ds.timesteps:
-                    ts.volume_points = None
-                    ts.volume_connectivity = None
-                    ts.volume_cell_types = None
-                    ts.volume_offsets = None
-                    ts.raw_volume_cell_fields = {}
-                ds.warnings.append("Fast Skin Only mode enabled: volumetric slice cache skipped.")
+            ds = load_fem_dataset(args.input_path, include_volume=False)
             out_path = export_fwb_payload(ds, args.out, compress=args.compress)
-            print(json.dumps({"ok": True, "payloadPath": str(out_path), "summary": ds.summary()}, ensure_ascii=False))
+            print(json.dumps({"ok": True, "payloadPath": str(out_path)}, ensure_ascii=False))
             return 0
         if args.command == "slice":
-            ds = load_fem_dataset(args.input_path)
+            ds = load_fem_dataset(args.input_path, include_volume=True)
             sliced = slice_volumetric_dataset(
                 ds,
                 origin=(args.origin[0], args.origin[1], args.origin[2]),
@@ -141,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
                 timestep_index=args.timestep,
             )
             out_path = export_fwb_payload(sliced, args.out)
-            print(json.dumps({"ok": True, "payloadPath": str(out_path), "summary": sliced.summary()}, ensure_ascii=False))
+            print(json.dumps({"ok": True, "payloadPath": str(out_path)}, ensure_ascii=False))
             return 0
         if args.command == "convert":
             result = convert_to_vtu(args.input_path, args.output_path, timestep_index=args.timestep)
@@ -162,9 +153,10 @@ def main(argv: list[str] | None = None) -> int:
                 optimize_method=args.optimize,
                 export_path=args.export,
                 msh_version_2=args.msh_v2,
+                include_volume=False,
             )
             out_path = export_fwb_payload(ds, args.out, compress=args.compress)
-            print(json.dumps({"ok": True, "payloadPath": str(out_path), "summary": ds.summary()}, ensure_ascii=False))
+            print(json.dumps({"ok": True, "payloadPath": str(out_path), "warnings": ds.warnings}, ensure_ascii=False))
             return 0
         if args.command == "probe-env":
             print(json.dumps(probe_environment(), ensure_ascii=False))

@@ -250,6 +250,81 @@ export interface HistogramSummary {
   badSicnCount: number;
 }
 
+export type TensorOrdering = 'auto' | 'code_aster' | 'vtk' | 'voigt' | 'full9';
+
+export function computeVonMisesFromBuffer(
+  data: Float32Array,
+  numComponents: number,
+  componentNames: string[] = [],
+  ordering: TensorOrdering = 'auto'
+): Float32Array {
+  let resolved: TensorOrdering = ordering;
+  if (resolved === 'auto') {
+    if (numComponents === 9) {
+      resolved = 'full9';
+    } else if (numComponents === 6) {
+      const upper = componentNames.map((c) => c.trim().toUpperCase());
+      if (upper.length >= 6 && (upper[4].endsWith('XZ') || upper[4].includes('SIXZ'))) {
+        resolved = 'code_aster';
+      } else if (upper.length >= 6 && (upper[3].endsWith('YZ') || upper[3].includes('SIYZ'))) {
+        resolved = 'voigt';
+      } else {
+        resolved = 'vtk';
+      }
+    } else {
+      throw new Error(`Expected 6 or 9 tensor components, got ${numComponents}`);
+    }
+  }
+
+  const n = Math.floor(data.length / numComponents);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const b = i * numComponents;
+    let sxx = 0;
+    let syy = 0;
+    let szz = 0;
+    let sxy = 0;
+    let syz = 0;
+    let sxz = 0;
+
+    if (resolved === 'full9') {
+      sxx = data[b];
+      syy = data[b + 4];
+      szz = data[b + 8];
+      sxy = 0.5 * (data[b + 1] + data[b + 3]);
+      sxz = 0.5 * (data[b + 2] + data[b + 6]);
+      syz = 0.5 * (data[b + 5] + data[b + 7]);
+    } else if (resolved === 'code_aster') {
+      sxx = data[b];
+      syy = data[b + 1];
+      szz = data[b + 2];
+      sxy = data[b + 3];
+      sxz = data[b + 4];
+      syz = data[b + 5];
+    } else if (resolved === 'voigt') {
+      sxx = data[b];
+      syy = data[b + 1];
+      szz = data[b + 2];
+      syz = data[b + 3];
+      sxz = data[b + 4];
+      sxy = data[b + 5];
+    } else {
+      sxx = data[b];
+      syy = data[b + 1];
+      szz = data[b + 2];
+      sxy = data[b + 3];
+      syz = data[b + 4];
+      sxz = data[b + 5];
+    }
+
+    const vmSq =
+      0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) +
+      3 * (sxy * sxy + syz * syz + sxz * sxz);
+    out[i] = Math.sqrt(Math.max(0, vmSq));
+  }
+  return out;
+}
+
 export function computeHistogramBins(values: Float32Array, numBins = 10): HistogramSummary {
   let min = Infinity;
   let max = -Infinity;
@@ -365,7 +440,30 @@ export function computeSurfaceTopologyDiagnostics(
       totalBoundaryEdges: 0,
     };
   }
-  const edgeMap = new Map<string, { count: number; a: number; b: number }>();
+
+  let estEdges = 0;
+  let scan = 0;
+  while (scan < polys.length) {
+    const n = polys[scan];
+    if (scan + n >= polys.length) break;
+    estEdges += n;
+    scan += n + 1;
+  }
+
+  let cap = 16;
+  const targetCap = Math.max(16, Math.ceil(estEdges * 1.5));
+  while (cap < targetCap) cap <<= 1;
+  const mask = cap - 1;
+  const table = new Int32Array(cap);
+  table.fill(-1);
+  const maxUnique = Math.max(1, estEdges);
+  const edgeLo = new Uint32Array(maxUnique);
+  const edgeHi = new Uint32Array(maxUnique);
+  const edgeRawA = new Uint32Array(maxUnique);
+  const edgeRawB = new Uint32Array(maxUnique);
+  const edgeCounts = new Uint32Array(maxUnique);
+  let uniqueEdges = 0;
+
   let idx = 0;
   while (idx < polys.length) {
     const n = polys[idx];
@@ -376,12 +474,26 @@ export function computeSurfaceTopologyDiagnostics(
       if (a === b) continue;
       const lo = a < b ? a : b;
       const hi = a < b ? b : a;
-      const key = `${lo}_${hi}`;
-      const prev = edgeMap.get(key);
-      if (prev) {
-        prev.count += 1;
-      } else {
-        edgeMap.set(key, { count: 1, a, b });
+      let h = Math.imul(lo ^ 0x9e3779b9, 0x85ebca6b);
+      h = (h ^ Math.imul(hi, 0xc2b2ae35)) >>> 0;
+      let slot = h & mask;
+      while (true) {
+        const cur = table[slot];
+        if (cur === -1) {
+          edgeLo[uniqueEdges] = lo;
+          edgeHi[uniqueEdges] = hi;
+          edgeRawA[uniqueEdges] = a;
+          edgeRawB[uniqueEdges] = b;
+          edgeCounts[uniqueEdges] = 1;
+          table[slot] = uniqueEdges;
+          uniqueEdges += 1;
+          break;
+        }
+        if (edgeLo[cur] === lo && edgeHi[cur] === hi) {
+          edgeCounts[cur] += 1;
+          break;
+        }
+        slot = (slot + 1) & mask;
       }
     }
     idx += n + 1;
@@ -389,30 +501,35 @@ export function computeSurfaceTopologyDiagnostics(
 
   let freeEdgeCount = 0;
   let nonManifoldEdgeCount = 0;
-  const lineEdges: Array<[number, number]> = [];
-  for (const entry of edgeMap.values()) {
-    if (entry.count === 1) {
+  let emittedCount = 0;
+  for (let i = 0; i < uniqueEdges; i++) {
+    const cnt = edgeCounts[i];
+    if (cnt === 1) {
       freeEdgeCount += 1;
-      lineEdges.push([entry.a, entry.b]);
-    } else if (entry.count > 2) {
+      emittedCount += 1;
+    } else if (cnt > 2) {
       nonManifoldEdgeCount += 1;
-      lineEdges.push([entry.a, entry.b]);
+      emittedCount += 1;
     }
   }
 
-  const freeEdgeLines = new Uint32Array(lineEdges.length * 3);
-  for (let i = 0; i < lineEdges.length; i++) {
-    freeEdgeLines[i * 3] = 2;
-    freeEdgeLines[i * 3 + 1] = lineEdges[i][0];
-    freeEdgeLines[i * 3 + 2] = lineEdges[i][1];
+  const freeEdgeLines = new Uint32Array(emittedCount * 3);
+  let wp = 0;
+  for (let i = 0; i < uniqueEdges; i++) {
+    const cnt = edgeCounts[i];
+    if (cnt === 1 || cnt > 2) {
+      freeEdgeLines[wp++] = 2;
+      freeEdgeLines[wp++] = edgeRawA[i];
+      freeEdgeLines[wp++] = edgeRawB[i];
+    }
   }
 
   return {
     freeEdgeLines,
     freeEdgeCount,
     nonManifoldEdgeCount,
-    isWatertight: edgeMap.size > 0 && freeEdgeCount === 0 && nonManifoldEdgeCount === 0,
-    totalBoundaryEdges: edgeMap.size,
+    isWatertight: uniqueEdges > 0 && freeEdgeCount === 0 && nonManifoldEdgeCount === 0,
+    totalBoundaryEdges: uniqueEdges,
   };
 }
 
@@ -530,19 +647,60 @@ export function extractTopKTuples(
   limit = 25
 ): ExtremeTupleRow[] {
   if (points.length === 0 || scalars.length === 0 || limit <= 0) return [];
-  const rows: ExtremeTupleRow[] = [];
+  const heap: ExtremeTupleRow[] = [];
+
+  const siftUp = (i: number) => {
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (heap[parent].absValue <= heap[i].absValue) break;
+      const tmp = heap[parent];
+      heap[parent] = heap[i];
+      heap[i] = tmp;
+      i = parent;
+    }
+  };
+
+  const siftDown = (i: number) => {
+    const n = heap.length;
+    while (true) {
+      let smallest = i;
+      const l = i * 2 + 1;
+      const r = l + 1;
+      if (l < n && heap[l].absValue < heap[smallest].absValue) smallest = l;
+      if (r < n && heap[r].absValue < heap[smallest].absValue) smallest = r;
+      if (smallest === i) break;
+      const tmp = heap[i];
+      heap[i] = heap[smallest];
+      heap[smallest] = tmp;
+      i = smallest;
+    }
+  };
+
+  const tryPush = (
+    id: number,
+    value: number,
+    absValue: number,
+    x: number,
+    y: number,
+    z: number
+  ) => {
+    if (heap.length < limit) {
+      heap.push({ id, value, absValue, xyz: [x, y, z] });
+      siftUp(heap.length - 1);
+    } else if (absValue > heap[0].absValue) {
+      heap[0] = { id, value, absValue, xyz: [x, y, z] };
+      siftDown(0);
+    }
+  };
 
   if (assoc === 'point') {
     const count = Math.min(Math.floor(points.length / 3), scalars.length);
     for (let i = 0; i < count; i++) {
       const val = scalars[i];
       if (!Number.isFinite(val)) continue;
-      rows.push({
-        id: i,
-        value: val,
-        absValue: Math.abs(val),
-        xyz: [points[i * 3], points[i * 3 + 1], points[i * 3 + 2]],
-      });
+      const absVal = Math.abs(val);
+      if (heap.length === limit && absVal <= heap[0].absValue) continue;
+      tryPush(i, val, absVal, points[i * 3], points[i * 3 + 1], points[i * 3 + 2]);
     }
   } else {
     let idx = 0;
@@ -552,60 +710,25 @@ export function extractTopKTuples(
       if (idx + n >= polys.length) break;
       const val = scalars[cellIdx];
       if (n > 0 && Number.isFinite(val)) {
-        let sx = 0;
-        let sy = 0;
-        let sz = 0;
-        for (let k = 0; k < n; k++) {
-          const vid = polys[idx + 1 + k];
-          sx += points[vid * 3] ?? 0;
-          sy += points[vid * 3 + 1] ?? 0;
-          sz += points[vid * 3 + 2] ?? 0;
+        const absVal = Math.abs(val);
+        if (heap.length < limit || absVal > heap[0].absValue) {
+          let sx = 0;
+          let sy = 0;
+          let sz = 0;
+          for (let k = 0; k < n; k++) {
+            const vid = polys[idx + 1 + k];
+            sx += points[vid * 3] ?? 0;
+            sy += points[vid * 3 + 1] ?? 0;
+            sz += points[vid * 3 + 2] ?? 0;
+          }
+          tryPush(cellIdx, val, absVal, sx / n, sy / n, sz / n);
         }
-        rows.push({
-          id: cellIdx,
-          value: val,
-          absValue: Math.abs(val),
-          xyz: [sx / n, sy / n, sz / n],
-        });
       }
       cellIdx++;
       idx += n + 1;
     }
   }
 
-  rows.sort((a, b) => b.absValue - a.absValue);
-  return rows.slice(0, limit);
-}
-
-export function buildLodDecimatedPolys(
-  polys: Uint32Array,
-  targetMaxCells = 12000
-): Uint32Array {
-  if (polys.length === 0 || targetMaxCells <= 0) return polys;
-  let cellCount = 0;
-  let idx = 0;
-  while (idx < polys.length) {
-    const n = polys[idx];
-    if (idx + n >= polys.length) break;
-    cellCount++;
-    idx += n + 1;
-  }
-  if (cellCount <= targetMaxCells) return polys;
-
-  const stride = Math.max(2, Math.ceil(cellCount / targetMaxCells));
-  const kept: number[] = [];
-  idx = 0;
-  let cIdx = 0;
-  while (idx < polys.length) {
-    const n = polys[idx];
-    if (idx + n >= polys.length) break;
-    if (cIdx % stride === 0) {
-      for (let k = 0; k <= n; k++) {
-        kept.push(polys[idx + k]);
-      }
-    }
-    cIdx++;
-    idx += n + 1;
-  }
-  return Uint32Array.from(kept);
+  heap.sort((a, b) => b.absValue - a.absValue);
+  return heap;
 }

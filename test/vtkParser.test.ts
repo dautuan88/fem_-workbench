@@ -18,7 +18,6 @@ import {
   parseVtkFileBuffer,
 } from '../src/parsers/vtkParser.js';
 import {
-  buildLodDecimatedPolys,
   buildShrunkPolysAndPoints,
   computeFieldDifference,
   computeHistogramBins,
@@ -31,6 +30,7 @@ import {
   serializeViewBookmark,
 } from '../src/webview/caeHelpers.js';
 import {
+  buildCodeAsterCantileverGeo,
   buildCodeAsterExecutionCommand,
   detectMissingCapabilityKind,
   formatSetupGuideMarkdown,
@@ -38,6 +38,8 @@ import {
   getCondaSearchBaseDirs,
   getLocalVenvPaths,
   isFemPythonSource,
+  isFenicsxPythonSource,
+  isGmshPythonSource,
   normalizeVtkRelativePath,
   resolveDefaultDockerPlatform,
   summarizeOperatingStatus,
@@ -446,16 +448,57 @@ test('Loops 2-3: FWBZ decodeFwbAny, INCLUDE/POURSUITE validator, .mess convergen
   const topCells = extractTopKTuples(pts, polys, new Float32Array([100, 250]), 'cell', 5);
   assert.equal(topCells[0].id, 1);
   assert.ok(Math.abs(topCells[0].xyz[0] - 2 / 3) < 1e-5);
+});
 
-  const bigPolys = new Uint32Array(20 * 4);
-  for (let i = 0; i < 20; i++) {
-    bigPolys[i * 4] = 3;
-    bigPolys[i * 4 + 1] = 0;
-    bigPolys[i * 4 + 2] = 1;
-    bigPolys[i * 4 + 3] = 2;
-  }
-  const lod = buildLodDecimatedPolys(bigPolys, 5);
-  assert.ok(lod.length < bigPolys.length && lod.length >= 16);
+test('P1/P2: Gmsh vs FEniCSx detection, Code_Aster cantilever .geo, and lazy PVD deferred timestep encoding', async () => {
+  assert.equal(isGmshPythonSource('import gmsh\ngmsh.initialize()'), true);
+  assert.equal(isFenicsxPythonSource('import gmsh\ngmsh.initialize()'), false);
+  assert.equal(isFenicsxPythonSource('from dolfinx import mesh\nimport ufl'), true);
+  assert.equal(isGmshPythonSource('from dolfinx import mesh\nimport ufl'), false);
+
+  const geo = buildCodeAsterCantileverGeo();
+  assert.ok(geo.includes('Physical Surface("FACE_LEFT"'));
+  assert.ok(geo.includes('Physical Surface("FACE_RIGHT"'));
+  assert.ok(geo.includes('Physical Volume("SOLID"'));
+
+  const pts0 = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const polys0 = new Uint32Array([3, 0, 1, 2]);
+  const lazyFwb = encodeFwb1({
+    sourcePath: '/tmp/series.pvd',
+    format: 'pvd',
+    solverHint: 'fenicsx',
+    timesteps: [
+      {
+        index: 0,
+        timeValue: 0,
+        label: 't=0',
+        points: pts0,
+        polys: polys0,
+        lines: new Uint32Array(0),
+        numSurfaceCells: 1,
+        numVolumeCells: 1,
+        cellTypesSummary: { TRI: 1 },
+        fields: [],
+      },
+      {
+        index: 1,
+        timeValue: 1,
+        label: 't=1',
+        points: new Float32Array(0),
+        polys: new Uint32Array(0),
+        lines: new Uint32Array(0),
+        numSurfaceCells: 1,
+        numVolumeCells: 1,
+        cellTypesSummary: { TRI: 1 },
+        fields: [],
+        metadata: { deferred: true },
+      },
+    ],
+  });
+  const decoded = await decodeFwbAny(lazyFwb);
+  assert.equal(decoded.header.timesteps.length, 2);
+  assert.equal(decoded.header.timesteps[1].metadata?.deferred, true);
+  assert.equal(decoded.header.timesteps[1].numSurfaceCells, 1);
 });
 
 test('DOLFINx VTK_LAGRANGE_HEXAHEDRON (72) and .pvtu piece merge', () => {
@@ -579,9 +622,13 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
   assert.ok(posixBases.includes('/opt/anaconda3/envs'));
   assert.equal(normalizeVtkRelativePath('results\\step_001.vtu '), 'results/step_001.vtu');
 
-  // 6. FEM Python detection & Docker Code_Aster command builder
+  // 6. FEM Python detection (Gmsh vs FEniCSx separation) & Docker Code_Aster command builder
   assert.equal(isFemPythonSource('import dolfinx\nfrom mpi4py import MPI'), true);
+  assert.equal(isFenicsxPythonSource('import dolfinx\nfrom mpi4py import MPI'), true);
+  assert.equal(isGmshPythonSource('import dolfinx\nfrom mpi4py import MPI'), false);
   assert.equal(isFemPythonSource('import gmsh\ngmsh.initialize()'), true);
+  assert.equal(isGmshPythonSource('import gmsh\ngmsh.initialize()'), true);
+  assert.equal(isFenicsxPythonSource('import gmsh\ngmsh.initialize()'), false);
   assert.equal(isFemPythonSource('def add(a, b):\n    return a + b\n'), false);
 
   assert.equal(resolveDefaultDockerPlatform('darwin', 'arm64', ''), 'linux/amd64');
@@ -622,4 +669,139 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
   );
   assert.equal(caveExec.cmd, 'cave');
   assert.deepEqual(caveExec.args, ['run', 'study.export']);
+});
+
+test('P0 scaling: binary VTU with 150,000 hexes parses without stack overflow, compacts vertices, and min-heap Top-K is exact', () => {
+  const nx = 60;
+  const ny = 50;
+  const nz = 50;
+  const numPts = (nx + 1) * (ny + 1) * (nz + 1); // 158,661
+  const numCells = nx * ny * nz; // 150,000
+  const strideX = (ny + 1) * (nz + 1);
+  const strideY = nz + 1;
+
+  const pts = new Float32Array(numPts * 3);
+  const depl = new Float32Array(numPts * 3);
+  for (let i = 0; i <= nx; i++) {
+    for (let j = 0; j <= ny; j++) {
+      for (let k = 0; k <= nz; k++) {
+        const pid = i * strideX + j * strideY + k;
+        pts[pid * 3] = i;
+        pts[pid * 3 + 1] = j;
+        pts[pid * 3 + 2] = k;
+        depl[pid * 3] = i * 0.01;
+      }
+    }
+  }
+
+  const conn = new Int32Array(numCells * 8);
+  const offsets = new Int32Array(numCells);
+  const types = new Uint8Array(numCells);
+  const cellPress = new Float32Array(numCells);
+  let cIdx = 0;
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < ny; j++) {
+      for (let k = 0; k < nz; k++) {
+        const n0 = i * strideX + j * strideY + k;
+        const base = cIdx * 8;
+        conn[base] = n0;
+        conn[base + 1] = n0 + strideX;
+        conn[base + 2] = n0 + strideX + strideY;
+        conn[base + 3] = n0 + strideY;
+        conn[base + 4] = n0 + 1;
+        conn[base + 5] = n0 + strideX + 1;
+        conn[base + 6] = n0 + strideX + strideY + 1;
+        conn[base + 7] = n0 + strideY + 1;
+        offsets[cIdx] = (cIdx + 1) * 8;
+        types[cIdx] = 12;
+        cellPress[cIdx] = i + j * 0.1;
+        cIdx++;
+      }
+    }
+  }
+
+  const wrapBlock = (typed: ArrayBufferView): Buffer => {
+    const body = Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength);
+    const hdr = Buffer.alloc(4);
+    hdr.writeUInt32LE(body.length, 0);
+    return Buffer.concat([hdr, body]);
+  };
+
+  const blocks = [
+    wrapBlock(pts),
+    wrapBlock(depl),
+    wrapBlock(conn),
+    wrapBlock(offsets),
+    wrapBlock(types),
+    wrapBlock(cellPress),
+  ];
+  const byteOffsets: number[] = [];
+  let cursor = 0;
+  for (const b of blocks) {
+    byteOffsets.push(cursor);
+    cursor += b.length;
+  }
+
+  const head = Buffer.from(
+    `<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="${numPts}" NumberOfCells="${numCells}">
+      <Points>
+        <DataArray type="Float32" NumberOfComponents="3" format="appended" offset="${byteOffsets[0]}"/>
+      </Points>
+      <PointData>
+        <DataArray type="Float32" Name="DEPL" NumberOfComponents="3" format="appended" offset="${byteOffsets[1]}"/>
+      </PointData>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="appended" offset="${byteOffsets[2]}"/>
+        <DataArray type="Int32" Name="offsets" format="appended" offset="${byteOffsets[3]}"/>
+        <DataArray type="UInt8" Name="types" format="appended" offset="${byteOffsets[4]}"/>
+      </Cells>
+      <CellData>
+        <DataArray type="Float32" Name="Pressure" NumberOfComponents="1" format="appended" offset="${byteOffsets[5]}"/>
+      </CellData>
+    </Piece>
+  </UnstructuredGrid>
+  <AppendedData encoding="raw">_`,
+    'utf8'
+  );
+  const tail = Buffer.from('\n  </AppendedData>\n</VTKFile>', 'utf8');
+  const fullBuf = Buffer.concat([head, ...blocks, tail]);
+
+  const parsed = parseVtkFileBuffer(fullBuf, 'grid_150k.vtu');
+  const ts = parsed.timesteps[0];
+  assert.equal(ts.numVolumeCells, 150000);
+  // 2*(60*50 + 60*50 + 50*50) = 17,000 boundary quads
+  assert.equal(ts.numSurfaceCells, 17000);
+  // Boundary vertices on 60x50x50 closed quad shell (Euler V = F + 2): 17,002 of 158,661
+  assert.equal(ts.points.length / 3, 17002);
+  assert.equal(ts.metadata?.uncompactedNumPoints, 158661);
+  const deplField = ts.fields.find((f) => f.name === 'DEPL');
+  assert.ok(deplField);
+  assert.equal(deplField.data.length / 3, 17002);
+  const pressField = ts.fields.find((f) => f.name === 'Pressure');
+  assert.ok(pressField);
+  assert.equal(pressField.data.length, 17000);
+
+  // Verify watertight topology on 17,000-quad skin
+  const topo = computeSurfaceTopologyDiagnostics(ts.points, ts.polys);
+  assert.equal(topo.isWatertight, true);
+  assert.equal(topo.freeEdgeCount, 0);
+
+  // Verify min-heap Top-K matches exact top 25 on 100k scalars
+  const nScalars = 100000;
+  const bigPts = new Float32Array(nScalars * 3);
+  const bigSca = new Float32Array(nScalars);
+  for (let i = 0; i < nScalars; i++) {
+    bigPts[i * 3] = i;
+    bigSca[i] = i === 4242 ? -9999 : (i % 97) * 0.5;
+  }
+  bigSca[77777] = 5000;
+  const top25 = extractTopKTuples(bigPts, new Uint32Array(0), bigSca, 'point', 25);
+  assert.equal(top25.length, 25);
+  assert.equal(top25[0].id, 4242);
+  assert.equal(top25[0].value, -9999);
+  assert.equal(top25[1].id, 77777);
+  assert.equal(top25[1].value, 5000);
 });

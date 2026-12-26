@@ -13,7 +13,7 @@
 Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaView, **FEM Workbench** combines:
 
 - **Zero-Python Fast MVP Viewer**: Opens `.vtu`, `.pvtu`, `.vtp`, `.vtk`, and `.pvd` directly in VS Code using a pure-TypeScript parser (supporting DOLFINx `VTK_LAGRANGE_*` elements, automatic outer-surface extraction, and `vtkZLibDataCompressor`) + hardware-accelerated **`vtk.js`** WebGL rendering.
-- **Standalone Python FEM Backend (`fem-workbench-core`)**: MIT-licensed Python library (`numpy` + lazy `h5py`, with optional `gmsh`/`meshio`/`pyvista`/`vtk`/`adios2`) handling Code_Aster `.med`/`.rmed` (including `NOEU`, `NOE.<TYPE>` `ELNO`, `MAI.<TYPE>` `ELGA` Gauss-point clouds, and `MED_NO_PROFILE_INTERNAL` profiles), FEniCSx `.pvd`/`.pvtu`/`.xdmf`, `.bp` ADIOS2 inspection, Abaqus `.inp`, ANSYS `.cdb`, and smart `.npz` (`champs_fenics.npz`) validation.
+- **Standalone Python FEM Backend (`fem-workbench-core`)**: MIT-licensed Python library (`numpy` + lazy `h5py`, with optional `gmsh`/`meshio`/`adios2`) handling Code_Aster `.med`/`.rmed` (including `NOEU`, `NOE.<TYPE>` `ELNO`, `MAI.<TYPE>` `ELGA` Gauss-point clouds, and `MED_NO_PROFILE_INTERNAL` profiles), FEniCSx `.pvd`/`.pvtu`/`.xdmf`, `.bp` ADIOS2 inspection, Abaqus `.inp`, ANSYS `.cdb`, and smart `.npz` (`champs_fenics.npz`) validation.
 - **Remote SSH Native**: Extension Host and Python backend execute on your remote Linux/Ubuntu compute server while streaming compact 4-byte aligned binary buffers (`FWB1`/`FWBZ` zlib-compressed) in chunks to the local VS Code Webview.
 - **Solver-Agnostic Architecture**: One shared postprocessor across **Code_Aster**, **FEniCSx (DOLFINx)**, and **Gmsh** rather than duplicating viewers per solver.
 
@@ -200,9 +200,9 @@ python3 scripts/benchmark_large_mesh.py --all
 | Marching-Tetrahedra Slice | 256 hex beam @ `x = 1.0` | `0.0011 s` | `80` solid slice polygons |
 | Live `gmsh` 3D (`pipe_flange`) | Dense 13,141 tet4 | `0.4191 s` | `2,343` pts, `600` surface tris |
 | Synthetic `.rmed` (`8k` tets) | 8,003 pts, `NOEU`+`ELGA` | `0.0231 s` | Multi-step HDF5 + Gauss cloud |
-| Scaling (`50x50x40`) | 100,000 hexes (`13,000` skin) | `0.3661 s` skin | FWBZ `0.333 MB` (`8.07x` ratio) |
-| Scaling (`100x100x50`) | 500,000 hexes (`40,000` skin) | `2.0468 s` skin | FWBZ `1.786 MB` (`7.09x` ratio) |
-| Scaling (`100x100x100`) | **1,000,000 hexes** (`60,000` skin) | `4.6272 s` skin | FWB1 `0.0328 s` (`24.727 MB`) → FWBZ `0.3972 s` (**`3.424 MB`**, **`7.22x`**) |
+| Scaling (`50x50x40`) | 100,000 hexes (`13,000` skin, `13,002` compacted pts) | `0.0589 s` skin · `0.0358 s` slice | FWB1 `0.546 MB` → FWBZ `0.163 MB` (`3.35x`) |
+| Scaling (`100x100x50`) | 500,000 hexes (`40,000` skin, `40,002` compacted pts) | `0.4061 s` skin · `0.0998 s` slice | FWB1 `1.679 MB` → FWBZ `0.525 MB` (`3.20x`) |
+| Scaling (`100x100x100`) | **1,000,000 hexes** (`60,000` skin, `60,002` compacted pts) | `0.9382 s` skin · `0.2141 s` slice | FWB1 `0.0094 s` (`2.519 MB`) → FWBZ `0.1003 s` (**`0.790 MB`**, **`3.19x`**) |
 
 ### Verified Against Live Solvers
 - **FEniCSx `0.11.0`** (`conda` `fem-dolfinx`): Verified single-rank and 2-rank MPI (`mpirun -np 2`) elasticity solve (`fenicsx_demo.py`), `.pvd`/`.pvtu` piece merging, `VTK_LAGRANGE_HEXAHEDRON` (`72`) skinning, `DEPL` extraction, volumetric slice, and `.vtu` export.

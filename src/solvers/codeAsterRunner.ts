@@ -11,6 +11,7 @@ import {
   parseCodeAsterMessDiagnostics,
   validateCodeAsterExport,
 } from '../parsers/exportParser.js';
+import type { PythonBridge } from '../backend/pythonBridge.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
 import {
   buildCodeAsterExecutionCommand,
@@ -25,7 +26,8 @@ export class CodeAsterRunner {
 
   constructor(
     context: vscode.ExtensionContext,
-    private onboarding?: EnvironmentOnboardingManager
+    private onboarding?: EnvironmentOnboardingManager,
+    private pythonBridge?: PythonBridge
   ) {
     this.diagnosticCollection = vscode.languages.createDiagnosticCollection('femWorkbenchCodeAster');
     context.subscriptions.push(this.diagnosticCollection);
@@ -127,6 +129,45 @@ export class CodeAsterRunner {
         'Cancel'
       );
       if (choice !== 'Run Anyway') return;
+    }
+
+    const cwd = path.dirname(exportUri.fsPath);
+    const operatingMode = vscode.workspace.getConfiguration('femWorkbench').get<string>('operatingMode', 'auto');
+    if (this.pythonBridge && operatingMode !== 'visualizer-only') {
+      for (const entry of manifest.files) {
+        if (entry.direction.toUpperCase() !== 'D' || !/\.med$/i.test(entry.path)) continue;
+        const medPath = path.resolve(cwd, entry.path);
+        const geoCand = medPath.replace(/\.med$/i, '.geo');
+        let hasMed = false;
+        try {
+          await fs.access(medPath);
+          hasMed = true;
+        } catch {
+          hasMed = false;
+        }
+        if (hasMed) continue;
+
+        let hasSiblingGeo = false;
+        try {
+          await fs.access(geoCand);
+          hasSiblingGeo = true;
+        } catch {
+          hasSiblingGeo = false;
+        }
+        if (!hasSiblingGeo) continue;
+
+        try {
+          await this.pythonBridge.runGmshPayload(geoCand, { meshDim: 3, exportPath: medPath });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const choice = await vscode.window.showWarningMessage(
+            `Auto-meshing '${path.basename(geoCand)}' failed (${msg}). Continue running Code_Aster anyway?`,
+            'Run Anyway',
+            'Cancel'
+          );
+          if (choice !== 'Run Anyway') return;
+        }
+      }
     }
 
     const avail = await this.inspectRunnerAvailability();

@@ -461,44 +461,6 @@ body,
   min-width: 110px;
 }
 
-.fw-pipeline-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.fw-pipe-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 4px 6px;
-  border-radius: 4px;
-  background: rgba(30, 41, 59, 0.55);
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  font-size: 11px;
-}
-
-.fw-pipe-item.indent {
-  margin-left: 12px;
-}
-
-.fw-pipe-pill {
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  cursor: pointer;
-  border: 1px solid var(--fw-border);
-  background: rgba(15, 23, 42, 0.8);
-  color: var(--fw-muted);
-}
-
-.fw-pipe-pill.on {
-  background: rgba(14, 165, 233, 0.25);
-  border-color: var(--fw-accent);
-  color: #e0f2fe;
-}
-
 .fw-chart-drawer {
   background: var(--fw-panel);
   border-top: 1px solid var(--fw-border);

@@ -9,7 +9,7 @@ from ..schema import FemDataset, FemTimeStep
 from .vtk_reader import read_vtk_file
 
 
-def read_pvd(path: str | Path) -> FemDataset:
+def read_pvd(path: str | Path, include_volume: bool = True) -> FemDataset:
     """Read a ParaView .pvd XML collection into a multi-timestep FemDataset."""
     p = Path(path)
     root = ET.fromstring(p.read_text(encoding="utf-8", errors="replace"))
@@ -37,7 +37,7 @@ def read_pvd(path: str | Path) -> FemDataset:
         if not target.exists():
             warnings.append(f"Missing referenced timestep file: {target}")
             continue
-        sub = read_vtk_file(target)
+        sub = read_vtk_file(target, include_volume=include_volume)
         for ts in sub.timesteps:
             has_phys = any(not k.startswith("vtk") for k in ts.fields)
             # DOLFINx VTKFile emits write_mesh() then write_function() at the same timestep; supersede field-less duplicate

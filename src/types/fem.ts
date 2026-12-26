@@ -167,10 +167,16 @@ export type HostToWebviewMessage =
       totalBytes: number;
       fileName: string;
       warnings: string[];
-      kind?: 'dataset' | 'slice' | 'compare';
+      kind?: 'dataset' | 'slice' | 'compare' | 'timestep';
+      timestepIndex?: number;
     }
   | { type: 'loadChunk'; transferId: string; offset: number; chunk: Uint8Array }
-  | { type: 'loadComplete'; transferId: string; kind?: 'dataset' | 'slice' | 'compare' }
+  | {
+      type: 'loadComplete';
+      transferId: string;
+      kind?: 'dataset' | 'slice' | 'compare' | 'timestep';
+      timestepIndex?: number;
+    }
   | { type: 'sliceError'; requestId: string; message: string }
   | { type: 'gmshExportDone'; outputPath: string }
   | { type: 'applyViewBookmark'; json: string }
@@ -179,6 +185,7 @@ export type HostToWebviewMessage =
 export type WebviewToHostMessage =
   | { type: 'ready' }
   | { type: 'requestReload' }
+  | { type: 'requestTimestep'; timestepIndex: number }
   | { type: 'requestCompareFile' }
   | { type: 'cancelOperation' }
   | {

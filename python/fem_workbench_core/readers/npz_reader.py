@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from ..derived import compute_von_mises
+from ..derived import append_derived_von_mises
 from ..schema import FemDataset, FemField, FemTimeStep
 from ..surface import extract_surface_and_wireframe
 
@@ -111,21 +111,7 @@ def read_npz(path: str | Path) -> FemDataset:
                 fields[k] = FemField(name=k, association="cell", data=mapped)
 
         warnings: list[str] = []
-        if not any("mises" in k.lower() for k in fields):
-            for f in list(fields.values()):
-                if f.num_components in (6, 9) and ("stress" in f.name.lower() or "sigm" in f.name.lower()):
-                    try:
-                        vm = compute_von_mises(f.data, component_names=f.component_names)
-                        fields[f"{f.name}_VonMises"] = FemField(
-                            name=f"{f.name}_VonMises",
-                            association=f.association,
-                            data=vm,
-                            component_names=["VonMises"],
-                            provenance="derived",
-                            source_name=f.name,
-                        )
-                    except Exception as exc:
-                        warnings.append(f"Skipped Von Mises derivation for '{f.name}': {exc}")
+        append_derived_von_mises(fields, None, warnings, name_keywords=("stress", "sigm"))
 
     ts = FemTimeStep(
         step_index=0,

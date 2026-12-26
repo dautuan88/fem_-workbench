@@ -19,9 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 full = [
-  "meshio>=5.3",
-  "pyvista>=0.43",
-  "vtk>=9.2"
+  "meshio>=5.3"
 ]
 dev = [
   "pytest>=7.4"

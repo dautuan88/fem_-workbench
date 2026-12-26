@@ -204,7 +204,8 @@ LOOKUP_TABLE default
     assert ds_pvd.timesteps[1].time_value == 0.5
 
 
-def test_cli_skin_only_flag_strips_volume_cache(tmp_path: Path) -> None:
+def test_cli_load_omits_volume_cache_while_library_retains_it(tmp_path: Path) -> None:
+    import json
     import subprocess
     import sys
 
@@ -212,13 +213,21 @@ def test_cli_skin_only_flag_strips_volume_cache(tmp_path: Path) -> None:
     _write_tetra_vtu_ascii(vtu)
     out_fwb = tmp_path / "skin.fwb"
     proc = subprocess.run(
-        [sys.executable, "-m", "fem_workbench_core", "load", str(vtu), "--out", str(out_fwb), "--skin-only"],
+        [sys.executable, "-m", "fem_workbench_core", "load", str(vtu), "--out", str(out_fwb)],
         check=True,
         capture_output=True,
         text=True,
     )
     assert out_fwb.exists()
-    assert "Fast Skin Only mode enabled" in proc.stdout
+    payload_info = json.loads(proc.stdout)
+    assert payload_info["ok"] is True
+
+    ds_no_vol = load_fem_dataset(vtu, include_volume=False)
+    assert ds_no_vol.timesteps[0].num_volume_cells == 2
+    assert ds_no_vol.timesteps[0].volume_connectivity is None
+
+    ds_with_vol = load_fem_dataset(vtu, include_volume=True)
+    assert ds_with_vol.timesteps[0].volume_connectivity is not None
 
 
 def test_pvtu_mpi_merge_lagrange_cells_and_pvd_dedup(tmp_path: Path) -> None:
@@ -328,3 +337,73 @@ def test_pvtu_mpi_merge_lagrange_cells_and_pvd_dedup(tmp_path: Path) -> None:
     ds_bs = load_fem_dataset(pvtu_bs)
     assert ds_bs.timesteps[0].num_volume_cells == 2
     assert ds_bs.timesteps[0].num_surface_cells == 6
+
+
+def test_flat_skinning_compaction_and_vectorized_slice() -> None:
+    """Verify vectorized flat skinning, >85% boundary vertex compaction, and straddle-prefiltered slice."""
+    import json
+    from fem_workbench_core.schema import FemDataset, FemField, FemTimeStep, encode_fwb1
+    from fem_workbench_core.surface import extract_surface_and_wireframe_flat, slice_volumetric_dataset
+
+    nx, ny, nz = 20, 10, 10  # 2,000 hexes, 2,541 points, 800 boundary quads, 802 boundary verts
+    xs = np.linspace(0.0, 2.0, nx + 1, dtype=np.float32)
+    ys = np.linspace(0.0, 1.0, ny + 1, dtype=np.float32)
+    zs = np.linspace(0.0, 1.0, nz + 1, dtype=np.float32)
+    gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
+    pts = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()]).astype(np.float32)
+
+    sx, sy = (ny + 1) * (nz + 1), (nz + 1)
+    ix, iy, iz = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+    n0 = ix * sx + iy * sy + iz
+    conn2d = np.stack(
+        [n0, n0 + sx, n0 + sx + sy, n0 + sy, n0 + 1, n0 + sx + 1, n0 + sx + sy + 1, n0 + sy + 1],
+        axis=-1,
+    ).reshape(-1, 8)
+    n_cells = int(conn2d.shape[0])
+    conn = conn2d.ravel().astype(np.int64)
+    offsets = np.arange(8, (n_cells + 1) * 8, 8, dtype=np.int64)
+    types = np.full(n_cells, 12, dtype=np.int32)
+
+    polys, lines, s2c, summary, num_vol, num_surf = extract_surface_and_wireframe_flat(conn, offsets, types)
+    assert num_vol == 2000
+    assert num_surf == 1000  # 2*(20*10 + 20*10 + 10*10)
+    assert summary["VTK_HEXAHEDRON"] == 2000
+    assert s2c.size == 1000
+
+    disp = np.column_stack([pts[:, 0] * 0.1, pts[:, 1] * 0.2, np.zeros(len(pts), dtype=np.float32)]).astype(np.float32)
+    ds = FemDataset(
+        source_path="bench.vtu",
+        format_name="vtu",
+        solver_hint="vtk",
+        timesteps=[
+            FemTimeStep(
+                step_index=0,
+                time_value=0.0,
+                label="Step 0",
+                points=pts,
+                polys=polys,
+                lines=lines,
+                num_volume_cells=num_vol,
+                num_surface_cells=num_surf,
+                cell_types_summary=summary,
+                volume_points=pts,
+                volume_connectivity=conn,
+                volume_cell_types=types,
+                volume_offsets=offsets,
+                fields={"DEPL": FemField("DEPL", "point", disp, ["DX", "DY", "DZ"])},
+            )
+        ],
+    )
+
+    raw = encode_fwb1(ds)
+    hdr_len = int.from_bytes(raw[4:8], "little")
+    hdr = json.loads(raw[8 : 8 + hdr_len].decode("utf-8").strip())
+    ts_meta = hdr["timesteps"][0]
+    # 2,541 - 19*9*9 = 1,002 boundary nodes
+    assert ts_meta["numPoints"] == 1002
+    assert ts_meta["metadata"]["uncompactedNumPoints"] == 2541
+    assert ts_meta["fields"][0]["numTuples"] == 1002
+
+    sliced = slice_volumetric_dataset(ds, origin=(1.05, 0.5, 0.5), normal=(1.0, 0.0, 0.0))
+    assert sliced.timesteps[0].num_surface_cells >= 200
+

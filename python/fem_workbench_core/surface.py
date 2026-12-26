@@ -105,85 +105,351 @@ _QUADRATIC_TO_LINEAR_TYPE = {
     81: 14,
 }
 
+_FACE_SENTINEL = np.uint32(0xFFFFFFFF)
+_BASE_TYPE_LUT = np.arange(256, dtype=np.int32)
+for _k, _v in _QUADRATIC_TO_LINEAR_TYPE.items():
+    _BASE_TYPE_LUT[_k] = _v
+
+_VOLUME_FACE_MATS: dict[int, tuple[int, np.ndarray]] = {
+    10: (
+        4,
+        np.array(
+            [
+                [0, 2, 1, -1],
+                [0, 1, 3, -1],
+                [1, 2, 3, -1],
+                [2, 0, 3, -1],
+            ],
+            dtype=np.int64,
+        ),
+    ),
+    11: (
+        8,
+        np.array(
+            [
+                [0, 2, 3, 1],
+                [4, 5, 7, 6],
+                [0, 1, 5, 4],
+                [2, 6, 7, 3],
+                [0, 4, 6, 2],
+                [1, 3, 7, 5],
+            ],
+            dtype=np.int64,
+        ),
+    ),
+    12: (
+        8,
+        np.array(
+            [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [1, 2, 6, 5],
+                [2, 3, 7, 6],
+                [3, 0, 4, 7],
+            ],
+            dtype=np.int64,
+        ),
+    ),
+    13: (
+        6,
+        np.array(
+            [
+                [0, 1, 2, -1],
+                [3, 5, 4, -1],
+                [0, 3, 4, 1],
+                [1, 4, 5, 2],
+                [2, 5, 3, 0],
+            ],
+            dtype=np.int64,
+        ),
+    ),
+    14: (
+        5,
+        np.array(
+            [
+                [0, 3, 2, 1],
+                [0, 1, 4, -1],
+                [1, 2, 4, -1],
+                [2, 3, 4, -1],
+                [3, 0, 4, -1],
+            ],
+            dtype=np.int64,
+        ),
+    ),
+}
+
+
+def extract_surface_and_wireframe_flat(
+    conn: np.ndarray,
+    offsets: np.ndarray,
+    types: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int]:
+    """Vectorized extraction of boundary polygons, wireframe lines, and cell maps from flat VTK arrays."""
+    offsets_arr = np.asarray(offsets, dtype=np.int64)
+    types_arr = np.asarray(types, dtype=np.int32)
+    conn_arr = np.asarray(conn, dtype=np.uint32)
+    n_cells = int(offsets_arr.shape[0])
+    if n_cells == 0:
+        empty_u32 = np.zeros((0,), dtype=np.uint32)
+        return empty_u32, empty_u32, empty_u32, {}, 0, 0
+
+    starts = np.empty(n_cells, dtype=np.int64)
+    starts[0] = 0
+    if n_cells > 1:
+        starts[1:] = offsets_arr[:-1]
+    lengths = offsets_arr - starts
+
+    u_types, u_counts = np.unique(types_arr, return_counts=True)
+    summary = {
+        VTK_CELL_NAMES.get(int(t), f"VTK_TYPE_{int(t)}"): int(c)
+        for t, c in zip(u_types, u_counts)
+    }
+
+    in_lut = (types_arr >= 0) & (types_arr < 256)
+    base_types = np.where(in_lut, _BASE_TYPE_LUT[np.clip(types_arr, 0, 255)], types_arr)
+
+    # 1. Wireframe lines (type 3 and 4)
+    edge_parts: list[np.ndarray] = []
+    idx3 = np.flatnonzero((base_types == 3) & (lengths >= 2))
+    if idx3.size > 0:
+        s3 = starts[idx3]
+        edge_parts.append(np.column_stack((conn_arr[s3], conn_arr[s3 + 1])))
+
+    idx4 = np.flatnonzero((base_types == 4) & (lengths >= 2))
+    if idx4.size > 0:
+        poly_edges: list[tuple[int, int]] = []
+        for ci in idx4:
+            st = int(starts[ci])
+            en = int(offsets_arr[ci])
+            seg = conn_arr[st:en]
+            for k in range(len(seg) - 1):
+                poly_edges.append((int(seg[k]), int(seg[k + 1])))
+        if poly_edges:
+            edge_parts.append(np.asarray(poly_edges, dtype=np.uint32))
+
+    if edge_parts:
+        raw_edges = np.vstack(edge_parts) if len(edge_parts) > 1 else edge_parts[0]
+        lo = np.minimum(raw_edges[:, 0], raw_edges[:, 1])
+        hi = np.maximum(raw_edges[:, 0], raw_edges[:, 1])
+        packed_edges = (lo.astype(np.uint64) << np.uint64(32)) | hi.astype(np.uint64)
+        uniq_edges = np.unique(packed_edges)
+        u_lo = (uniq_edges >> np.uint64(32)).astype(np.uint32)
+        u_hi = (uniq_edges & np.uint64(0xFFFFFFFF)).astype(np.uint32)
+        line_mat = np.empty((uniq_edges.size, 3), dtype=np.uint32)
+        line_mat[:, 0] = 2
+        line_mat[:, 1] = u_lo
+        line_mat[:, 2] = u_hi
+        lines_out = line_mat.ravel()
+    else:
+        lines_out = np.zeros((0,), dtype=np.uint32)
+
+    # 2. Direct surface polygons (types 5, 7, 8, 9)
+    direct_poly_chunks: list[np.ndarray] = []
+    direct_src_chunks: list[np.ndarray] = []
+
+    idx5 = np.flatnonzero((base_types == 5) & (lengths >= 3))
+    if idx5.size > 0:
+        s5 = starts[idx5]
+        m5 = np.empty((idx5.size, 4), dtype=np.uint32)
+        m5[:, 0] = 3
+        m5[:, 1] = conn_arr[s5]
+        m5[:, 2] = conn_arr[s5 + 1]
+        m5[:, 3] = conn_arr[s5 + 2]
+        direct_poly_chunks.append(m5.ravel())
+        direct_src_chunks.append(idx5.astype(np.uint32))
+
+    idx8 = np.flatnonzero((base_types == 8) & (lengths >= 4))
+    if idx8.size > 0:
+        s8 = starts[idx8]
+        m8 = np.empty((idx8.size, 5), dtype=np.uint32)
+        m8[:, 0] = 4
+        m8[:, 1] = conn_arr[s8]
+        m8[:, 2] = conn_arr[s8 + 1]
+        m8[:, 3] = conn_arr[s8 + 3]
+        m8[:, 4] = conn_arr[s8 + 2]
+        direct_poly_chunks.append(m8.ravel())
+        direct_src_chunks.append(idx8.astype(np.uint32))
+
+    idx9 = np.flatnonzero((base_types == 9) & (lengths >= 4))
+    if idx9.size > 0:
+        s9 = starts[idx9]
+        m9 = np.empty((idx9.size, 5), dtype=np.uint32)
+        m9[:, 0] = 4
+        m9[:, 1] = conn_arr[s9]
+        m9[:, 2] = conn_arr[s9 + 1]
+        m9[:, 3] = conn_arr[s9 + 2]
+        m9[:, 4] = conn_arr[s9 + 3]
+        direct_poly_chunks.append(m9.ravel())
+        direct_src_chunks.append(idx9.astype(np.uint32))
+
+    idx7 = np.flatnonzero((base_types == 7) & (lengths >= 3))
+    if idx7.size > 0:
+        l7 = lengths[idx7]
+        if np.all(l7 == 3):
+            s7 = starts[idx7]
+            m7 = np.empty((idx7.size, 4), dtype=np.uint32)
+            m7[:, 0] = 3
+            m7[:, 1] = conn_arr[s7]
+            m7[:, 2] = conn_arr[s7 + 1]
+            m7[:, 3] = conn_arr[s7 + 2]
+            direct_poly_chunks.append(m7.ravel())
+            direct_src_chunks.append(idx7.astype(np.uint32))
+        elif np.all(l7 == 4):
+            s7 = starts[idx7]
+            m7 = np.empty((idx7.size, 5), dtype=np.uint32)
+            m7[:, 0] = 4
+            m7[:, 1] = conn_arr[s7]
+            m7[:, 2] = conn_arr[s7 + 1]
+            m7[:, 3] = conn_arr[s7 + 2]
+            m7[:, 4] = conn_arr[s7 + 3]
+            direct_poly_chunks.append(m7.ravel())
+            direct_src_chunks.append(idx7.astype(np.uint32))
+        else:
+            p_buf: list[int] = []
+            s_buf: list[int] = []
+            for ci in idx7:
+                st = int(starts[ci])
+                en = int(offsets_arr[ci])
+                p_buf.append(en - st)
+                p_buf.extend(conn_arr[st:en].tolist())
+                s_buf.append(int(ci))
+            direct_poly_chunks.append(np.asarray(p_buf, dtype=np.uint32))
+            direct_src_chunks.append(np.asarray(s_buf, dtype=np.uint32))
+
+    # 3. 3D volume cells (types 10..14): extract all candidate faces & cancel shared interior faces
+    face_blocks: list[np.ndarray] = []
+    face_src_blocks: list[np.ndarray] = []
+    num_volume = 0
+
+    for bt, (min_len, mat) in _VOLUME_FACE_MATS.items():
+        mask = base_types == bt
+        cnt = int(np.count_nonzero(mask))
+        if cnt == 0:
+            continue
+        num_volume += cnt
+        idx_bt = np.flatnonzero(mask & (lengths >= min_len))
+        if idx_bt.size == 0:
+            continue
+
+        s_bt = starts[idx_bt]
+        nodes_mat = conn_arr[s_bt[:, None] + np.arange(min_len, dtype=np.int64)[None, :]]
+        # Append sentinel column for triangle padding (-1 -> col min_len)
+        padded = np.empty((nodes_mat.shape[0], min_len + 1), dtype=np.uint32)
+        padded[:, :min_len] = nodes_mat
+        padded[:, min_len] = _FACE_SENTINEL
+
+        mat_idx = np.where(mat < 0, min_len, mat)
+        n_faces_per_cell = mat.shape[0]
+        faces_bt = padded[:, mat_idx].reshape(-1, 4)
+        src_bt = np.repeat(idx_bt.astype(np.uint32), n_faces_per_cell)
+        face_blocks.append(faces_bt)
+        face_src_blocks.append(src_bt)
+
+    vol_polys_chunks: list[np.ndarray] = []
+    vol_src_chunks: list[np.ndarray] = []
+
+    if face_blocks:
+        all_faces = np.vstack(face_blocks) if len(face_blocks) > 1 else face_blocks[0]
+        all_src = np.concatenate(face_src_blocks) if len(face_src_blocks) > 1 else face_src_blocks[0]
+        sfaces = np.sort(all_faces, axis=1)
+        s64 = sfaces.astype(np.uint64)
+        h = (
+            (s64[:, 0] * np.uint64(0x9E3779B97F4A7C15))
+            ^ (s64[:, 1] * np.uint64(0xBF58476D1CE4E5B9))
+            ^ (s64[:, 2] * np.uint64(0x94D049BB133111EB))
+            ^ (s64[:, 3] * np.uint64(0xD6E8FEB86659FD93))
+        )
+        oh = np.argsort(h, kind="quicksort")
+        hs = h[oh]
+        same_h = hs[1:] == hs[:-1]
+        has_hash_collision = bool(
+            hs.size > 1 and np.any(same_h & np.any(sfaces[oh[:-1]] != sfaces[oh[1:]], axis=1))
+        )
+        if has_hash_collision:
+            dt4 = np.dtype([("a", "u4"), ("b", "u4"), ("c", "u4"), ("d", "u4")])
+            v = np.ascontiguousarray(sfaces).view(dt4).ravel()
+            _, uniq_idx, counts = np.unique(v, return_index=True, return_counts=True)
+            keep_idx = uniq_idx[counts == 1]
+        else:
+            neq = ~same_h
+            is_first = np.empty(hs.size, dtype=bool)
+            is_first[0] = True
+            if hs.size > 1:
+                is_first[1:] = neq
+            is_last = np.empty(hs.size, dtype=bool)
+            is_last[-1] = True
+            if hs.size > 1:
+                is_last[:-1] = neq
+            keep_idx = oh[is_first & is_last]
+
+        if keep_idx.size > 0:
+            surv_faces = all_faces[keep_idx]
+            surv_src = all_src[keep_idx]
+            is_tri = surv_faces[:, 3] == _FACE_SENTINEL
+            if np.all(is_tri):
+                out_t = np.empty((surv_faces.shape[0], 4), dtype=np.uint32)
+                out_t[:, 0] = 3
+                out_t[:, 1:] = surv_faces[:, :3]
+                vol_polys_chunks.append(out_t.ravel())
+                vol_src_chunks.append(surv_src)
+            elif not np.any(is_tri):
+                out_q = np.empty((surv_faces.shape[0], 5), dtype=np.uint32)
+                out_q[:, 0] = 4
+                out_q[:, 1:] = surv_faces
+                vol_polys_chunks.append(out_q.ravel())
+                vol_src_chunks.append(surv_src)
+            else:
+                tri_f = surv_faces[is_tri]
+                quad_f = surv_faces[~is_tri]
+                out_t = np.empty((tri_f.shape[0], 4), dtype=np.uint32)
+                out_t[:, 0] = 3
+                out_t[:, 1:] = tri_f[:, :3]
+                out_q = np.empty((quad_f.shape[0], 5), dtype=np.uint32)
+                out_q[:, 0] = 4
+                out_q[:, 1:] = quad_f
+                vol_polys_chunks.extend([out_t.ravel(), out_q.ravel()])
+                vol_src_chunks.extend([surv_src[is_tri], surv_src[~is_tri]])
+
+    all_poly_chunks = direct_poly_chunks + vol_polys_chunks
+    all_src_chunks = direct_src_chunks + vol_src_chunks
+    if all_poly_chunks:
+        polys_out = np.concatenate(all_poly_chunks) if len(all_poly_chunks) > 1 else all_poly_chunks[0]
+        surf_map_out = np.concatenate(all_src_chunks) if len(all_src_chunks) > 1 else all_src_chunks[0]
+        num_surf = int(surf_map_out.size)
+    else:
+        polys_out = np.zeros((0,), dtype=np.uint32)
+        surf_map_out = np.zeros((0,), dtype=np.uint32)
+        num_surf = 0
+
+    return polys_out, lines_out, surf_map_out, summary, num_volume, num_surf
+
 
 def extract_surface_and_wireframe(
     cells: list[tuple[int, np.ndarray]] | Iterable[tuple[int, list[int]]],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int]:
     """Extract outer boundary polygons, wireframe lines, and surface-to-volume cell indices."""
-    summary: dict[str, int] = defaultdict(int)
-    num_volume = 0
+    seq = cells if isinstance(cells, (list, tuple)) else list(cells)
+    if not seq:
+        empty_u32 = np.zeros((0,), dtype=np.uint32)
+        return empty_u32, empty_u32, empty_u32, {}, 0, 0
 
-    direct_faces: list[tuple[tuple[int, ...], int]] = []
-    face_map: dict[tuple[int, ...], tuple[tuple[int, ...], int] | None] = {}
-    edge_set: set[tuple[int, int]] = set()
-
-    for cell_idx, (raw_type, raw_nodes) in enumerate(cells):
-        ctype = int(raw_type)
-        name = VTK_CELL_NAMES.get(ctype, f"VTK_TYPE_{ctype}")
-        summary[name] += 1
-
-        nodes = [int(v) for v in raw_nodes]
-        base_type = _QUADRATIC_TO_LINEAR_TYPE.get(ctype, ctype)
-
-        if base_type == 3 and len(nodes) >= 2:
-            a, b = nodes[0], nodes[1]
-            edge_set.add((a, b) if a < b else (b, a))
-            continue
-        if base_type == 4 and len(nodes) >= 2:
-            for k in range(len(nodes) - 1):
-                a, b = nodes[k], nodes[k + 1]
-                edge_set.add((a, b) if a < b else (b, a))
-            continue
-
-        if base_type in (5, 7, 8, 9):
-            if base_type == 8 and len(nodes) >= 4:
-                face = (nodes[0], nodes[1], nodes[3], nodes[2])
-            elif base_type == 5:
-                face = tuple(nodes[:3])
-            elif base_type == 9:
-                face = tuple(nodes[:4])
-            else:
-                face = tuple(nodes)
-            if len(face) >= 3:
-                direct_faces.append((face, cell_idx))
-            continue
-
-        if base_type in _VOLUME_CELL_FACES:
-            num_volume += 1
-            for local_face in _VOLUME_CELL_FACES[base_type]:
-                if max(local_face) >= len(nodes):
-                    continue
-                face = tuple(nodes[idx] for idx in local_face)
-                key = tuple(sorted(face))
-                if key in face_map:
-                    face_map[key] = None
-                else:
-                    face_map[key] = (face, cell_idx)
-
-    emitted: list[tuple[tuple[int, ...], int]] = list(direct_faces)
-    for item in face_map.values():
-        if item is not None:
-            emitted.append(item)
-
-    poly_buf: list[int] = []
-    surf_map: list[int] = []
-    for face, src_idx in emitted:
-        poly_buf.append(len(face))
-        poly_buf.extend(face)
-        surf_map.append(src_idx)
-
-    line_buf: list[int] = []
-    for a, b in sorted(edge_set):
-        line_buf.extend((2, a, b))
-
-    return (
-        np.asarray(poly_buf, dtype=np.uint32),
-        np.asarray(line_buf, dtype=np.uint32),
-        np.asarray(surf_map, dtype=np.uint32),
-        dict(summary),
-        num_volume,
-        len(emitted),
-    )
+    types_arr = np.fromiter((int(c[0]) for c in seq), dtype=np.int32, count=len(seq))
+    lengths_arr = np.fromiter((len(c[1]) for c in seq), dtype=np.int64, count=len(seq))
+    offsets_arr = np.cumsum(lengths_arr, dtype=np.int64)
+    if lengths_arr.min() == lengths_arr.max() and len(seq) > 16:
+        first = seq[0][1]
+        if isinstance(first, np.ndarray):
+            conn_arr = np.concatenate([c[1] for c in seq]).astype(np.uint32, copy=False)
+        else:
+            conn_arr = np.asarray([c[1] for c in seq], dtype=np.uint32).ravel()
+    else:
+        conn_arr = (
+            np.concatenate([np.asarray(c[1], dtype=np.uint32) for c in seq])
+            if offsets_arr[-1] > 0
+            else np.zeros((0,), dtype=np.uint32)
+        )
+    return extract_surface_and_wireframe_flat(conn_arr, offsets_arr, types_arr)
 
 
 def _cell_to_tetrahedra(ctype: int, nodes: list[int]) -> list[tuple[int, int, int, int]]:
@@ -277,13 +543,42 @@ def slice_volumetric_dataset(
             f"Volumetric slicing {len(vol_types):,} cells on CPU; very large models (>5M cells) may require significant RAM."
         )
 
-    cells_nodes: list[tuple[int, list[int]]] = []
+    dists = (vol_pts - orig) @ n_vec
+    eps = 1e-12
+
+    cells_nodes: list[tuple[int, int, list[int]]] = []
     if vol_offsets is not None:
-        start = 0
-        for idx, end in enumerate(vol_offsets):
-            end_i = int(end)
-            cells_nodes.append((int(vol_types[idx]), vol_conn[start:end_i].tolist()))
-            start = end_i
+        offsets_arr = np.asarray(vol_offsets, dtype=np.int64)
+        n_vol_cells = int(offsets_arr.shape[0])
+        if n_vol_cells > 0:
+            starts = np.empty(n_vol_cells, dtype=np.int64)
+            starts[0] = 0
+            if n_vol_cells > 1:
+                starts[1:] = offsets_arr[:-1]
+            cell_lens = offsets_arr - starts
+            is_contiguous = (
+                offsets_arr[-1] <= vol_conn.size
+                and np.all(cell_lens > 0)
+            )
+            if is_contiguous:
+                pt_pos = (dists >= 0.0)[vol_conn].view(np.uint8).astype(np.int32)
+                pos_cnt = np.add.reduceat(pt_pos, starts)
+                crossing_idx = np.flatnonzero((pos_cnt > 0) & (pos_cnt < cell_lens))
+                for ci in crossing_idx:
+                    ci_i = int(ci)
+                    st = int(starts[ci_i])
+                    en = int(offsets_arr[ci_i])
+                    cells_nodes.append((ci_i, int(vol_types[ci_i]), vol_conn[st:en].tolist()))
+            else:
+                start = 0
+                for idx, end in enumerate(offsets_arr):
+                    end_i = int(end)
+                    nodes_sub = vol_conn[start:end_i]
+                    if nodes_sub.size > 0:
+                        d_sub = dists[nodes_sub]
+                        if np.any(d_sub >= 0.0) and np.any(d_sub < 0.0):
+                            cells_nodes.append((idx, int(vol_types[idx]), nodes_sub.tolist()))
+                    start = end_i
     else:
         nodes_per_type = {
             1: 1, 3: 2, 5: 3, 8: 4, 9: 4, 10: 4, 11: 8, 12: 8, 13: 6, 14: 5,
@@ -291,14 +586,28 @@ def slice_volumetric_dataset(
             68: 2, 69: 3, 70: 4, 71: 4, 72: 8, 73: 6, 74: 5,
             75: 2, 76: 3, 77: 4, 78: 4, 79: 8, 80: 6, 81: 5,
         }
-        cur = 0
-        for ct in vol_types:
-            cnt = nodes_per_type.get(int(ct), 4)
-            cells_nodes.append((int(ct), vol_conn[cur : cur + cnt].tolist()))
-            cur += cnt
-
-    dists = (vol_pts - orig) @ n_vec
-    eps = 1e-12
+        cell_lens = np.array([nodes_per_type.get(int(ct), 4) for ct in vol_types], dtype=np.int64)
+        offsets_arr = np.cumsum(cell_lens, dtype=np.int64)
+        if offsets_arr.size > 0 and offsets_arr[-1] <= vol_conn.size and np.all(cell_lens > 0):
+            starts = offsets_arr - cell_lens
+            pt_pos = (dists >= 0.0)[vol_conn].view(np.uint8).astype(np.int32)
+            pos_cnt = np.add.reduceat(pt_pos, starts)
+            crossing_idx = np.flatnonzero((pos_cnt > 0) & (pos_cnt < cell_lens))
+            for ci in crossing_idx:
+                ci_i = int(ci)
+                st = int(starts[ci_i])
+                en = int(offsets_arr[ci_i])
+                cells_nodes.append((ci_i, int(vol_types[ci_i]), vol_conn[st:en].tolist()))
+        else:
+            cur = 0
+            for idx, ct in enumerate(vol_types):
+                cnt = nodes_per_type.get(int(ct), 4)
+                nodes_sub = vol_conn[cur : cur + cnt]
+                if nodes_sub.size > 0:
+                    d_sub = dists[nodes_sub]
+                    if np.any(d_sub >= 0.0) and np.any(d_sub < 0.0):
+                        cells_nodes.append((idx, int(ct), nodes_sub.tolist()))
+                cur += cnt
 
     out_points: list[np.ndarray] = []
     edge_vertex_cache: dict[tuple[int, int], int] = {}
@@ -322,7 +631,7 @@ def slice_volumetric_dataset(
         edge_vertex_cache[key] = idx
         return idx
 
-    for cell_idx, (ct, nodes) in enumerate(cells_nodes):
+    for cell_idx, ct, nodes in cells_nodes:
         tets = _cell_to_tetrahedra(ct, nodes)
         for tet in tets:
             td = [dists[v] for v in tet]
@@ -386,7 +695,7 @@ def slice_volumetric_dataset(
                 )
             elif fname in raw_vol_fields and len(parent_arr) > 0:
                 src = raw_vol_fields[fname]
-                if len(src) == len(cells_nodes):
+                if len(src) == len(vol_types):
                     out_fields[fname] = FemField(
                         name=fname,
                         association=fld.association,
