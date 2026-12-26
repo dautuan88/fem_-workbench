@@ -43,9 +43,11 @@ If ANY bug surfaces during live VS Code testing or production usage:
 2. Add a unit test + live VS Code assertion locking that exact scenario.
 3. Re-run the complete 10-Gate sequence from scratch.
 
-## 4. Dual Independent Audit & Release Closure
+## 4. Dual Independent Audit, Continuous Release & Post-Publish Live E2E Loop
+Never stop verification at `vsce publish` or a quick smoke check:
 1. Request post-final-edit independent sign-offs from **`chief-engineer`** (`APPROVED`) and **`fem-qa-auditor`** (`PASS`).
 2. Commit cleanly (`git status --short` clean) -> push `main` -> wait for 3-OS CI (`windows-latest`, `macos-latest`, `ubuntu-latest`) green.
 3. Create annotated tag `vX.Y.Z` -> create GitHub Release -> watch `Publish Extension` OIDC workflow succeed (`Published ... vX.Y.Z.`).
 4. Wait for Visual Studio Marketplace gallery API (`npx vsce show dautuan88.fem-workbench --json`) to report `latest === "X.Y.Z"` and `flags === 1`.
-5. Run `"code" --install-extension dautuan88.fem-workbench --force` and verify `FEM_USE_INSTALLED=1 npm run test:live-vscode` on the live Marketplace package!
+5. **Mandatory Post-Release Full Live E2E on Marketplace Build**: Run `"code" --install-extension dautuan88.fem-workbench --force` and execute `FEM_USE_INSTALLED=1 FEM_REQUIRE_LIVE_SOLVERS=1 FEM_VERIFY_PUBLIC_MEDIA=1 npm run test:live-vscode` directly against the public Marketplace install (all buttons, Walkthrough DOM/images/command links, public `demo.gif`/`demo.mp4`/screenshots `HTTP 200`, and live solvers).
+6. **Continuous Improvement Feedback**: Keep scheduled nightly 3-OS CI active and feed every post-release REX observation directly into Section 3 (**REX-to-Regression Rule**) and the next Kaizen patch cycle.

@@ -40,10 +40,16 @@ Whenever a defect is uncovered during live VS Code testing, field usage (`REX`),
 2. Fix cleanly across all OS code paths (`darwin`, `linux`, `win32`).
 3. Add **both** a fast unit regression test (`test/` or `python/tests/`) **and** a live VS Code assertion (`test/suite/liveVsCodeSuite.js` / `test/suite/extensionHost.test.js`) before shipping so the defect is permanently locked out.
 
-## 5. Standardize — CI, Publish & Post-Release Live Verification
-Never declare a release finished right after `git push` or `vsce publish`:
+## 5. Standardize — CI, Publish & Continuous Post-Release Testing Loop
+Never treat a release as finished right after `git push`, `vsce publish`, or a quick smoke check. **Verification MUST run continuously before AND after every new release**:
+
 1. Confirm clean working tree (`git status --short` empty, zero `._*` or untracked `.vsix`).
 2. Wait for 3-OS GitHub Actions CI (`windows-latest`, `macos-latest`, `ubuntu-latest`) to finish `success`.
 3. Tag `vX.Y.Z` -> create GitHub Release -> wait for `Publish Extension` OIDC workflow to log `Published ... vX.Y.Z.`.
 4. Query Marketplace gallery API until the new version flips to validated (`flags === 1`).
-5. Run `code --install-extension dautuan88.fem-workbench --force` and execute a final smoke verification (`npm run test:live-vscode -- --installed`) directly against the Marketplace-installed copy.
+5. **Mandatory Post-Release Full Live E2E (On Fresh Marketplace Install)**:
+   - Force-install directly from Marketplace (`code --install-extension dautuan88.fem-workbench --force`).
+   - Run the **full** live VS Code suite (`FEM_USE_INSTALLED=1 FEM_REQUIRE_LIVE_SOLVERS=1 npm run test:live-vscode`) against the published extension — exercising **all buttons, all newly shipped UI flows (Walkthrough steps/images/buttons, menus), real solvers, and real `.rmed`/`.vtu` datasets**, plus HTTP verification of public Marketplace/GitHub image & video URLs (`200 OK`) and visual screenshot inspection.
+6. **Continuous Never-Ending Kaizen Loop (Scheduled + Field REX)**:
+   - Maintain recurring automated checks (`.github/workflows/ci.yml` nightly `schedule` cron + `workflow_dispatch` + `npm run test:live-vscode` after every release/change).
+   - Every defect, warning, or UX friction uncovered post-release immediately feeds Section 4 (**REX-to-Regression Lock**) and queues the next verified Kaizen release cycle (`vX.Y.Z+1`). Testing never ends at publish.

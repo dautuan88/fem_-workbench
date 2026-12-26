@@ -31,7 +31,9 @@ After the **final code edit**, ALL of the following checks MUST be executed and 
 9. Large-mesh smoke benchmark: `python scripts/benchmark_large_mesh.py --smoke` (`--all` before releases)
 10. Clean VSIX package & hygiene check: `npx @vscode/vsce package` producing a `.vsix` with `0` macOS `._*`, `0` `__pycache__`, `0` `.pyc`, `0` `.venv`, and `0` `node_modules` entries (remove local test `.vsix` artifacts before committing).
 
-New user-facing commands, workflows, file formats, or REX/live-testing bug fixes MUST include matching automated unit tests **and** Chrome E2E or VS Code live E2E assertions (**REX-to-Regression Lock**) before release.
+New user-facing commands, workflows, file formats, Walkthrough steps, or REX/live-testing bug fixes MUST include matching automated unit tests **and** Chrome E2E or VS Code live E2E assertions (**REX-to-Regression Lock**) before release.
+
+After **every release is published**, testing continues as a mandatory loop ([KAIZEN_RELEASE_LAW.md](.agents/rules/KAIZEN_RELEASE_LAW.md) §5): reinstall the live public Marketplace version, execute the full `FEM_USE_INSTALLED=1 npm run test:live-vscode` suite covering all buttons, new features, Walkthrough links/media, and live solvers, run scheduled recurring CI (`ubuntu`, `macos`, `windows`), and feed every post-release REX finding back into permanent regression tests.
 
 ---
 

@@ -44,3 +44,4 @@ All contributions MUST follow the repository engineering and QA law defined in [
   3. `npm run test:e2e && npm run test:vscode && npm run test:live-vscode`
   4. `python3 scripts/verify_capability_matrix.py && python3 scripts/benchmark_large_mesh.py --smoke`
   5. `npx @vscode/vsce package` (verify zero `._*`, `__pycache__`, `.venv`, `node_modules`, then clean up local `.vsix` files)
+  6. **Continuous Post-Release Check**: After releasing on Marketplace, run `code --install-extension dautuan88.fem-workbench --force` and execute `FEM_USE_INSTALLED=1 FEM_VERIFY_PUBLIC_MEDIA=1 npm run test:live-vscode` directly against the published build. Testing is a continuous loop across scheduled nightly CI (`ci.yml`) and every release.

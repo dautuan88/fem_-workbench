@@ -225,12 +225,84 @@ exports.run = async () => {
   assert.ok(wbCheck.explorerRowsCount >= 3, 'Expected FEM Project Explorer tree rows');
   summary.stages.workbench = wbCheck;
 
+  // 1b. Interactive English Walkthrough DOM, Rendered Media & Clickable Bundled Sample Link
+  let prevIds = await listIframeIds();
+  await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').catch(() => {});
   await vscode.commands.executeCommand('femWorkbench.openWalkthrough');
-  await new Promise((r) => setTimeout(r, 500));
+  const wtReady = await waitUntil(() =>
+    wbCdp.evalJs(`Boolean(document.querySelector('.gettingStartedContainer') && (document.querySelector('.gettingStartedContainer').textContent || '').includes('FEM Workbench'))`),
+    8000
+  );
+  assert.equal(wtReady, true, 'Expected Getting Started Walkthrough container to render inside VS Code');
+  await new Promise((r) => setTimeout(r, 900));
+  const wtInfo = await wbCdp.evalJs(`(() => {
+    const root = document.querySelector('.gettingStartedContainer');
+    const txt = root?.textContent || '';
+    const imgs = Array.from(root?.querySelectorAll('img') || []).map((img) => ({
+      src: img.getAttribute('src') || '',
+      complete: img.complete,
+      w: img.naturalWidth,
+      h: img.naturalHeight,
+    }));
+    const cmdLinks = Array.from(root?.querySelectorAll('a[data-href^="command:"], a[href^="command:"], button[data-href^="command:"]') || []).map(
+      (a) => a.getAttribute('data-href') || a.getAttribute('href') || a.textContent?.trim() || ''
+    );
+    return {
+      hasTitle: txt.includes('FEM Workbench'),
+      hasZeroPythonStep: txt.includes('1. Open the 3D FEM Postprocessor'),
+      hasGmshStep: txt.includes('Gmsh Desktop Studio'),
+      imgCount: imgs.length,
+      imgsLoaded: imgs.every((i) => i.complete && i.w > 0),
+      cmdLinksCount: cmdLinks.length,
+    };
+  })()`);
+  assert.equal(wtInfo.hasTitle && wtInfo.hasZeroPythonStep, true, `Unexpected Walkthrough DOM: ${JSON.stringify(wtInfo)}`);
+  assert.ok(wtInfo.imgCount >= 1 && wtInfo.imgsLoaded, `Walkthrough images failed to load: ${JSON.stringify(wtInfo)}`);
+  assert.ok(wtInfo.cmdLinksCount >= 1, `Expected command links in Walkthrough DOM: ${JSON.stringify(wtInfo)}`);
+
+  // Capture live Walkthrough screenshot when OUT_DIR is persisted
+  const wtShot = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(OUT_DIR, 'walkthrough_live.png'), Buffer.from(wtShot.data, 'base64'));
+
+  // Click the actual Walkthrough "Open Demo Cantilever Beam (.vtu)" action link inside DOM and verify Viewer opens!
+  const wtVtuCdp = await openNewWebviewTarget(prevIds, async () => {
+    const clicked = await wbCdp.evalJs(`(() => {
+      const link = Array.from(document.querySelectorAll('.gettingStartedContainer a')).find((a) =>
+        (a.textContent || '').includes('Cantilever Beam')
+      );
+      if (!link) return false;
+      link.click();
+      return true;
+    })()`);
+    assert.equal(clicked, true, 'Expected clickable Open Demo Cantilever Beam link inside Walkthrough DOM');
+  });
+  await waitForViewerReady(wtVtuCdp, 'cantilever_beam.vtu');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  wtVtuCdp.ws.close();
+  summary.stages.walkthrough = wtInfo;
+
+  // Optional post-release HTTP 200 verification for public GitHub/Marketplace media links
+  if (process.env.FEM_VERIFY_PUBLIC_MEDIA === '1') {
+    const urls = [
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/icon.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/demo.gif',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/demo.mp4',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/vtu_postproc.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/gmsh_studio.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/code_aster_workbench.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/abaqus_precheck.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/split_compare.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/video_poster.png',
+    ];
+    for (const u of urls) {
+      const resp = await fetch(u, { method: 'HEAD', redirect: 'follow' });
+      assert.equal(resp.status, 200, `Public Marketplace media URL returned ${resp.status}: ${u}`);
+    }
+    summary.stages.publicMediaUrlsOk = urls.length;
+  }
 
   // 2. .export Graphical Form Editor
-  let prevIds = await listIframeIds();
+  prevIds = await listIframeIds();
   const exportUri = vscode.Uri.file(path.join(WS_DIR, 'code_aster_demo.export'));
   const expCdp = await openNewWebviewTarget(prevIds, () =>
     vscode.commands.executeCommand('vscode.openWith', exportUri, 'femWorkbench.exportForm')
