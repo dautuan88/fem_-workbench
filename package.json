@@ -3,7 +3,7 @@
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and Python.",
   "version": "0.1.0",
-  "publisher": "fem-workbench",
+  "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
     "url": "https://github.com/dautuan88"

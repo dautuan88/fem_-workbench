@@ -14,8 +14,8 @@ async function waitFor(predicate, timeoutMs = 4000, stepMs = 40) {
 }
 
 async function run() {
-  const ext = vscode.extensions.getExtension('fem-workbench.fem-workbench');
-  assert.ok(ext, 'Expected fem-workbench extension to be loaded in Extension Host');
+  const ext = vscode.extensions.getExtension('dautuan88.fem-workbench');
+  assert.ok(ext, 'Expected dautuan88.fem-workbench extension to be loaded in Extension Host');
   await ext.activate();
   assert.equal(ext.isActive, true, 'Extension should activate cleanly');
 
