@@ -91,14 +91,15 @@ export function getLocalVenvPaths(
   globalStoragePath: string,
   platform: string = process.platform
 ): LocalVenvPaths {
+  const p = platform === 'win32' ? path.win32 : path.posix;
   const targetKind: 'workspace' | 'global-storage' = workspaceRoot ? 'workspace' : 'global-storage';
   const venvDir = workspaceRoot
-    ? path.join(workspaceRoot, '.venv')
-    : path.join(globalStoragePath, 'py-backend-venv');
+    ? p.join(workspaceRoot, '.venv')
+    : p.join(globalStoragePath, 'py-backend-venv');
   const pythonExecutable =
     platform === 'win32'
-      ? path.join(venvDir, 'Scripts', 'python.exe')
-      : path.join(venvDir, 'bin', 'python');
+      ? p.join(venvDir, 'Scripts', 'python.exe')
+      : p.join(venvDir, 'bin', 'python');
   return { venvDir, pythonExecutable, targetKind };
 }
 
