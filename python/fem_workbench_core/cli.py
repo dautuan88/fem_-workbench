@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import importlib.util
 import json
 import shutil
@@ -15,25 +16,41 @@ from .converters import convert_to_vtu, export_fwb_payload, inspect_fem_file, lo
 from .gmsh_runner import run_gmsh_workflow
 from .surface import slice_volumetric_dataset
 
+_DIST_ALIASES: dict[str, tuple[str, ...]] = {
+    "dolfinx": ("fenics-dolfinx", "dolfinx"),
+    "petsc4py": ("petsc4py",),
+    "mpi4py": ("mpi4py",),
+    "gmsh": ("gmsh",),
+    "adios2": ("adios2",),
+}
+
 
 def probe_environment() -> dict[str, Any]:
-    """Inspect current Python environment for FEniCSx / VTK / Gmsh / Code_Aster capabilities without modifying anything."""
+    """Inspect current Python environment cleanly via importlib.metadata (avoids slow VTK/MPI init)."""
     packages = {}
     for pkg in ("numpy", "h5py", "scipy", "gmsh", "meshio", "pyvista", "vtk", "dolfinx", "mpi4py", "petsc4py", "adios2"):
         spec = importlib.util.find_spec(pkg)
         version = None
         if spec is not None:
-            try:
-                mod = __import__(pkg)
-                version = getattr(mod, "__version__", getattr(mod, "GMSH_API_VERSION", "installed"))
-            except Exception as exc:
-                version = f"error: {exc}"
+            for dist_name in _DIST_ALIASES.get(pkg, (pkg,)):
+                try:
+                    version = importlib.metadata.version(dist_name)
+                    break
+                except importlib.metadata.PackageNotFoundError:
+                    continue
+            if version is None:
+                version = "installed"
         packages[pkg] = {"installed": spec is not None, "version": version}
 
-    executables = {
-        cmd: shutil.which(cmd)
-        for cmd in ("mpirun", "mpiexec", "run_aster", "as_run", "cave", "docker", "gmsh", "paraview", "abaqus")
-    }
+    py_bin_dir = Path(sys.executable).parent
+    executables = {}
+    for cmd in ("mpirun", "mpiexec", "run_aster", "as_run", "cave", "docker", "gmsh", "paraview", "abaqus"):
+        found = shutil.which(cmd)
+        if not found:
+            sibling = py_bin_dir / (f"{cmd}.exe" if sys.platform == "win32" else cmd)
+            if sibling.exists() and sibling.is_file():
+                found = str(sibling)
+        executables[cmd] = found
     return {
         "pythonExecutable": sys.executable,
         "pythonVersion": sys.version.split()[0],

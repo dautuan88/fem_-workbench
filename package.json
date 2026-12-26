@@ -4,8 +4,16 @@
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and Python.",
   "version": "0.1.0",
   "publisher": "fem-workbench",
+  "author": {
+    "name": "dautuan88",
+    "url": "https://github.com/dautuan88"
+  },
   "license": "MIT",
   "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0B1324",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/dautuan88/fem_-workbench.git"
@@ -63,6 +71,7 @@
         "displayName": "FEM 3D Viewer",
         "selector": [
           { "filenamePattern": "*.vtu" },
+          { "filenamePattern": "*.pvtu" },
           { "filenamePattern": "*.vtp" },
           { "filenamePattern": "*.vtk" },
           { "filenamePattern": "*.pvd" },
@@ -216,7 +225,7 @@
       "explorer/context": [
         {
           "command": "femWorkbench.openInViewer",
-          "when": "resourceExtname =~ /\\.(vtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geo|inp|cdb|npz|odb|rst|rth)$/i",
+          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geo|inp|cdb|npz|odb|rst|rth)$/i",
           "group": "navigation"
         },
         {
@@ -226,7 +235,7 @@
         },
         {
           "command": "femWorkbench.convertToVtu",
-          "when": "resourceExtname =~ /\\.(med|rmed|xdmf|xmf|pvd|vtk|vtp|msh|inp|cdb|npz)$/i",
+          "when": "resourceExtname =~ /\\.(med|rmed|xdmf|xmf|pvd|pvtu|vtk|vtp|msh|inp|cdb|npz)$/i",
           "group": "navigation"
         },
         {

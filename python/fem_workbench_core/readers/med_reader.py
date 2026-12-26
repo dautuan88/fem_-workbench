@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-import h5py
 import numpy as np
+
+if TYPE_CHECKING:
+    import h5py
 
 from ..derived import compute_von_mises
 from ..schema import FemDataset, FemField, FemTimeStep
@@ -64,12 +66,45 @@ def _decode_med_names(raw: Any, width: int = 16) -> list[str]:
     if isinstance(raw, str):
         return [raw[i : i + width].strip() for i in range(0, len(raw), width) if raw[i : i + width].strip()]
     if isinstance(raw, np.ndarray):
+        # libmed stores NOM arrays either as fixed-width strings/bytes or (N, 80) int8/uint8 byte tables
+        if raw.dtype.kind in ("i", "u") and raw.ndim >= 1:
+            rows = raw.reshape(-1, raw.shape[-1]) if raw.ndim > 1 else [raw]
+            names: list[str] = []
+            for row in rows:
+                s = bytes(np.asarray(row, dtype=np.uint8).tolist()).decode("ascii", errors="replace").rstrip("\x00 ").strip()
+                if s:
+                    names.append(s)
+            return names
         return [str(x.decode("ascii", errors="replace") if isinstance(x, (bytes, np.bytes_)) else x).strip() for x in raw]
     return [str(raw).strip()]
 
 
-def _reshape_med_array(raw: np.ndarray, num_items: int, num_comp: int) -> np.ndarray:
-    """MED stores multi-component arrays non-interlaced [c0_0..c0_N, c1_0..c1_N] on disk."""
+def _find_med_profile_co(container: h5py.Group) -> tuple[Any, Any] | None:
+    """Resolve (profile_or_container_group, CO_dataset) for flat or MED_NO_PROFILE_INTERNAL layouts."""
+    if "CO" in container:
+        return container, container["CO"]
+    pfl_raw = container.attrs.get("PFL")
+    if isinstance(pfl_raw, (bytes, np.bytes_)):
+        pfl_name = pfl_raw.decode("ascii", errors="replace").strip()
+    elif isinstance(pfl_raw, str):
+        pfl_name = pfl_raw.strip()
+    else:
+        pfl_name = ""
+    if pfl_name and pfl_name in container and "CO" in container[pfl_name]:
+        pg = container[pfl_name]
+        return pg, pg["CO"]
+    if "MED_NO_PROFILE_INTERNAL" in container and "CO" in container["MED_NO_PROFILE_INTERNAL"]:
+        pg = container["MED_NO_PROFILE_INTERNAL"]
+        return pg, pg["CO"]
+    for k in sorted(container.keys()):
+        child = container[k]
+        if hasattr(child, "keys") and "CO" in child:
+            return child, child["CO"]
+    return None
+
+
+def _reshape_med_array(raw: np.ndarray, num_items: int, num_comp: int, ilc: int = 1) -> np.ndarray:
+    """MED stores multi-component arrays non-interlaced (ILC=1) or full-interlaced (ILC=0)."""
     arr = np.asarray(raw, dtype=np.float32)
     if arr.ndim == 2:
         if arr.shape == (num_items, num_comp):
@@ -80,6 +115,8 @@ def _reshape_med_array(raw: np.ndarray, num_items: int, num_comp: int) -> np.nda
     if num_comp == 1:
         return flat[:num_items]
     if flat.size == num_items * num_comp:
+        if ilc == 0:
+            return flat.reshape(num_items, num_comp)
         return flat.reshape(num_comp, num_items).T
     return flat.reshape(-1, num_comp)
 
@@ -108,8 +145,13 @@ def _elga_point_positions(
     return out
 
 
-def _read_med_mesh(mesh_grp: h5py.Group) -> tuple[np.ndarray, list[tuple[int, np.ndarray]], dict[str, tuple[int, int]], list[dict[str, Any]]]:
+def _read_med_mesh(
+    mesh_grp: h5py.Group,
+    root_fas_grp: h5py.Group | None = None,
+) -> tuple[np.ndarray, list[tuple[int, np.ndarray]], dict[str, tuple[int, int]], list[dict[str, Any]], np.ndarray, np.ndarray]:
     """Read nodes, cells, element-type cell slices, and groups from a MED mesh group."""
+    import h5py
+
     # Find latest mesh time-step group if present, else read directly
     if "NOE" not in mesh_grp:
         step_keys = sorted(k for k in mesh_grp.keys() if isinstance(mesh_grp[k], h5py.Group))
@@ -118,8 +160,10 @@ def _read_med_mesh(mesh_grp: h5py.Group) -> tuple[np.ndarray, list[tuple[int, np
         mesh_grp = mesh_grp[step_keys[-1]]
 
     noe = mesh_grp["NOE"]
-    coo = np.asarray(noe["COO"][:], dtype=np.float32)
-    dim = int(mesh_grp.attrs.get("ESP", 0)) or int(noe["COO"].attrs.get("NBR", 0) and (coo.size // int(noe["COO"].attrs["NBR"])))
+    coo_ds = noe["COO"]
+    coo = np.asarray(coo_ds[:], dtype=np.float32)
+    coo_ilc = int(coo_ds.attrs.get("ILC", 1))
+    dim = int(mesh_grp.attrs.get("ESP", 0)) or int(coo_ds.attrs.get("NBR", 0) and (coo.size // int(coo_ds.attrs["NBR"])))
     if dim not in (2, 3):
         dim = 3 if coo.size % 3 == 0 else 2
 
@@ -127,7 +171,7 @@ def _read_med_mesh(mesh_grp: h5py.Group) -> tuple[np.ndarray, list[tuple[int, np
         pts = coo.T if coo.shape[0] in (2, 3) and coo.shape[1] != 3 else coo
     else:
         n_nodes = coo.size // dim
-        pts = coo.reshape(dim, n_nodes).T
+        pts = coo.reshape(n_nodes, dim) if coo_ilc == 0 else coo.reshape(dim, n_nodes).T
 
     if pts.shape[1] == 2:
         pts = np.column_stack([pts, np.zeros(pts.shape[0], dtype=np.float32)])
@@ -142,15 +186,17 @@ def _read_med_mesh(mesh_grp: h5py.Group) -> tuple[np.ndarray, list[tuple[int, np
             sub = mai[mtype]
             if "NOD" not in sub:
                 continue
-            nod = np.asarray(sub["NOD"][:], dtype=np.int64)
+            nod_ds = sub["NOD"]
+            nod = np.asarray(nod_ds[:], dtype=np.int64)
+            nod_ilc = int(nod_ds.attrs.get("ILC", 1))
             n_per_elem = _MED_NODES_PER_ELEM.get(mtype)
             if n_per_elem is None:
-                n_per_elem = int(sub["NOD"].attrs.get("NNO", 0)) or 3
+                n_per_elem = int(nod_ds.attrs.get("NNO", 0)) or 3
             if nod.ndim == 2:
                 conn = nod.T if nod.shape[0] == n_per_elem else nod
             else:
                 nelems = nod.size // n_per_elem
-                conn = nod.reshape(n_per_elem, nelems).T
+                conn = nod.reshape(nelems, n_per_elem) if nod_ilc == 0 else nod.reshape(n_per_elem, nelems).T
             # MED node indices are 1-based
             conn = conn - 1
             vtype = _MED_TO_VTK.get(mtype, 7)
@@ -174,7 +220,9 @@ def _read_med_mesh(mesh_grp: h5py.Group) -> tuple[np.ndarray, list[tuple[int, np
     )
 
     groups: list[dict[str, Any]] = []
-    fas_grp = mesh_grp.parent.get("FAS") if hasattr(mesh_grp, "parent") else None
+    fas_grp = root_fas_grp
+    if fas_grp is None and hasattr(mesh_grp, "parent"):
+        fas_grp = mesh_grp.parent.get("FAS")
     if fas_grp is None and "FAS" in mesh_grp:
         fas_grp = mesh_grp["FAS"]
     if fas_grp is not None:
@@ -201,6 +249,12 @@ def _read_med_mesh(mesh_grp: h5py.Group) -> tuple[np.ndarray, list[tuple[int, np
 
 def read_med_rmed(path: str | Path) -> FemDataset:
     """Read Code_Aster / Salome-Meca .med or .rmed HDF5 file."""
+    try:
+        import h5py
+    except ImportError as exc:
+        raise ImportError(
+            "Reading .med/.rmed files requires 'h5py'. Install it with `pip install h5py`."
+        ) from exc
     p = Path(path)
     warnings: list[str] = []
 
@@ -222,8 +276,10 @@ def read_med_rmed(path: str | Path) -> FemDataset:
         if len(mesh_names) > 1:
             warnings.append(f"Multiple meshes in MED file {mesh_names}; loaded '{mesh_name}'.")
 
+        root_fas_grp = f["FAS"].get(mesh_name) if "FAS" in f else None
         pts, all_cells, type_ranges, groups, cell_families, node_families = _read_med_mesh(
-            f["ENS_MAA"][mesh_name]
+            f["ENS_MAA"][mesh_name],
+            root_fas_grp=root_fas_grp,
         )
         polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(all_cells)
         n_points = pts.shape[0]
@@ -254,13 +310,15 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                     bucket_key = (ndt, pdt)
                     bucket = step_buckets.setdefault(bucket_key, {})
 
-                    # Nodal fields (NOE)
+                    # Nodal fields (NOE or NOE/<profile>/CO)
                     if "NOE" in sgrp:
                         noe_grp = sgrp["NOE"]
-                        co_ds = noe_grp.get("CO")
-                        if co_ds is not None:
-                            nbr = int(noe_grp.attrs.get("NBR", n_points))
-                            arr = _reshape_med_array(co_ds[:], nbr, n_comp)
+                        resolved_noe = _find_med_profile_co(noe_grp)
+                        if resolved_noe is not None:
+                            prof_grp, co_ds = resolved_noe
+                            nbr = int(prof_grp.attrs.get("NBR", noe_grp.attrs.get("NBR", n_points)))
+                            co_ilc = int(co_ds.attrs.get("ILC", prof_grp.attrs.get("ILC", 1)))
+                            arr = _reshape_med_array(co_ds[:], nbr, n_comp, ilc=co_ilc)
                             bucket[field_name] = FemField(
                                 name=field_name,
                                 association="point",
@@ -271,7 +329,7 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                                 source_name=field_name,
                             )
 
-                    # Element / ELNO / ELGA fields (MAI.<TYPE>)
+                    # Element / ELNO / ELGA fields (MAI.<TYPE> or NOE.<TYPE>)
                     cell_full = None
                     elga_or_elno_kind: str | None = None
                     max_nga = 1
@@ -281,27 +339,30 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                     gauss_vals_chunks: list[np.ndarray] = []
                     total_gauss_collected = 0
                     for sub_key in sorted(sgrp.keys()):
-                        if not sub_key.startswith("MAI."):
+                        if not (sub_key.startswith("MAI.") or sub_key.startswith("NOE.")):
                             continue
+                        is_elno_grp = sub_key.startswith("NOE.") or ("ELNO" in field_name.upper())
                         mtype = sub_key.split(".", 1)[1]
                         if mtype not in type_ranges:
                             continue
                         start_c, count_c = type_ranges[mtype]
                         sub_grp = sgrp[sub_key]
-                        co_ds = sub_grp.get("CO")
-                        if co_ds is None:
+                        resolved_sub = _find_med_profile_co(sub_grp)
+                        if resolved_sub is None:
                             continue
-                        nga = int(sub_grp.attrs.get("NGA", 1))
-                        nbr = int(sub_grp.attrs.get("NBR", count_c))
+                        prof_grp, co_ds = resolved_sub
+                        nga = int(prof_grp.attrs.get("NGA", sub_grp.attrs.get("NGA", 1)))
+                        nbr = int(prof_grp.attrs.get("NBR", sub_grp.attrs.get("NBR", count_c)))
                         max_nga = max(max_nga, nga)
                         raw_vals = np.asarray(co_ds[:], dtype=np.float32)
+                        co_ilc = int(co_ds.attrs.get("ILC", prof_grp.attrs.get("ILC", 1)))
 
-                        if nga > 1:
+                        if nga > 1 or "ELGA" in field_name.upper():
                             # Flatten to (n_comp, nbr, nga) or (nbr, nga, n_comp) -> average across Gauss/ELNO points per element
-                            total_pts = nbr * nga
-                            reshaped = _reshape_med_array(raw_vals, total_pts, n_comp).reshape(nbr, nga, n_comp)
+                            total_pts = nbr * max(1, nga)
+                            reshaped = _reshape_med_array(raw_vals, total_pts, n_comp, ilc=co_ilc).reshape(nbr, max(1, nga), n_comp)
                             elem_avg = reshaped.mean(axis=1)
-                            if "ELNO" in field_name.upper():
+                            if is_elno_grp:
                                 elga_or_elno_kind = "elno"
                                 # Scatter element-node corner values onto mesh nodes (exact ELNO -> NOEU smoothing)
                                 expected_nno = len(all_cells[start_c][1]) if start_c < n_total_cells else 0
@@ -318,17 +379,18 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                                 elga_or_elno_kind = "gauss"
                                 # Preserve Gauss point cloud (capped at 20,000 points per field)
                                 elem_limit = min(nbr, n_total_cells - start_c)
+                                eff_nga = max(1, nga)
                                 if total_gauss_collected < 20000 and elem_limit > 0:
-                                    keep_elems = min(elem_limit, max(1, (20000 - total_gauss_collected) // nga))
+                                    keep_elems = min(elem_limit, max(1, (20000 - total_gauss_collected) // eff_nga))
                                     g_coords = [
-                                        _elga_point_positions(pts, all_cells[start_c + ei][1], nga)
+                                        _elga_point_positions(pts, all_cells[start_c + ei][1], eff_nga)
                                         for ei in range(keep_elems)
                                     ]
                                     gauss_pts_chunks.append(np.vstack(g_coords))
-                                    gauss_vals_chunks.append(reshaped[:keep_elems].reshape(keep_elems * nga, n_comp))
-                                    total_gauss_collected += keep_elems * nga
+                                    gauss_vals_chunks.append(reshaped[:keep_elems].reshape(keep_elems * eff_nga, n_comp))
+                                    total_gauss_collected += keep_elems * eff_nga
                         else:
-                            elem_avg = _reshape_med_array(raw_vals, nbr, n_comp)
+                            elem_avg = _reshape_med_array(raw_vals, nbr, n_comp, ilc=co_ilc)
                             if n_comp == 1:
                                 elem_avg = elem_avg.reshape(nbr, 1)
 
@@ -394,7 +456,10 @@ def read_med_rmed(path: str | Path) -> FemDataset:
                         if gauss_pts_chunks and gauss_vals_chunks:
                             g_pts = np.vstack(gauss_pts_chunks)
                             g_raw = np.vstack(gauss_vals_chunks)
-                            if "sigm" in field_name.lower() and n_comp in (6, 9):
+                            if comp_names and comp_names[0].upper() == "VMIS":
+                                g_scalar = g_raw[:, 0]
+                                scalar_label = f"{field_name} (Gauss VMIS)"
+                            elif "sigm" in field_name.lower() and n_comp in (6, 9):
                                 g_scalar = compute_von_mises(
                                     g_raw,
                                     component_names=comp_names[:n_comp],

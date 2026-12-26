@@ -31,6 +31,20 @@ VTK_CELL_NAMES: dict[int, str] = {
     25: "VTK_QUADRATIC_HEXAHEDRON",
     26: "VTK_QUADRATIC_WEDGE",
     27: "VTK_QUADRATIC_PYRAMID",
+    68: "VTK_LAGRANGE_CURVE",
+    69: "VTK_LAGRANGE_TRIANGLE",
+    70: "VTK_LAGRANGE_QUADRILATERAL",
+    71: "VTK_LAGRANGE_TETRAHEDRON",
+    72: "VTK_LAGRANGE_HEXAHEDRON",
+    73: "VTK_LAGRANGE_WEDGE",
+    74: "VTK_LAGRANGE_PYRAMID",
+    75: "VTK_BEZIER_CURVE",
+    76: "VTK_BEZIER_TRIANGLE",
+    77: "VTK_BEZIER_QUADRILATERAL",
+    78: "VTK_BEZIER_TETRAHEDRON",
+    79: "VTK_BEZIER_HEXAHEDRON",
+    80: "VTK_BEZIER_WEDGE",
+    81: "VTK_BEZIER_PYRAMID",
 }
 
 _VOLUME_CELL_FACES: dict[int, tuple[tuple[int, ...], ...]] = {
@@ -75,6 +89,20 @@ _QUADRATIC_TO_LINEAR_TYPE = {
     25: 12,
     26: 13,
     27: 14,
+    68: 3,
+    69: 5,
+    70: 9,
+    71: 10,
+    72: 12,
+    73: 13,
+    74: 14,
+    75: 3,
+    76: 5,
+    77: 9,
+    78: 10,
+    79: 12,
+    80: 13,
+    81: 14,
 }
 
 
@@ -255,6 +283,8 @@ def slice_volumetric_dataset(
         nodes_per_type = {
             1: 1, 3: 2, 5: 3, 8: 4, 9: 4, 10: 4, 11: 8, 12: 8, 13: 6, 14: 5,
             21: 3, 22: 6, 23: 8, 24: 10, 25: 20, 26: 15, 27: 13,
+            68: 2, 69: 3, 70: 4, 71: 4, 72: 8, 73: 6, 74: 5,
+            75: 2, 76: 3, 77: 4, 78: 4, 79: 8, 80: 6, 81: 5,
         }
         cur = 0
         for ct in vol_types:

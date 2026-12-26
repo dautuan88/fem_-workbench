@@ -29,7 +29,7 @@ def load_fem_dataset(path: str | Path) -> FemDataset:
         raise FileNotFoundError(f"FEM file not found: {p}")
     ext = p.suffix.lower()
 
-    if ext in (".vtu", ".vtp", ".vtk"):
+    if ext in (".vtu", ".vtp", ".pvtu", ".vtk"):
         return read_vtk_file(p)
     if ext == ".pvd":
         return read_pvd(p)

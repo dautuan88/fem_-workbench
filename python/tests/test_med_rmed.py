@@ -203,3 +203,115 @@ def test_rmed_elno_extrapolation_fwbz_and_aster_catalog(tmp_path: Path) -> None:
                 sys.modules.pop(k, None)
             else:
                 sys.modules[k] = v
+
+
+def test_real_aster_profile_layout_and_gmsh_ilc0_med(tmp_path: Path) -> None:
+    """Verify Code_Aster MED_NO_PROFILE_INTERNAL + NOE.TE4 + root /FAS and Gmsh ILC=0 layouts."""
+    import sys
+    import types
+    from fem_workbench_core.aster_catalog import extract_code_aster_catalog
+
+    # 1. Code_Aster 18.2 real RMED layout: MED_NO_PROFILE_INTERNAL + NOE.TE4 + root /FAS
+    rmed = tmp_path / "aster_real.rmed"
+    with h5py.File(str(rmed), "w") as f:
+        mesh = f.create_group("ENS_MAA").create_group("00000001")
+        mesh.attrs["ESP"] = 3
+        noe = mesh.create_group("NOE")
+        coo = noe.create_dataset(
+            "COO",
+            data=np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], dtype=np.float64),
+        )
+        coo.attrs["NBR"] = 4
+        te4 = mesh.create_group("MAI").create_group("TE4")
+        nod = te4.create_dataset("NOD", data=np.array([1, 2, 3, 4], dtype=np.int64))
+        nod.attrs["NBR"] = 1
+        te4.create_dataset("FAM", data=np.array([-1], dtype=np.int32))
+
+        ele = f.create_group("FAS").create_group("00000001").create_group("ELEME")
+        g_body = ele.create_group("BODY_VOL")
+        g_body.attrs["NUM"] = -1
+        nom_bytes = np.full((1, 80), 32, dtype=np.int8)
+        for idx, ch in enumerate(b"BODY_VOL"):
+            nom_bytes[0, idx] = ch
+        g_body.create_group("GRO").create_dataset("NOM", data=nom_bytes)
+
+        cha = f.create_group("CHA")
+        depl = cha.create_group("RESU____DEPL")
+        depl.attrs["NCO"] = 3
+        depl.attrs["NOM"] = b"DX              DY              DZ              "
+        s0 = depl.create_group("0000000000000000000100000000000000000001")
+        s0.attrs["NDT"] = 1
+        s0.attrs["PDT"] = 0.5
+        p_noe = s0.create_group("NOE").create_group("MED_NO_PROFILE_INTERNAL")
+        p_noe.attrs["NBR"] = 4
+        p_noe.attrs["NGA"] = 1
+        p_noe.create_dataset("CO", data=np.array([0, 0, 0, 0.2, 0, 0, 0, 0, 0, 0, 0, -0.5], dtype=np.float64))
+
+        elno = cha.create_group("RESU____SIGM_ELNO")
+        elno.attrs["NCO"] = 1
+        elno.attrs["NOM"] = b"SIXX            "
+        se = elno.create_group("0000000000000000000100000000000000000001")
+        se.attrs["NDT"] = 1
+        se.attrs["PDT"] = 0.5
+        p_elno = se.create_group("NOE.TE4").create_group("MED_NO_PROFILE_INTERNAL")
+        p_elno.attrs["NBR"] = 1
+        p_elno.attrs["NGA"] = 4
+        p_elno.create_dataset("CO", data=np.array([5.0, 15.0, 25.0, 35.0], dtype=np.float64))
+
+    ds = load_fem_dataset(rmed)
+    assert any(g["groupNames"] == ["BODY_VOL"] for g in ds.groups)
+    ts = ds.timesteps[0]
+    assert "RESU____DEPL" in ts.fields
+    assert "RESU____SIGM_ELNO" in ts.fields
+    assert "RESU____SIGM_ELNO_NOEU" in ts.fields
+    assert np.allclose(ts.fields["RESU____SIGM_ELNO_NOEU"].data, [5.0, 15.0, 25.0, 35.0])
+
+    # 2. Gmsh ILC=0 full-interlaced MED layout
+    med_gmsh = tmp_path / "gmsh_ilc0.med"
+    with h5py.File(str(med_gmsh), "w") as f:
+        mesh = f.create_group("ENS_MAA").create_group("part")
+        mesh.attrs["ESP"] = 3
+        coo = mesh.create_group("NOE").create_dataset(
+            "COO",
+            data=np.array([0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.25], dtype=np.float64),
+        )
+        coo.attrs["ILC"] = 0
+        coo.attrs["NBR"] = 4
+        nod = mesh.create_group("MAI").create_group("TE4").create_dataset(
+            "NOD", data=np.array([1, 2, 3, 4], dtype=np.int64)
+        )
+        nod.attrs["ILC"] = 0
+        nod.attrs["NBR"] = 1
+
+    ds_gmsh = load_fem_dataset(med_gmsh)
+    pts = ds_gmsh.timesteps[0].points
+    assert np.allclose(pts.max(axis=0), [2.0, 0.25, 0.25])
+
+    # 3. Code_Aster 18.2 entities/udocstring catalog wrapper
+    class _Kw:
+        def isMandatory(self) -> bool:
+            return True
+        udocstring = "Model input"
+    class _Macro:
+        udocstring = "Linear static solve"
+        entities = {"MODELE": _Kw()}
+    fake_pkg = types.ModuleType("code_aster")
+    fake_cata = types.ModuleType("code_aster.Cata")
+    fake_cmds = types.ModuleType("code_aster.Cata.Commands")
+    fake_cmds.MECA_STATIQUE = _Macro()
+    saved = {k: sys.modules.get(k) for k in ("code_aster", "code_aster.Cata", "code_aster.Cata.Commands")}
+    try:
+        sys.modules["code_aster"] = fake_pkg
+        sys.modules["code_aster.Cata"] = fake_cata
+        sys.modules["code_aster.Cata.Commands"] = fake_cmds
+        cat = extract_code_aster_catalog()
+        assert cat["installed"] is True
+        meca = [c for c in cat["commands"] if c["name"] == "MECA_STATIQUE"][0]
+        assert meca["keywords"][0]["required"] is True
+        assert meca["summary"] == "Linear static solve"
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v

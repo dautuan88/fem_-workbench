@@ -219,3 +219,99 @@ def test_cli_skin_only_flag_strips_volume_cache(tmp_path: Path) -> None:
     )
     assert out_fwb.exists()
     assert "Fast Skin Only mode enabled" in proc.stdout
+
+
+def test_pvtu_mpi_merge_lagrange_cells_and_pvd_dedup(tmp_path: Path) -> None:
+    """Verify live DOLFINx-style .pvtu + VTK_LAGRANGE_HEXAHEDRON (72) + duplicate timestep=0 deduplication."""
+    p0 = tmp_path / "beam_p0_000000.vtu"
+    p1 = tmp_path / "beam_p0_000001.vtu"
+    p2 = tmp_path / "beam_p1_000001.vtu"
+
+    # Fieldless initial mesh write emitted by DOLFINx VTKFile.write_mesh
+    p0.write_text(
+        """<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="2.2">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="8" NumberOfCells="1">
+      <Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 1 1 0 0 1 0 0 0 1 1 0 1 1 1 1 0 1 1</DataArray></Points>
+      <Cells>
+        <DataArray type="Int64" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7</DataArray>
+        <DataArray type="Int64" Name="offsets" format="ascii">8</DataArray>
+        <DataArray type="Int8" Name="types" format="ascii">72</DataArray>
+      </Cells>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>""",
+        encoding="utf-8",
+    )
+    # Two MPI rank pieces at timestep=0 with Lagrange Hex (type 72) and displacement DEPL
+    p1.write_text(
+        """<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="2.2">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="8" NumberOfCells="1">
+      <PointData>
+        <DataArray type="Float64" Name="DEPL" NumberOfComponents="3" format="ascii">0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1 0 0 -1 0 0 -1 0 0 -1</DataArray>
+      </PointData>
+      <Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 1 1 0 0 1 0 0 0 1 1 0 1 1 1 1 0 1 1</DataArray></Points>
+      <Cells>
+        <DataArray type="Int64" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7</DataArray>
+        <DataArray type="Int64" Name="offsets" format="ascii">8</DataArray>
+        <DataArray type="Int8" Name="types" format="ascii">72</DataArray>
+      </Cells>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>""",
+        encoding="utf-8",
+    )
+    p2.write_text(
+        """<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="2.2">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="8" NumberOfCells="1">
+      <PointData>
+        <DataArray type="Float64" Name="DEPL" NumberOfComponents="3" format="ascii">0 0 0 0 0 0 0 0 0 0 0 0 0 0 -2 0 0 -2 0 0 -2 0 0 -2</DataArray>
+      </PointData>
+      <Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">1 0 0 2 0 0 2 1 0 1 1 0 1 0 1 2 0 1 2 1 1 1 1 1</DataArray></Points>
+      <Cells>
+        <DataArray type="Int64" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7</DataArray>
+        <DataArray type="Int64" Name="offsets" format="ascii">8</DataArray>
+        <DataArray type="Int8" Name="types" format="ascii">72</DataArray>
+      </Cells>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>""",
+        encoding="utf-8",
+    )
+
+    pvtu0 = tmp_path / "beam000000.pvtu"
+    pvtu0.write_text(
+        '<VTKFile type="PUnstructuredGrid" version="1.0"><PUnstructuredGrid><Piece Source="beam_p0_000000.vtu"/></PUnstructuredGrid></VTKFile>',
+        encoding="utf-8",
+    )
+    pvtu1 = tmp_path / "beam000001.pvtu"
+    pvtu1.write_text(
+        '<VTKFile type="PUnstructuredGrid" version="1.0"><PUnstructuredGrid><Piece Source="beam_p0_000001.vtu"/><Piece Source="beam_p1_000001.vtu"/></PUnstructuredGrid></VTKFile>',
+        encoding="utf-8",
+    )
+    pvd = tmp_path / "beam.pvd"
+    pvd.write_text(
+        """<?xml version="1.0"?>
+<VTKFile type="Collection" version="1.0">
+  <Collection>
+    <DataSet timestep="0" part="0" file="beam000000.pvtu"/>
+    <DataSet timestep="0" part="0" file="beam000001.pvtu"/>
+  </Collection>
+</VTKFile>""",
+        encoding="utf-8",
+    )
+
+    ds = load_fem_dataset(pvd)
+    assert len(ds.timesteps) == 1
+    ts = ds.timesteps[0]
+    assert ts.num_points == 16
+    assert ts.num_volume_cells == 2
+    assert ts.num_surface_cells == 12
+    assert "DEPL" in ts.fields
+    assert ts.fields["DEPL"].num_tuples == 16
+    assert float(ts.fields["DEPL"].data[:, 2].min()) == -2.0

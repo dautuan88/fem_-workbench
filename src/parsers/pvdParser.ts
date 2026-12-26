@@ -27,3 +27,15 @@ export function parsePvdEntries(xmlText: string): PvdEntry[] {
   entries.sort((a, b) => a.timestep - b.timestep);
   return entries;
 }
+
+export function parsePvtuPieces(xmlText: string): string[] {
+  const pieces: string[] = [];
+  const pieceRe = /<Piece\s+([^>]*?)\/?\s*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = pieceRe.exec(xmlText)) !== null) {
+    const srcMatch = /Source\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[1]);
+    const rel = srcMatch?.[1] ?? srcMatch?.[2];
+    if (rel) pieces.push(rel);
+  }
+  return pieces;
+}

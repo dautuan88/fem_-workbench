@@ -124,6 +124,7 @@ async function upsertManifest(
 function buildFenicsxTemplate(scenario: string, mat: MaterialPreset, base: string): string {
   if (scenario === 'thermal') {
     return `"""FEniCSx Steady Thermal Conduction Study (${mat.name})."""
+import inspect
 import numpy as np
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -141,7 +142,10 @@ T = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
 k = fem.Constant(domain, PETSc.ScalarType(${mat.k}))
 q = fem.Constant(domain, PETSc.ScalarType(5000.0))
-problem = LinearProblem(ufl.inner(k * ufl.grad(T), ufl.grad(v)) * ufl.dx, q * v * ufl.dx, bcs=[bc])
+lp_kw = {"bcs": [bc]}
+if "petsc_options_prefix" in inspect.signature(LinearProblem.__init__).parameters:
+    lp_kw["petsc_options_prefix"] = "thermal_"
+problem = LinearProblem(ufl.inner(k * ufl.grad(T), ufl.grad(v)) * ufl.dx, q * v * ufl.dx, **lp_kw)
 Th = problem.solve()
 Th.name = "Temperature_K"
 
@@ -152,6 +156,7 @@ with io.VTKFile(domain.comm, "${base}_results.pvd", "w") as vtk:
   }
 
   return `"""FEniCSx 3D Linear Elasticity Study (${mat.name})."""
+import inspect
 import numpy as np
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -182,7 +187,10 @@ sig = lambda u: lmbda * ufl.nabla_div(u) * ufl.Identity(len(u)) + 2.0 * mu * eps
 
 u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
 f = fem.Constant(domain, PETSc.ScalarType((0.0, -2.5e5, 0.0)))
-uh = LinearProblem(ufl.inner(sig(u), eps(v)) * ufl.dx, ufl.dot(f, v) * ufl.dx, bcs=[bc]).solve()
+lp_kw = {"bcs": [bc]}
+if "petsc_options_prefix" in inspect.signature(LinearProblem.__init__).parameters:
+    lp_kw["petsc_options_prefix"] = "elas_"
+uh = LinearProblem(ufl.inner(sig(u), eps(v)) * ufl.dx, ufl.dot(f, v) * ufl.dx, **lp_kw).solve()
 uh.name = "DEPL"
 
 with io.VTKFile(domain.comm, "${base}_results.pvd", "w") as vtk:

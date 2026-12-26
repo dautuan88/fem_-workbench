@@ -1,19 +1,51 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect width="128" height="128" rx="22" fill="#0F172A"/>
-  <polygon points="64,14 110,40 110,88 64,114 18,88 18,40" fill="#1E293B" stroke="#38BDF8" stroke-width="3.5"/>
-  <polyline points="18,40 64,66 110,40" stroke="#38BDF8" stroke-width="3"/>
-  <line x1="64" y1="66" x2="64" y2="114" stroke="#38BDF8" stroke-width="3"/>
-  <polygon points="64,14 110,40 64,66 18,40" fill="#0284C7" fill-opacity="0.35"/>
-  <polygon points="18,40 64,66 64,114 18,88" fill="#F97316" fill-opacity="0.45"/>
-  <polygon points="64,66 110,40 110,88 64,114" fill="#EF4444" fill-opacity="0.45"/>
-  <line x1="41" y1="27" x2="87" y2="53" stroke="#BAE6FD" stroke-width="1.8" stroke-dasharray="4 3"/>
-  <line x1="41" y1="53" x2="41" y2="101" stroke="#FED7AA" stroke-width="1.8"/>
-  <line x1="87" y1="53" x2="87" y2="101" stroke="#FECACA" stroke-width="1.8"/>
-  <circle cx="64" cy="66" r="4.5" fill="#F8FAFC"/>
-  <circle cx="64" cy="14" r="3.5" fill="#38BDF8"/>
-  <circle cx="110" cy="40" r="3.5" fill="#38BDF8"/>
-  <circle cx="18" cy="40" r="3.5" fill="#38BDF8"/>
-  <circle cx="18" cy="88" r="3.5" fill="#F97316"/>
-  <circle cx="110" cy="88" r="3.5" fill="#EF4444"/>
-  <circle cx="64" cy="114" r="3.5" fill="#F8FAFC"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1324"/>
+      <stop offset="100%" stop-color="#111C33"/>
+    </linearGradient>
+    <linearGradient id="topFace" x1="128" y1="28" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#0369A1" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="leftFace" x1="38" y1="80" x2="128" y2="226" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#C2410C" stop-opacity="0.75"/>
+    </linearGradient>
+    <linearGradient id="rightFace" x1="218" y1="80" x2="128" y2="226" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F43F5E" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#991B1B" stop-opacity="0.78"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="url(#bg)"/>
+  <rect x="4" y="4" width="248" height="248" rx="44" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="2"/>
+
+  <!-- Top, Left, Right FEA contour faces -->
+  <polygon points="128,28 216,78 128,128 40,78" fill="url(#topFace)"/>
+  <polygon points="40,78 128,128 128,228 40,178" fill="url(#leftFace)"/>
+  <polygon points="128,128 216,78 216,178 128,228" fill="url(#rightFace)"/>
+
+  <!-- 2x2x2 Finite Element Sub-mesh Lines -->
+  <line x1="84" y1="53" x2="172" y2="103" stroke="#E0F2FE" stroke-width="4" stroke-linecap="round"/>
+  <line x1="172" y1="53" x2="84" y2="103" stroke="#E0F2FE" stroke-width="4" stroke-linecap="round"/>
+
+  <line x1="84" y1="103" x2="84" y2="203" stroke="#FDE68A" stroke-width="4" stroke-linecap="round"/>
+  <line x1="40" y1="128" x2="128" y2="178" stroke="#FDE68A" stroke-width="4" stroke-linecap="round"/>
+
+  <line x1="172" y1="103" x2="172" y2="203" stroke="#FECACA" stroke-width="4" stroke-linecap="round"/>
+  <line x1="128" y1="178" x2="216" y2="128" stroke="#FECACA" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Outer Isometric Boundary & Ridge -->
+  <polygon points="128,28 216,78 216,178 128,228 40,178 40,78" stroke="#38BDF8" stroke-width="6" stroke-linejoin="round"/>
+  <polyline points="40,78 128,128 216,78" stroke="#7DD3FC" stroke-width="5.5" stroke-linejoin="round"/>
+  <line x1="128" y1="128" x2="128" y2="228" stroke="#7DD3FC" stroke-width="5.5" stroke-linecap="round"/>
+
+  <!-- Nodes -->
+  <circle cx="128" cy="128" r="8.5" fill="#F8FAFC" stroke="#0F172A" stroke-width="2.5"/>
+  <circle cx="128" cy="28" r="6.5" fill="#38BDF8" stroke="#0F172A" stroke-width="2"/>
+  <circle cx="216" cy="78" r="6.5" fill="#38BDF8" stroke="#0F172A" stroke-width="2"/>
+  <circle cx="40" cy="78" r="6.5" fill="#38BDF8" stroke="#0F172A" stroke-width="2"/>
+  <circle cx="40" cy="178" r="6.5" fill="#F59E0B" stroke="#0F172A" stroke-width="2"/>
+  <circle cx="216" cy="178" r="6.5" fill="#F43F5E" stroke="#0F172A" stroke-width="2"/>
+  <circle cx="128" cy="228" r="6.5" fill="#F8FAFC" stroke="#0F172A" stroke-width="2"/>
 </svg>

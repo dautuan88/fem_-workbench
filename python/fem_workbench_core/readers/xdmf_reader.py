@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import h5py
 import numpy as np
+
+if TYPE_CHECKING:
+    import h5py
 
 from ..derived import compute_von_mises
 from ..schema import FemDataset, FemField, FemTimeStep
@@ -62,6 +65,12 @@ def _load_data_item(
         rel_h5, h5_path = text.split(":", 1)
         h5_file_path = (base_dir / rel_h5).resolve()
         if h5_file_path not in h5_cache:
+            try:
+                import h5py
+            except ImportError as exc:
+                raise ImportError(
+                    "Reading HDF5-backed .xdmf files requires 'h5py'. Install it with `pip install h5py`."
+                ) from exc
             h5_cache[h5_file_path] = h5py.File(str(h5_file_path), "r")
         arr = np.asarray(h5_cache[h5_file_path][h5_path][:])
     elif fmt == "XML":

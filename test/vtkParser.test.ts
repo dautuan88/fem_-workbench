@@ -10,10 +10,11 @@ import {
   validateCodeAsterExport,
 } from '../src/parsers/exportParser.js';
 import { decodeFwb1, decodeFwbAny, encodeFwb1 } from '../src/parsers/fwbCodec.js';
-import { parsePvdEntries } from '../src/parsers/pvdParser.js';
+import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
 import {
   computeVonMisesFromBuffer,
   extractSurfaceAndWireframe,
+  mergeParsedTimesteps,
   parseVtkFileBuffer,
 } from '../src/parsers/vtkParser.js';
 import {
@@ -443,4 +444,34 @@ test('Loops 2-3: FWBZ decodeFwbAny, INCLUDE/POURSUITE validator, .mess convergen
   }
   const lod = buildLodDecimatedPolys(bigPolys, 5);
   assert.ok(lod.length < bigPolys.length && lod.length >= 16);
+});
+
+test('DOLFINx VTK_LAGRANGE_HEXAHEDRON (72) and .pvtu piece merge', () => {
+  const mkPiece = (dx: number, dz: number) => `<VTKFile type="UnstructuredGrid" version="2.2">
+    <UnstructuredGrid><Piece NumberOfPoints="8" NumberOfCells="1">
+      <PointData><DataArray type="Float64" Name="DEPL" NumberOfComponents="3" format="ascii">0 0 0 0 0 0 0 0 0 0 0 0 0 0 ${dz} 0 0 ${dz} 0 0 ${dz} 0 0 ${dz}</DataArray></PointData>
+      <Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">${dx} 0 0 ${dx + 1} 0 0 ${dx + 1} 1 0 ${dx} 1 0 ${dx} 0 1 ${dx + 1} 0 1 ${dx + 1} 1 1 ${dx} 1 1</DataArray></Points>
+      <Cells>
+        <DataArray type="Int64" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7</DataArray>
+        <DataArray type="Int64" Name="offsets" format="ascii">8</DataArray>
+        <DataArray type="Int8" Name="types" format="ascii">72</DataArray>
+      </Cells>
+    </Piece></UnstructuredGrid></VTKFile>`;
+
+  const ds0 = parseVtkFileBuffer(new TextEncoder().encode(mkPiece(0, -1)), 'p0.vtu');
+  const ds1 = parseVtkFileBuffer(new TextEncoder().encode(mkPiece(1, -2)), 'p1.vtu');
+  assert.equal(ds0.timesteps[0].numVolumeCells, 1);
+  assert.equal(ds0.timesteps[0].numSurfaceCells, 6);
+
+  const pvtuXml = `<VTKFile type="PUnstructuredGrid" version="1.0"><PUnstructuredGrid><Piece Source="p0.vtu"/><Piece Source="p1.vtu"/></PUnstructuredGrid></VTKFile>`;
+  assert.deepEqual(parsePvtuPieces(pvtuXml), ['p0.vtu', 'p1.vtu']);
+
+  const merged = mergeParsedTimesteps([ds0.timesteps[0], ds1.timesteps[0]]);
+  assert.equal(merged.points.length, 48);
+  assert.equal(merged.numVolumeCells, 2);
+  assert.equal(merged.numSurfaceCells, 12);
+  const depl = merged.fields.find((f) => f.name === 'DEPL');
+  assert.ok(depl);
+  assert.equal(depl.data.length, 48);
+  assert.equal(Math.min(...Array.from(depl.data)), -2);
 });

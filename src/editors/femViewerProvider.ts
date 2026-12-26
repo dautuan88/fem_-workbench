@@ -4,8 +4,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { encodeFwb1 } from '../parsers/fwbCodec.js';
-import { parsePvdEntries } from '../parsers/pvdParser.js';
-import { parseVtkFileBuffer } from '../parsers/vtkParser.js';
+import { parsePvdEntries, parsePvtuPieces } from '../parsers/pvdParser.js';
+import { mergeParsedTimesteps, parseVtkFileBuffer } from '../parsers/vtkParser.js';
 import {
   GmshRemeshOptions,
   HostToWebviewMessage,
@@ -725,7 +725,11 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       return res.bytes;
     }
 
-    // Pure-TypeScript zero-Python path (ideal for MVP, offline, VTU/VTP/VTK/PVD, Remote SSH)
+    // Pure-TypeScript zero-Python path (ideal for MVP, offline, VTU/VTP/PVTU/VTK/PVD, Remote SSH)
+    if (ext === '.pvtu') {
+      const parsed = await this.parsePvtuPureTs(uri);
+      return encodeFwb1(parsed);
+    }
     if (ext === '.pvd') {
       const pvdBytes = await vscode.workspace.fs.readFile(uri);
       const xmlText = new TextDecoder('utf-8').decode(pvdBytes);
@@ -739,9 +743,23 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       for (const entry of entries) {
         const targetUri = vscode.Uri.joinPath(pvdDir, entry.file);
         try {
-          const stepBytes = await vscode.workspace.fs.readFile(targetUri);
-          const parsed = parseVtkFileBuffer(stepBytes, targetUri.fsPath);
+          const parsed = entry.file.toLowerCase().endsWith('.pvtu')
+            ? await this.parsePvtuPureTs(targetUri)
+            : parseVtkFileBuffer(await vscode.workspace.fs.readFile(targetUri), targetUri.fsPath);
           for (const ts of parsed.timesteps) {
+            const hasPhys = ts.fields.some((f) => !f.name.startsWith('vtk'));
+            if (timesteps.length > 0 && Math.abs(timesteps[timesteps.length - 1].timeValue - entry.timestep) <= 1e-12) {
+              const prevHasPhys = timesteps[timesteps.length - 1].fields.some((f) => !f.name.startsWith('vtk'));
+              if (hasPhys && !prevHasPhys) {
+                timesteps[timesteps.length - 1] = {
+                  ...ts,
+                  index: timesteps[timesteps.length - 1].index,
+                  timeValue: entry.timestep,
+                  label: `t = ${entry.timestep}`,
+                };
+                continue;
+              }
+            }
             timesteps.push({
               ...ts,
               index: timesteps.length,
@@ -769,6 +787,31 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     const rawBytes = await vscode.workspace.fs.readFile(uri);
     const parsed = parseVtkFileBuffer(rawBytes, uri.fsPath);
     return encodeFwb1(parsed);
+  }
+
+  private async parsePvtuPureTs(pvtuUri: vscode.Uri): Promise<ReturnType<typeof parseVtkFileBuffer>> {
+    const pvtuText = new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(pvtuUri));
+    const relPieces = parsePvtuPieces(pvtuText);
+    if (relPieces.length === 0) {
+      throw new Error(`No <Piece Source=.../> entries found in ${path.basename(pvtuUri.fsPath)}`);
+    }
+    const baseDir = vscode.Uri.file(path.dirname(pvtuUri.fsPath));
+    const parts: ParsedTimestepInput[] = [];
+    const warnings: string[] = [];
+    for (const rel of relPieces) {
+      const pieceUri = vscode.Uri.joinPath(baseDir, rel);
+      const parsed = parseVtkFileBuffer(await vscode.workspace.fs.readFile(pieceUri), pieceUri.fsPath);
+      parts.push(...parsed.timesteps);
+      if (parsed.warnings) warnings.push(...parsed.warnings);
+    }
+    const merged = mergeParsedTimesteps(parts);
+    return {
+      sourcePath: pvtuUri.fsPath,
+      format: 'pvtu',
+      solverHint: 'fenicsx',
+      warnings,
+      timesteps: [merged],
+    };
   }
 
   private getWebviewHtml(webview: vscode.Webview): string {

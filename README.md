@@ -1,17 +1,31 @@
+<p align="center">
+  <img src="media/icon.png" alt="FEM Workbench Logo" width="112" />
+</p>
+
 # FEM Workbench for VS Code
 
-**Multi-solver Finite Element Analysis (FEM) Workbench & interactive 3D VTK/VTU/VTP/MED/RMED/XDMF postprocessor directly inside VS Code — built for Code_Aster, FEniCSx (DOLFINx), and Remote SSH workflows.**
+**Multi-solver Finite Element Analysis (FEM) Workbench & interactive 3D VTK/VTU/VTP/PVTU/MED/RMED/XDMF postprocessor directly inside VS Code — built for Code_Aster, FEniCSx (DOLFINx), Gmsh, Abaqus, ANSYS, and Remote SSH workflows.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## Why FEM Workbench?
 
-Instead of switching constantly between VS Code, SSH terminals, and ParaView, **FEM Workbench** combines:
+Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaView, **FEM Workbench** combines:
 
-- **Zero-Python Fast MVP Viewer**: Opens `.vtu`, `.vtp`, `.vtk`, and `.pvd` directly in VS Code using a pure-TypeScript parser (with automatic outer-surface extraction for volumetric meshes and `vtkZLibDataCompressor` support) + hardware-accelerated **`vtk.js`** WebGL rendering.
-- **Standalone Python FEM Backend (`fem-workbench-core`)**: MIT-licensed Python library (`numpy` + `h5py`, with optional `meshio`/`pyvista`/`vtk`/`adios2`) handling Code_Aster `.med`/`.rmed` (including `NOEU`, `ELNO`, and `ELGA` Gauss-point metadata), FEniCSx `.xdmf`/`.h5`, `.bp` ADIOS2 inspection, and smart `.npz` (`champs_fenics.npz`) validation.
-- **Remote SSH Native**: Extension Host and Python backend execute on your remote Linux/Ubuntu compute server while streaming compact 4-byte aligned binary buffers (`FWB1`) in chunks to the local VS Code Webview.
-- **Solver-Agnostic Architecture**: One shared postprocessor across **Code_Aster** and **FEniCSx (DOLFINx)** rather than duplicating viewers per solver.
+- **Zero-Python Fast MVP Viewer**: Opens `.vtu`, `.pvtu`, `.vtp`, `.vtk`, and `.pvd` directly in VS Code using a pure-TypeScript parser (supporting DOLFINx `VTK_LAGRANGE_*` elements, automatic outer-surface extraction, and `vtkZLibDataCompressor`) + hardware-accelerated **`vtk.js`** WebGL rendering.
+- **Standalone Python FEM Backend (`fem-workbench-core`)**: MIT-licensed Python library (`numpy` + lazy `h5py`, with optional `gmsh`/`meshio`/`pyvista`/`vtk`/`adios2`) handling Code_Aster `.med`/`.rmed` (including `NOEU`, `NOE.<TYPE>` `ELNO`, `MAI.<TYPE>` `ELGA` Gauss-point clouds, and `MED_NO_PROFILE_INTERNAL` profiles), FEniCSx `.pvd`/`.pvtu`/`.xdmf`, `.bp` ADIOS2 inspection, Abaqus `.inp`, ANSYS `.cdb`, and smart `.npz` (`champs_fenics.npz`) validation.
+- **Remote SSH Native**: Extension Host and Python backend execute on your remote Linux/Ubuntu compute server while streaming compact 4-byte aligned binary buffers (`FWB1`/`FWBZ` zlib-compressed) in chunks to the local VS Code Webview.
+- **Solver-Agnostic Architecture**: One shared postprocessor across **Code_Aster**, **FEniCSx (DOLFINx)**, and **Gmsh** rather than duplicating viewers per solver.
+
+---
+
+## Screenshots
+
+| ParaView-Style VTU Postprocessing (`DEPL` + `SIGM_VonMises` + Plot Over Line) | Gmsh Desktop Studio (`gmsh_pipe_flange.py` + `Quality_SICN` + CAD Inspector) |
+|---|---|
+| ![VTU Postprocessing](media/screenshots/vtu_postproc.png) | ![Gmsh Desktop Studio](media/screenshots/gmsh_studio.png) |
+| **Abaqus `.inp` Assembly Pre-Check (2 Instances + `*BOUNDARY` / `*CLOAD` 3D Markers)** | **Synchronized Split Compare A/B + Top-25 Extremes SpreadSheet View** |
+| ![Abaqus Precheck](media/screenshots/abaqus_precheck.png) | ![Split Compare](media/screenshots/split_compare.png) |
 
 ---
 
@@ -75,7 +89,7 @@ Instead of switching constantly between VS Code, SSH terminals, and ParaView, **
 
 | Format | Backend | Capabilities |
 |---|---|---|
-| `.vtu` | Pure TS & Python | Unstructured grids (Tet, Hex, Wedge, Pyramid, Quadratic), outer skin extraction, ASCII / Base64 / Appended + Zlib, Point & Cell fields, auto Von Mises |
+| `.vtu`, `.pvtu` | Pure TS & Python | Unstructured grids (Tet, Hex, Wedge, Pyramid, Quadratic, DOLFINx Lagrange `68..81`, MPI `.pvtu` pieces), outer skin extraction, ASCII / Base64 / Appended + Zlib, Point & Cell fields, auto Von Mises |
 | `.vtp` | Pure TS & Python | Surface polydata meshes & scalar/vector fields |
 | `.vtk` | Pure TS & Python | Legacy ASCII (and binary via Python) PolyData & UnstructuredGrid |
 | `.pvd` | Pure TS & Python | Multi-timestep ParaView collections with animation bar |
@@ -161,8 +175,31 @@ PYTHONPATH=python python3 -m pytest python/tests -v
 npm run test:e2e
 npm run test:vscode
 python3 scripts/verify_capability_matrix.py
-python3 scripts/benchmark_large_mesh.py --dims 100 100 50
+python3 scripts/benchmark_large_mesh.py --all
+```
 
+### Measured Benchmarks (`scripts/benchmark_large_mesh.py --all`, macOS arm64)
+
+| Benchmark Case | Workload | Elapsed | Key Output |
+|---|---|---|---|
+| `.vtu` (`cantilever_beam.vtu`) | 425 pts, 256 hex, 288 skin | `0.0024 s` | Skin + `DEPL` + `SIGM_VonMises` |
+| `.vtp` (`pressure_vessel.vtp`) | 544 pts, 512 surface | `0.0013 s` | Surface polydata + scalars |
+| `.vtk` (`modal_plate.vtk`) | 117 pts, 96 surface | `0.0005 s` | Modal shape + scalars |
+| `.inp` (`abaqus_bracket.inp`) | 2 instances, 24 pts | `0.0012 s` | `ELSET`, `NSET`, `*BOUNDARY`/`*CLOAD` |
+| `.cdb` (`ansys_beam.cdb`) | 8 pts, 1 hex | `0.0006 s` | `NBLOCK`/`EBLOCK`/`CMBLOCK` |
+| Marching-Tetrahedra Slice | 256 hex beam @ `x = 1.0` | `0.0011 s` | `80` solid slice polygons |
+| Live `gmsh` 3D (`pipe_flange`) | Dense 13,141 tet4 | `0.4191 s` | `2,343` pts, `600` surface tris |
+| Synthetic `.rmed` (`8k` tets) | 8,003 pts, `NOEU`+`ELGA` | `0.0231 s` | Multi-step HDF5 + Gauss cloud |
+| Scaling (`50x50x40`) | 100,000 hexes (`13,000` skin) | `0.3661 s` skin | FWBZ `0.333 MB` (`8.07x` ratio) |
+| Scaling (`100x100x50`) | 500,000 hexes (`40,000` skin) | `2.0468 s` skin | FWBZ `1.786 MB` (`7.09x` ratio) |
+| Scaling (`100x100x100`) | **1,000,000 hexes** (`60,000` skin) | `4.6272 s` skin | FWB1 `0.0328 s` (`24.727 MB`) → FWBZ `0.3972 s` (**`3.424 MB`**, **`7.22x`**) |
+
+### Verified Against Live Solvers
+- **FEniCSx `0.11.0`** (`conda` `fem-dolfinx`): Verified single-rank and 2-rank MPI (`mpirun -np 2`) elasticity solve (`fenicsx_demo.py`), `.pvd`/`.pvtu` piece merging, `VTK_LAGRANGE_HEXAHEDRON` (`72`) skinning, `DEPL` extraction, volumetric slice, and `.vtu` export.
+- **Code_Aster `18.2.1`** (`local/code-aster:latest` Docker `run_aster`): Verified `DIAGNOSTIC JOB : OK` (`MECA_STATIQUE` + `CALC_CHAMP` `SIGM_ELNO`/`SIGM_ELGA`/`SIEQ_NOEU`/`SIEQ_ELGA`), real `.rmed` `MED_NO_PROFILE_INTERNAL` & `NOE.TE4` reading, slice, `.vtu` conversion, and live extraction of **270 commands** from `code_aster.Cata.Commands`.
+- **Gmsh `5.0.0`**: Verified live Python `gmsh` + `.geo` meshing, quality metrics (`Quality_SICN`), CAD topology overlays, and `.med` `ILC=0` + `/FAS` group parsing.
+
+```bash
 # Package VSIX for local install or Marketplace release
 npm run build
 npx @vscode/vsce package
@@ -172,7 +209,7 @@ npx @vscode/vsce package
 
 ## Publishing to GitHub & VS Code Marketplace
 
-1. Update `publisher` and `repository.url` in `package.json` to match your Marketplace Publisher ID and GitHub repository.
+1. Update `publisher` in `package.json` to match your Marketplace Publisher ID (`repository.url` is already configured for `git@github.com:dautuan88/fem_-workbench.git`).
 2. Push to a public GitHub repository:
    ```bash
    git remote add origin git@github.com:dautuan88/fem_-workbench.git

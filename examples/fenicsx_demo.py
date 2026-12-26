@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import numpy as np
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -46,7 +47,13 @@ def main() -> None:
     a = ufl.inner(sigma(u), epsilon(v)) * ufl.dx
     L = ufl.dot(f, v) * ufl.dx
 
-    problem = LinearProblem(a, L, bcs=[bc], petsc_options={"ksp_type": "cg", "pc_type": "hypre"})
+    lp_kwargs: dict[str, object] = {
+        "bcs": [bc],
+        "petsc_options": {"ksp_type": "cg", "pc_type": "hypre"},
+    }
+    if "petsc_options_prefix" in inspect.signature(LinearProblem.__init__).parameters:
+        lp_kwargs["petsc_options_prefix"] = "beam_"
+    problem = LinearProblem(a, L, **lp_kwargs)
     uh = problem.solve()
     uh.name = "DEPL"
 

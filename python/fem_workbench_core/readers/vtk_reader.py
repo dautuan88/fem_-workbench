@@ -768,12 +768,149 @@ def _from_meshio(mesh: Any, path: Path, fmt: str) -> FemDataset:
     return FemDataset(source_path=str(path), format_name=fmt, solver_hint="vtk", timesteps=[ts])
 
 
+def _offset_vtk_cells(arr: np.ndarray, offset: int) -> np.ndarray:
+    """Shift vertex indices inside flat VTK cell array `[n, v0..vn-1, ...]` by `offset`."""
+    if arr.size == 0 or offset == 0:
+        return arr
+    out = arr.copy()
+    idx = 0
+    while idx < len(out):
+        n = int(out[idx])
+        if idx + 1 + n > len(out):
+            break
+        out[idx + 1 : idx + 1 + n] += offset
+        idx += 1 + n
+    return out
+
+
+def read_pvtu(path: str | Path) -> FemDataset:
+    """Read parallel VTK UnstructuredGrid (.pvtu) referencing one or more MPI rank .vtu pieces."""
+    p = Path(path)
+    root = ET.fromstring(p.read_text(encoding="utf-8", errors="replace"))
+    grid = root.find(".//PUnstructuredGrid")
+    if grid is None:
+        raise ValueError(f"Missing <PUnstructuredGrid> in {p}")
+    pieces = [elem.attrib.get("Source", "") for elem in grid.findall("Piece") if elem.attrib.get("Source")]
+    if not pieces:
+        raise ValueError(f"No <Piece Source=.../> entries found in {p}")
+
+    sub_datasets: list[FemDataset] = []
+    warnings: list[str] = []
+    for rel in pieces:
+        target = (p.parent / rel).resolve()
+        if not target.exists():
+            warnings.append(f"Missing PVTU piece file: {target}")
+            continue
+        sub = read_vtk_file(target)
+        sub_datasets.append(sub)
+        warnings.extend(sub.warnings)
+
+    if not sub_datasets:
+        raise FileNotFoundError(f"None of the .vtu piece files referenced by {p} could be found")
+    if len(sub_datasets) == 1:
+        sub_datasets[0].source_path = str(p)
+        sub_datasets[0].format_name = "pvtu"
+        sub_datasets[0].warnings = list(dict.fromkeys(warnings))
+        return sub_datasets[0]
+
+    pts_list: list[np.ndarray] = []
+    polys_list: list[np.ndarray] = []
+    lines_list: list[np.ndarray] = []
+    vol_pts_list: list[np.ndarray] = []
+    vol_conn_list: list[np.ndarray] = []
+    vol_types_list: list[np.ndarray] = []
+    vol_offsets_list: list[np.ndarray] = []
+    summary: dict[str, int] = {}
+    num_vol = 0
+    num_surf = 0
+    pt_offset = 0
+    conn_offset = 0
+
+    common_field_names = set(sub_datasets[0].timesteps[0].fields.keys())
+    for sd in sub_datasets[1:]:
+        common_field_names &= set(sd.timesteps[0].fields.keys())
+
+    field_chunks: dict[str, list[np.ndarray]] = {fn: [] for fn in common_field_names}
+    raw_vol_chunks: dict[str, list[np.ndarray]] = {}
+
+    for sd in sub_datasets:
+        ts = sd.timesteps[0]
+        pts_list.append(ts.points)
+        polys_list.append(_offset_vtk_cells(ts.polys, pt_offset))
+        lines_list.append(_offset_vtk_cells(ts.lines, pt_offset))
+        if ts.volume_points is not None and ts.volume_connectivity is not None and ts.volume_cell_types is not None:
+            vol_pts_list.append(ts.volume_points)
+            vol_conn_list.append(ts.volume_connectivity + pt_offset)
+            vol_types_list.append(ts.volume_cell_types)
+            if ts.volume_offsets is not None:
+                vol_offsets_list.append(ts.volume_offsets + conn_offset)
+                conn_offset += len(ts.volume_connectivity)
+        for k, v in ts.cell_types_summary.items():
+            summary[k] = summary.get(k, 0) + v
+        num_vol += ts.num_volume_cells
+        num_surf += ts.num_surface_cells
+        for fn in common_field_names:
+            field_chunks[fn].append(ts.fields[fn].data)
+        for fn, rarr in ts.raw_volume_cell_fields.items():
+            raw_vol_chunks.setdefault(fn, []).append(rarr)
+        pt_offset += ts.num_points
+
+    merged_fields: dict[str, FemField] = {}
+    ts0_ref = sub_datasets[0].timesteps[0]
+    for fn, chunks in field_chunks.items():
+        if len(chunks) != len(sub_datasets):
+            continue
+        ref = ts0_ref.fields[fn]
+        merged_fields[fn] = FemField(
+            name=ref.name,
+            association=ref.association,
+            data=np.concatenate(chunks, axis=0),
+            component_names=ref.component_names,
+            unit=ref.unit,
+            provenance=ref.provenance,
+            source_name=ref.source_name,
+        )
+
+    merged_raw_vol = {
+        fn: np.concatenate(chunks, axis=0)
+        for fn, chunks in raw_vol_chunks.items()
+        if len(chunks) == len(sub_datasets)
+    }
+
+    ts_merged = FemTimeStep(
+        step_index=0,
+        time_value=0.0,
+        label="Step 0",
+        points=np.vstack(pts_list) if pts_list else np.zeros((0, 3), dtype=np.float32),
+        polys=np.concatenate(polys_list) if polys_list else np.zeros((0,), dtype=np.uint32),
+        lines=np.concatenate(lines_list) if lines_list else np.zeros((0,), dtype=np.uint32),
+        fields=merged_fields,
+        num_volume_cells=num_vol,
+        num_surface_cells=num_surf,
+        cell_types_summary=summary,
+        volume_points=np.vstack(vol_pts_list) if vol_pts_list else None,
+        volume_connectivity=np.concatenate(vol_conn_list) if vol_conn_list else None,
+        volume_cell_types=np.concatenate(vol_types_list) if vol_types_list else None,
+        volume_offsets=np.concatenate(vol_offsets_list) if vol_offsets_list else None,
+        raw_volume_cell_fields=merged_raw_vol,
+    )
+    return FemDataset(
+        source_path=str(p),
+        format_name="pvtu",
+        solver_hint="fenicsx",
+        timesteps=[ts_merged],
+        warnings=list(dict.fromkeys(warnings)),
+    )
+
+
 def read_vtk_file(path: str | Path) -> FemDataset:
-    """Dispatch .vtu, .vtp, or .vtk files."""
+    """Dispatch .vtu, .vtp, .pvtu, or .vtk files."""
     p = Path(path)
     ext = p.suffix.lower()
     if ext in (".vtu", ".vtp"):
         return read_vtk_xml(p)
+    if ext == ".pvtu":
+        return read_pvtu(p)
     if ext == ".vtk":
         return read_legacy_vtk(p)
     raise ValueError(f"Unsupported VTK extension: {ext}")

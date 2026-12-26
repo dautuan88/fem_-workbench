@@ -28,6 +28,20 @@ const VTK_CELL_NAMES: Record<number, string> = {
   25: 'VTK_QUADRATIC_HEXAHEDRON',
   26: 'VTK_QUADRATIC_WEDGE',
   27: 'VTK_QUADRATIC_PYRAMID',
+  68: 'VTK_LAGRANGE_CURVE',
+  69: 'VTK_LAGRANGE_TRIANGLE',
+  70: 'VTK_LAGRANGE_QUADRILATERAL',
+  71: 'VTK_LAGRANGE_TETRAHEDRON',
+  72: 'VTK_LAGRANGE_HEXAHEDRON',
+  73: 'VTK_LAGRANGE_WEDGE',
+  74: 'VTK_LAGRANGE_PYRAMID',
+  75: 'VTK_BEZIER_CURVE',
+  76: 'VTK_BEZIER_TRIANGLE',
+  77: 'VTK_BEZIER_QUADRILATERAL',
+  78: 'VTK_BEZIER_TETRAHEDRON',
+  79: 'VTK_BEZIER_HEXAHEDRON',
+  80: 'VTK_BEZIER_WEDGE',
+  81: 'VTK_BEZIER_PYRAMID',
 };
 
 const VOLUME_CELL_FACES: Record<number, number[][]> = {
@@ -77,6 +91,20 @@ const QUADRATIC_TO_LINEAR: Record<number, number> = {
   25: 12,
   26: 13,
   27: 14,
+  68: 3,
+  69: 5,
+  70: 9,
+  71: 10,
+  72: 12,
+  73: 13,
+  74: 14,
+  75: 3,
+  76: 5,
+  77: 9,
+  78: 10,
+  79: 12,
+  80: 13,
+  81: 14,
 };
 
 export type TensorOrdering = 'auto' | 'code_aster' | 'vtk' | 'voigt' | 'full9';
@@ -1027,6 +1055,90 @@ export function parseLegacyVtk(raw: Uint8Array, sourcePath: string): ParsedDatas
         fields: remappedFields,
       },
     ],
+  };
+}
+
+function shiftPolyCellIndices(arr: Uint32Array, offset: number): Uint32Array {
+  if (arr.length === 0 || offset === 0) return arr;
+  const out = new Uint32Array(arr);
+  let i = 0;
+  while (i < out.length) {
+    const n = out[i];
+    if (i + 1 + n > out.length) break;
+    for (let k = 0; k < n; k++) out[i + 1 + k] += offset;
+    i += 1 + n;
+  }
+  return out;
+}
+
+export function mergeParsedTimesteps(parts: ParsedTimestepInput[]): ParsedTimestepInput {
+  if (parts.length === 0) {
+    throw new Error('Cannot merge zero timestep parts');
+  }
+  if (parts.length === 1) return parts[0];
+
+  let totalPtsFloats = 0;
+  let totalPolys = 0;
+  let totalLines = 0;
+  let numVolumeCells = 0;
+  let numSurfaceCells = 0;
+  const summary: Record<string, number> = {};
+  for (const p of parts) {
+    totalPtsFloats += p.points.length;
+    totalPolys += p.polys.length;
+    totalLines += p.lines.length;
+    numVolumeCells += p.numVolumeCells;
+    numSurfaceCells += p.numSurfaceCells;
+    for (const [k, v] of Object.entries(p.cellTypesSummary)) {
+      summary[k] = (summary[k] ?? 0) + v;
+    }
+  }
+
+  const points = new Float32Array(totalPtsFloats);
+  const polys = new Uint32Array(totalPolys);
+  const lines = new Uint32Array(totalLines);
+  let ptFloatCursor = 0;
+  let ptIdxOffset = 0;
+  let polyCursor = 0;
+  let lineCursor = 0;
+
+  for (const p of parts) {
+    points.set(p.points, ptFloatCursor);
+    const shiftedPolys = shiftPolyCellIndices(p.polys, ptIdxOffset);
+    polys.set(shiftedPolys, polyCursor);
+    const shiftedLines = shiftPolyCellIndices(p.lines, ptIdxOffset);
+    lines.set(shiftedLines, lineCursor);
+    ptFloatCursor += p.points.length;
+    ptIdxOffset += Math.floor(p.points.length / 3);
+    polyCursor += p.polys.length;
+    lineCursor += p.lines.length;
+  }
+
+  const commonNames = parts[0].fields
+    .map((f) => f.name)
+    .filter((name) => parts.every((p) => p.fields.some((f) => f.name === name)));
+
+  const mergedFields: ParsedFieldInput[] = commonNames.map((name) => {
+    const refs = parts.map((p) => p.fields.find((f) => f.name === name)!);
+    const totalLen = refs.reduce((acc, r) => acc + r.data.length, 0);
+    const data = new Float32Array(totalLen);
+    let cursor = 0;
+    for (const r of refs) {
+      data.set(r.data, cursor);
+      cursor += r.data.length;
+    }
+    return { ...refs[0], data };
+  });
+
+  return {
+    ...parts[0],
+    points,
+    polys,
+    lines,
+    numVolumeCells,
+    numSurfaceCells,
+    cellTypesSummary: summary,
+    fields: mergedFields,
   };
 }
 
