@@ -120,7 +120,7 @@ async function run() {
     activeText.includes('FEM Workbench — Environment, Solver & Offline Visualizer Guide'),
     'Expected Setup Guide Markdown tab to open'
   );
-  assert.ok(activeText.includes('Pure-TS 3D Viewer'), 'Expected Zero-Python viewer documentation in guide');
+  assert.ok(activeText.includes('Zero-Python 3D Viewer'), 'Expected Zero-Python viewer documentation in guide');
 
   const cfg = vscode.workspace.getConfiguration('femWorkbench');
   const prevMode = cfg.get('operatingMode', 'auto');
@@ -149,6 +149,37 @@ async function run() {
       )
     );
     assert.equal(openedPvtu, true, 'Expected parallel_test.pvtu CustomEditor tab to open');
+
+    // Verify Zero-Python .med reader opens cleanly with backendMode = typescript-only (no Python needed)
+    await cfg.update('backendMode', 'typescript-only', vscode.ConfigurationTarget.Global);
+    const { File: H5TestFile, ready: h5Ready } = await import('h5wasm');
+    const h5Mod = await h5Ready;
+    const tmpH5Mem = `/ext_host_${Date.now()}.med`;
+    let medBuf;
+    try {
+      const hf = new H5TestFile(tmpH5Mem, 'w');
+      const noe = hf.create_group('ENS_MAA').create_group('MESH').create_group('NOE');
+      const coo = noe.create_dataset({ name: 'COO', data: new Float64Array([0, 1, 0, 0, 0, 1, 0, 0, 0]), dtype: '<f8' });
+      coo.create_attribute('ILC', 1, null, '<i4');
+      coo.create_attribute('NBR', 3, null, '<i4');
+      const tr = hf.get('ENS_MAA/MESH').create_group('MAI').create_group('TR3');
+      tr.create_dataset({ name: 'NOD', data: new Int32Array([1, 2, 3]), dtype: '<i4' }).create_attribute('ILC', 0, null, '<i4');
+      hf.close();
+      medBuf = h5Mod.FS.readFile(tmpH5Mem);
+    } finally {
+      try { h5Mod.FS.unlink(tmpH5Mem); } catch {}
+    }
+    const zeroPyMedPath = path.join(tmpPvtuDir, 'zero_py_host.med');
+    await fs.writeFile(zeroPyMedPath, medBuf);
+    try {
+      await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(zeroPyMedPath), 'femWorkbench.viewer');
+      const openedMed = await waitFor(() =>
+        vscode.window.tabGroups.all.some((g) => g.tabs.some((t) => (t.label || '').includes('zero_py_host.med')))
+      );
+      assert.equal(openedMed, true, 'Expected Zero-Python zero_py_host.med CustomEditor tab to open');
+    } finally {
+      await cfg.update('backendMode', undefined, vscode.ConfigurationTarget.Global);
+    }
 
     // Verify 3-step .pvd lazy timeseries CustomEditor opens cleanly with real .vtu pieces
     await fs.writeFile(path.join(tmpPvtuDir, 'step1.vtu'), pieceVtu, 'utf8');

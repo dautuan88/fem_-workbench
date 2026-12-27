@@ -145,6 +145,52 @@ export function encodeFwb1(dataset: ParsedDatasetInput): Uint8Array {
       };
     });
 
+    let encodedMeta: Record<string, unknown> = ts.metadata ? { ...ts.metadata } : {};
+    const rawClouds = encodedMeta.elgaClouds as
+      | Record<
+          string,
+          {
+            label?: string;
+            nga?: number;
+            numPoints?: number;
+            points?: Float32Array | number[];
+            values?: Float32Array | number[];
+            pointsBuffer?: FwbBufferRef;
+            valuesBuffer?: FwbBufferRef;
+          }
+        >
+      | undefined;
+    if (rawClouds && typeof rawClouds === 'object') {
+      const binClouds: Record<string, Record<string, unknown>> = {};
+      for (const [k, cloud] of Object.entries(rawClouds)) {
+        if (!cloud || typeof cloud !== 'object') continue;
+        const ptsArr =
+          cloud.points instanceof Float32Array
+            ? cloud.points
+            : Array.isArray(cloud.points)
+              ? Float32Array.from(cloud.points)
+              : null;
+        const valsArr =
+          cloud.values instanceof Float32Array
+            ? cloud.values
+            : Array.isArray(cloud.values)
+              ? Float32Array.from(cloud.values)
+              : null;
+        if (ptsArr && valsArr) {
+          binClouds[k] = {
+            label: cloud.label ?? k,
+            nga: cloud.nga ?? 1,
+            numPoints: cloud.numPoints ?? Math.floor(ptsArr.length / 3),
+            pointsBuffer: appendTyped(ptsArr, 'float32'),
+            valuesBuffer: appendTyped(valsArr, 'float32'),
+          };
+        } else {
+          binClouds[k] = cloud as Record<string, unknown>;
+        }
+      }
+      encodedMeta = { ...encodedMeta, elgaClouds: binClouds };
+    }
+
     return {
       index: ts.index,
       timeValue: ts.timeValue,
@@ -158,7 +204,7 @@ export function encodeFwb1(dataset: ParsedDatasetInput): Uint8Array {
       polysBuffer,
       linesBuffer,
       fields: fieldsMeta,
-      metadata: ts.metadata ?? {},
+      metadata: encodedMeta,
     };
   });
 

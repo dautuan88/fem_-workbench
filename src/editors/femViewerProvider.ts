@@ -4,10 +4,18 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { encodeFwb1 } from '../parsers/fwbCodec.js';
+import { parseAnsysCdbText, parseAbaqusInpText } from '../parsers/inpCdbParser.js';
+import { parseMedRmedBuffer } from '../parsers/medParser.js';
+import { parseGmshMshBuffer } from '../parsers/mshParser.js';
+import { buildProprietaryOfflineError } from '../parsers/proprietaryHandler.js';
 import { parsePvdEntries, parsePvtuPieces } from '../parsers/pvdParser.js';
 import { mergeParsedGroups, mergeParsedTimesteps, parseVtkFileBuffer } from '../parsers/vtkParser.js';
+import { parseXdmfBuffer } from '../parsers/xdmfParser.js';
 import { EnvironmentOnboardingManager } from '../solvers/environmentOnboarding.js';
-import { normalizeVtkRelativePath } from '../solvers/onboardingHelpers.js';
+import {
+  normalizeVtkRelativePath,
+  shouldFallbackToZeroPythonMed,
+} from '../solvers/onboardingHelpers.js';
 import {
   FwbGroupMeta,
   GmshRemeshOptions,
@@ -923,27 +931,28 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       // Stat optional
     }
 
-    const pythonOnlyExts = new Set([
-      '.med',
-      '.rmed',
-      '.xdmf',
-      '.xmf',
+    // Pre-existing readable meshes & results default to Zero-Python FIRST; Python is reserved for meshing scripts, solvers, .bp/.npz, or solid slice.
+    const pythonScriptOrComputeExts = new Set([
       '.bp',
       '.npz',
-      '.msh',
       '.geo',
       '.brep',
       '.step',
       '.stp',
       '.iges',
       '.igs',
+      '.py',
+    ]);
+    const zeroPythonExtendedExts = new Set([
+      '.med',
+      '.rmed',
+      '.msh',
       '.inp',
       '.cdb',
-      '.dat',
-      '.odb',
-      '.rst',
-      '.rth',
+      '.xdmf',
+      '.xmf',
     ]);
+    const proprietaryExts = new Set(['.odb', '.rst', '.rth', '.rmg', '.rfl']);
     const operatingMode = cfg.get<string>('operatingMode', 'auto');
     if (operatingMode === 'visualizer-only' && ext === '.py') {
       throw new Error(
@@ -951,14 +960,112 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       );
     }
 
+    if (proprietaryExts.has(ext)) {
+      if (backendMode === 'typescript-only' || operatingMode === 'visualizer-only') {
+        const diag = await buildProprietaryOfflineError(
+          uri.fsPath,
+          cfg.get<string>('abaqusPath', '')
+        );
+        throw new Error(
+          diag.errorMessage ||
+            `[${ext}] Vendor runtime disabled in ${operatingMode === 'visualizer-only' ? 'visualizer-only' : 'typescript-only'} mode.`
+        );
+      }
+      const diag = await buildProprietaryOfflineError(
+        uri.fsPath,
+        cfg.get<string>('abaqusPath', '')
+      );
+      if (!diag.canInvokePythonBridge) {
+        throw new Error(diag.errorMessage);
+      }
+      await this.postMsg(panel, {
+        type: 'status',
+        message: `Running vendor bridge for ${path.basename(uri.fsPath)}...`,
+        cancellable: true,
+      });
+      const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token);
+      return res.bytes;
+    }
+
+    const runZeroPythonExtended = async (): Promise<Uint8Array> => {
+      const fileName = path.basename(uri.fsPath);
+      if (ext === '.med' || ext === '.rmed') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Reading ${fileName} (Zero-Python WASM HDF5)...`,
+          cancellable: true,
+        });
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        return encodeFwb1(await parseMedRmedBuffer(rawBytes, uri.fsPath));
+      }
+      if (ext === '.msh') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Reading ${fileName} (Zero-Python Gmsh parser)...`,
+          cancellable: true,
+        });
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        return encodeFwb1(parseGmshMshBuffer(rawBytes, uri.fsPath));
+      }
+      if (ext === '.inp') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Reading ${fileName} (Zero-Python Abaqus parser)...`,
+          cancellable: true,
+        });
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        const text = new TextDecoder('utf-8').decode(rawBytes);
+        const parsed = await parseAbaqusInpText(text, uri.fsPath, async (targetPath) => {
+          try {
+            const bytes = await vscode.workspace.fs.readFile(vscode.Uri.file(targetPath));
+            return new TextDecoder('utf-8').decode(bytes);
+          } catch {
+            return null;
+          }
+        });
+        return encodeFwb1(parsed);
+      }
+      if (ext === '.cdb') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Reading ${fileName} (Zero-Python ANSYS parser)...`,
+          cancellable: true,
+        });
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        const text = new TextDecoder('utf-8').decode(rawBytes);
+        return encodeFwb1(parseAnsysCdbText(text, uri.fsPath));
+      }
+      // .xdmf / .xmf
+      await this.postMsg(panel, {
+        type: 'status',
+        message: `Reading ${fileName} (Zero-Python XDMF/HDF5 parser)...`,
+        cancellable: true,
+      });
+      const xdmfBytes = await vscode.workspace.fs.readFile(uri);
+      const baseDir = vscode.Uri.file(path.dirname(uri.fsPath));
+      const parsedXdmf = await parseXdmfBuffer(xdmfBytes, uri.fsPath, async (relH5) => {
+        const targetUri = vscode.Uri.joinPath(baseDir, normalizeVtkRelativePath(relH5));
+        return vscode.workspace.fs.readFile(targetUri);
+      });
+      return encodeFwb1(parsedXdmf);
+    };
+
+    const preferPython =
+      operatingMode !== 'visualizer-only' &&
+      backendMode === 'python-preferred' &&
+      fileSizeMB >= 0;
+
+    if (zeroPythonExtendedExts.has(ext) && !preferPython) {
+      return runZeroPythonExtended();
+    }
+
     const usePython =
-      pythonOnlyExts.has(ext) ||
-      ext === '.py' ||
-      (operatingMode !== 'visualizer-only' && backendMode === 'python-preferred') ||
+      pythonScriptOrComputeExts.has(ext) ||
+      preferPython ||
       (operatingMode !== 'visualizer-only' && backendMode === 'auto' && fileSizeMB > maxDirectMB);
 
     if (usePython) {
-      if (backendMode === 'typescript-only' && (pythonOnlyExts.has(ext) || ext === '.py')) {
+      if (backendMode === 'typescript-only' && pythonScriptOrComputeExts.has(ext)) {
         throw new Error(
           `Format '${ext}' requires the Python FEM backend, but femWorkbench.backendMode is set to 'typescript-only'.`
         );
@@ -977,8 +1084,17 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         message: `Running Python FEM backend (fem-workbench-core) for ${path.basename(uri.fsPath)}...`,
         cancellable: true,
       });
-      const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token);
-      return res.bytes;
+      try {
+        const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token);
+        return res.bytes;
+      } catch (err: unknown) {
+        if (token?.isCancellationRequested) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (zeroPythonExtendedExts.has(ext) && shouldFallbackToZeroPythonMed(msg, '.rmed')) {
+          return runZeroPythonExtended();
+        }
+        throw err;
+      }
     }
 
     // Pure-TypeScript zero-Python path (ideal for MVP, offline, VTU/VTP/PVTU/VTK/PVD, Remote SSH)

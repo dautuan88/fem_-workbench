@@ -1,8 +1,8 @@
 {
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
-  "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and Python.",
-  "version": "0.1.12",
+  "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
+  "version": "0.2.0",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -57,14 +57,24 @@
     "languages": [
       {
         "id": "code-aster-comm",
-        "aliases": ["Code_Aster (.comm)", "code_aster"],
-        "extensions": [".comm"],
+        "aliases": [
+          "Code_Aster (.comm)",
+          "code_aster"
+        ],
+        "extensions": [
+          ".comm"
+        ],
         "configuration": "./media/comm-language-configuration.json"
       },
       {
         "id": "gmsh-geo",
-        "aliases": ["Gmsh Geometry (.geo)", "gmsh"],
-        "extensions": [".geo"],
+        "aliases": [
+          "Gmsh Geometry (.geo)",
+          "gmsh"
+        ],
+        "extensions": [
+          ".geo"
+        ],
         "configuration": "./media/geo-language-configuration.json"
       }
     ],
@@ -73,18 +83,42 @@
         "viewType": "femWorkbench.viewer",
         "displayName": "FEM 3D Viewer",
         "selector": [
-          { "filenamePattern": "*.vtu" },
-          { "filenamePattern": "*.pvtu" },
-          { "filenamePattern": "*.vtp" },
-          { "filenamePattern": "*.vtk" },
-          { "filenamePattern": "*.pvd" },
-          { "filenamePattern": "*.med" },
-          { "filenamePattern": "*.rmed" },
-          { "filenamePattern": "*.xdmf" },
-          { "filenamePattern": "*.xmf" },
-          { "filenamePattern": "*.msh" },
-          { "filenamePattern": "*.inp" },
-          { "filenamePattern": "*.cdb" }
+          {
+            "filenamePattern": "*.vtu"
+          },
+          {
+            "filenamePattern": "*.pvtu"
+          },
+          {
+            "filenamePattern": "*.vtp"
+          },
+          {
+            "filenamePattern": "*.vtk"
+          },
+          {
+            "filenamePattern": "*.pvd"
+          },
+          {
+            "filenamePattern": "*.med"
+          },
+          {
+            "filenamePattern": "*.rmed"
+          },
+          {
+            "filenamePattern": "*.xdmf"
+          },
+          {
+            "filenamePattern": "*.xmf"
+          },
+          {
+            "filenamePattern": "*.msh"
+          },
+          {
+            "filenamePattern": "*.inp"
+          },
+          {
+            "filenamePattern": "*.cdb"
+          }
         ],
         "priority": "default"
       },
@@ -92,7 +126,9 @@
         "viewType": "femWorkbench.exportForm",
         "displayName": "Code_Aster Study Form (.export)",
         "selector": [
-          { "filenamePattern": "*.export" }
+          {
+            "filenamePattern": "*.export"
+          }
         ],
         "priority": "default"
       },
@@ -100,11 +136,21 @@
         "viewType": "femWorkbench.npzViewer",
         "displayName": "FEM 3D Viewer (NPZ / CAD / Vendor Diag)",
         "selector": [
-          { "filenamePattern": "*.npz" },
-          { "filenamePattern": "*.geo" },
-          { "filenamePattern": "*.odb" },
-          { "filenamePattern": "*.rst" },
-          { "filenamePattern": "*.rth" }
+          {
+            "filenamePattern": "*.npz"
+          },
+          {
+            "filenamePattern": "*.geo"
+          },
+          {
+            "filenamePattern": "*.odb"
+          },
+          {
+            "filenamePattern": "*.rst"
+          },
+          {
+            "filenamePattern": "*.rth"
+          }
         ],
         "priority": "option"
       }
@@ -416,9 +462,12 @@
       "properties": {
         "femWorkbench.operatingMode": {
           "type": "string",
-          "enum": ["auto", "visualizer-only"],
+          "enum": [
+            "auto",
+            "visualizer-only"
+          ],
           "default": "auto",
-          "description": "auto: use Pure-TS viewer plus Python / Gmsh / FEniCSx / Code_Aster when installed; visualizer-only: suppress missing-solver prompts on restricted workstations while keeping VTK/PVD/VTU/PVTU/VTP & editors active."
+          "description": "auto: Zero-Python reading FIRST for all pre-existing meshes & results (.vtu/.pvtu/.vtp/.vtk/.pvd/.med/.rmed/.msh/.inp/.cdb/.xdmf), using Python only when generating meshes from scripts or running solver calculations; visualizer-only: suppress solver prompts completely."
         },
         "femWorkbench.pythonPath": {
           "type": "string",
@@ -427,7 +476,11 @@
         },
         "femWorkbench.backendMode": {
           "type": "string",
-          "enum": ["auto", "typescript-only", "python-preferred"],
+          "enum": [
+            "auto",
+            "typescript-only",
+            "python-preferred"
+          ],
           "default": "auto",
           "description": "auto: use fast TypeScript parser for VTU/VTP/VTK/PVD and Python backend for MED/RMED/XDMF/BP/NPZ or huge meshes; typescript-only: never invoke Python for viewing; python-preferred: always delegate to Python backend when available."
         },
@@ -496,7 +549,8 @@
     "package": "npx @vscode/vsce package"
   },
   "dependencies": {
-    "@kitware/vtk.js": "^38.3.3"
+    "@kitware/vtk.js": "^38.3.3",
+    "h5wasm": "^0.11.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

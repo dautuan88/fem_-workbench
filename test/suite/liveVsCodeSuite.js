@@ -702,23 +702,20 @@ exports.run = async () => {
   assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, `extremes_${tblField}.csv`)), 5000), true, `Expected Top-25 Table CSV export (extremes_${tblField}.csv) on disk`);
 
   await vtuCdp.evalJs(`document.getElementById('btn-load-view')?.click();`);
-  await waitForQuickInput(wbCdp, '', 8000);
+  await waitForQuickInput(wbCdp, 'Load FEM View Bookmark', 8000);
+  await waitUntil(() => wbCdp.evalJs(`(() => { const v = document.querySelector('.quick-input-widget input')?.value || ''; return v.endsWith('/') || v.endsWith('\\\\'); })()`), 4000);
   await wbCdp.evalJs('document.querySelector(".quick-input-widget input")?.focus()');
   await wbCdp.call('Input.insertText', { text: 'cantilever_beam.vtu.fwb-view.json' });
-  await new Promise((r) => setTimeout(r, 150));
+  await new Promise((r) => setTimeout(r, 200));
   await sendQuickInputKey(wbCdp);
-  await new Promise((r) => setTimeout(r, 250));
+  await waitUntil(() => wbCdp.evalJs(`(() => { const w = document.querySelector('.quick-input-widget'); return !w || getComputedStyle(w).display === 'none'; })()`), 5000);
 
   await vtuCdp.evalJs(`document.getElementById('btn-compare')?.click();`);
-  await waitForQuickInput(wbCdp, '', 8000);
-  await wbCdp.evalJs(`(() => {
-    const inp = document.querySelector('.quick-input-widget input');
-    if (inp) {
-      inp.focus();
-    }
-  })()`);
+  await waitForQuickInput(wbCdp, 'Select Secondary FEM File', 8000);
+  await waitUntil(() => wbCdp.evalJs(`(() => { const v = document.querySelector('.quick-input-widget input')?.value || ''; return v.endsWith('/') || v.endsWith('\\\\'); })()`), 4000);
+  await wbCdp.evalJs('document.querySelector(".quick-input-widget input")?.focus()');
   await wbCdp.call('Input.insertText', { text: 'cantilever_beam.vtu' });
-  await new Promise((r) => setTimeout(r, 150));
+  await new Promise((r) => setTimeout(r, 200));
   await sendQuickInputKey(wbCdp);
   const cmpVisible = await waitUntil(() => vtuCdp.evalJs(`!document.getElementById('compare-pane')?.classList.contains('hidden')`), 10000);
   assert.equal(cmpVisible, true, 'Expected Split Compare pane visible after picking secondary file');
@@ -1071,10 +1068,49 @@ exports.run = async () => {
     summary.stages.externalRmed = rmedMultiRes;
   }
 
+  if (LIVE_RMED_PATH && fs.existsSync(LIVE_RMED_PATH)) {
+    // 7d. Force Zero-Python (typescript-only) mode on real PIPE_V2 .rmed inside live Electron VS Code
+    const cfgZp = vscode.workspace.getConfiguration('femWorkbench');
+    const prevBackendMode = cfgZp.get('backendMode', 'auto');
+    try {
+      await cfgZp.update('backendMode', 'typescript-only', vscode.ConfigurationTarget.Global);
+      prevIds = await listIframeIds();
+      const zpCdp = await openNewWebviewTarget(prevIds, () =>
+        vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(LIVE_RMED_PATH), 'femWorkbench.viewer')
+      );
+      await waitForViewerReady(zpCdp, path.basename(LIVE_RMED_PATH), 30000);
+      const zpCheck = await zpCdp.evalJs(`(() => ({
+        stats: document.getElementById('lbl-stats')?.textContent || '',
+        fields: [...document.querySelectorAll('#sel-field option')].map(o => o.value),
+        groupsCount: document.querySelectorAll('#group-chips .fw-chip[data-group-key]').length,
+      }))()`);
+      assert.ok(zpCheck.stats.includes('12 826 pts') || zpCheck.stats.includes('12 826 pts') || zpCheck.stats.includes('12,826 pts'), `Expected compacted Zero-Python RMED to load 12 826 boundary pts, got: ${zpCheck.stats}`);
+      assert.ok(zpCheck.fields.includes('r_ep_pw_DEPL'), `Expected Zero-Python RMED field r_ep_pw_DEPL, got: ${JSON.stringify(zpCheck.fields)}`);
+      assert.equal(zpCheck.groupsCount, 27, `Expected 27 logical MED groups in Zero-Python RMED, got ${zpCheck.groupsCount}`);
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      zpCdp.ws.close();
+
+      // Also verify Zero-Python Abaqus .inp opens cleanly under typescript-only mode
+      prevIds = await listIframeIds();
+      const zpInpCdp = await openNewWebviewTarget(prevIds, () =>
+        vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(WS_DIR, 'abaqus_bracket.inp')), 'femWorkbench.viewer')
+      );
+      await waitForViewerReady(zpInpCdp, 'abaqus_bracket.inp', 15000);
+      const zpInpStats = await zpInpCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+      assert.ok(zpInpStats.includes('24 pts'), `Expected Zero-Python .inp stats to include 24 pts, got: ${zpInpStats}`);
+      zpInpCdp.ws.close();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+      summary.stages.zeroPythonRmed = { ...zpCheck, zpInpStats };
+    } finally {
+      await cfgZp.update('backendMode', prevBackendMode === 'auto' ? undefined : prevBackendMode, vscode.ConfigurationTarget.Global);
+    }
+  }
+
   // 8. Setup Guide, Environment Check, .comm Hover, .step CAD routing, & Converted Volumetric VTU
   await vscode.commands.executeCommand('femWorkbench.checkEnvironments');
   await vscode.commands.executeCommand('femWorkbench.openSetupGuide');
-  assert.ok((vscode.window.activeTextEditor?.document.getText() || '').includes('Pure-TS 3D Viewer'));
+  assert.ok((vscode.window.activeTextEditor?.document.getText() || '').includes('Zero-Python 3D Viewer'));
   const hoverCommUri = vscode.Uri.file(path.join(WS_DIR, 'code_aster_demo.comm'));
   const hoverCommDoc = await vscode.workspace.openTextDocument(hoverCommUri);
   await vscode.window.showTextDocument(hoverCommDoc);

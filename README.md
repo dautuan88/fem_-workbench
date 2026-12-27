@@ -26,7 +26,7 @@
 
 Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaView, **FEM Workbench** combines:
 
-- **Zero-Python Fast MVP Viewer**: Opens `.vtu`, `.pvtu`, `.vtp`, `.vtk`, and `.pvd` directly in VS Code using a pure-TypeScript parser (supporting DOLFINx `VTK_LAGRANGE_*` elements, automatic outer-surface extraction, and `vtkZLibDataCompressor`) + hardware-accelerated **`vtk.js`** WebGL rendering.
+- **Zero-Python First-Priority File Viewer**: Opens pre-existing meshes and simulation results **without Python** on Windows, macOS, Linux, and Remote SSH — covering VTK (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`), Code_Aster / Salome-Meca (`.med`, `.rmed` via lazy WebAssembly `libhdf5` including `NOEU`/`ELNO`/`ELGA` clouds, `FAS`/`GRO` groups & Von Mises), Gmsh (`.msh` v2/v4 ASCII & binary), Abaqus (`.inp` assemblies/sets/surfaces/`*BOUNDARY`/`*CLOAD`), ANSYS (`.cdb` NBLOCK/EBLOCK/CMBLOCK), FEniCSx (`.xdmf` + HDF5), plus honest offline `.odb`/`.rst`/`.rth` diagnostic cards with companion-file discovery. Python is reserved strictly for generating meshes from CAD/scripts (`.geo`, `.step`, `.py`), running Code_Aster/FEniCSx solvers, and optional volumetric solid slicing.
 - **Standalone Python FEM Backend (`fem-workbench-core`)**: MIT-licensed Python library (`numpy` + lazy `h5py`, with optional `gmsh`/`meshio`/`adios2`) handling Code_Aster `.med`/`.rmed` (including `NOEU`, `NOE.<TYPE>` `ELNO`, `MAI.<TYPE>` `ELGA` Gauss-point clouds, and `MED_NO_PROFILE_INTERNAL` profiles), FEniCSx `.pvd`/`.pvtu`/`.xdmf`, `.bp` ADIOS2 inspection, Abaqus `.inp`, ANSYS `.cdb`, and smart `.npz` (`champs_fenics.npz`) validation.
 - **Remote SSH Native**: Extension Host and Python backend execute on your remote Linux/Ubuntu compute server while streaming compact 4-byte aligned binary buffers (`FWB1`/`FWBZ` zlib-compressed) in chunks to the local VS Code Webview.
 - **Solver-Agnostic Architecture**: One shared postprocessor across **Code_Aster**, **FEniCSx (DOLFINx)**, and **Gmsh** rather than duplicating viewers per solver.
@@ -49,12 +49,12 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 
 ## Quick English User Guide (Inside VS Code)
 
-1. **Zero-Python Instant 3D Viewer**: Click any `.vtu`, `.pvtu`, `.vtp`, `.vtk`, or `.pvd` file in Explorer to open the WebGL viewer (`Surface + Edges`, `Wireframe`, `WarpByVector`, `Slice / Marching Tetrahedra`, `Threshold`, `3D Glyphs`, `Plot Over Line`, `Calculator`, `Save/Load View`, `PNG 2x Export`).
+1. **Zero-Python Instant 3D Viewer**: Click any pre-existing mesh or result file (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.med`, `.rmed`, `.msh`, `.inp`, `.cdb`, `.xdmf`) in Explorer to open the WebGL viewer (`Surface + Edges`, `Wireframe`, `WarpByVector`, `Clip / Planar Slice`, `Threshold`, `3D Glyphs`, `Plot Over Line`, `Calculator`, `Save/Load View`, `PNG 2x Export`) immediately with **zero Python installation**.
 2. **Mouse & ViewCube Controls**: Use **ParaView/VTK** (`Left-drag` Rotate, `Middle/Shift+Left` Pan, `Scroll` Zoom) or switch **Mouse Preset → Gmsh** (`Right-drag` Pan). Click any **ViewCube** face (`+X`, `-X`, `+Y`, `-Y`, `+Z`, `-Z`, `Iso [6]`) or press **`R`** / **`Reset View`** to snap camera.
 3. **Interactive Walkthrough**: Run **FEM Workbench: Open Quick Start Walkthrough (English)** to launch bundled demo models (`cantilever_beam.vtu`, `gmsh_pipe_flange.py`, `code_aster_demo.export`, `abaqus_bracket.inp`) in one click—even without an open workspace.
 4. **Environments & Solvers (Optional, Non-Invasive)**:
    - Restricted workstation without admin rights? Keep **Status Bar → `FEM: Visualizer Mode`** (`femWorkbench.operatingMode = "visualizer-only"`).
-   - Need `.med`/`.rmed`/`.xdmf`/`.inp`/`.cdb` or live `gmsh`: run **Setup Local Python & Gmsh (`.venv` — Opt-In)** or pick an existing Conda/venv via **Select FEM Python Environment**.
+   - Need live meshing from `.geo`/`.step`/`.py` scripts, Code_Aster/FEniCSx solver execution, or solid volumetric slicing: run **Setup Local Python & Gmsh (`.venv` — Opt-In)** or pick an existing Conda/venv via **Select FEM Python Environment**.
    - Run **FEniCSx (`Serial` / `MPI`)** and **Code_Aster (`.export` / Docker / `run_aster` / `cave`)** directly via right-click or the **FEM Project Explorer** sidebar.
 
 ---
@@ -68,9 +68,9 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 │  ├── FEM Project Explorer   (fem-workbench.json, meshes, studies, logs) │
 │  ├── FEniCSx Runner         (Conda/venv probe, single & MPI execution)  │
 │  ├── Code_Aster Runner      (.export runner, .mess -> Problems panel)   │
-│  ├── Pure-TS VTK Parser     (.vtu / .vtp / .vtk / .pvd -> FWB1 binary)  │
-│  └── Python Bridge          (fem_workbench_core for .med/.rmed/.xdmf/   │
-│                              .bp/.npz + VTU export)                     │
+│  ├── Zero-Python Readers    (.vtu/.pvd/.med/.rmed/.msh/.inp/.cdb/.xdmf) │
+│  └── Python Compute Bridge  (.geo/.step/.py meshing, solvers, .bp/.npz, │
+│                              solid volumetric slice & VTU export)       │
 └───────────────────────────────┬─────────────────────────────────────────┘
                                 │ Chunked Binary `FWB1` (postMessage)
                                 ▼
@@ -160,7 +160,7 @@ FEM Workbench never requires solvers on your local laptop and **never installs p
 
 | Component | Linux | macOS (Intel / ARM64) | Windows |
 |---|---|---|---|
-| **Pure-TS Viewer & Editors** (`.vtu`/`.pvtu`/`.vtp`/`.vtk`/`.pvd`) | Native | Native | Native |
+| **Zero-Python Viewer & Editors** (`.vtu`/`.pvtu`/`.vtp`/`.vtk`/`.pvd`/`.med`/`.rmed`/`.msh`/`.inp`/`.cdb`/`.xdmf`) | Native | Native | Native |
 | **Python Core (`numpy`, `h5py`) & `gmsh` wheel** | Native | Native | Native |
 | **FEniCSx (`dolfinx`)** | Native (`conda` / Docker) | Native (`conda-forge` / Docker) | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |
 | **Code_Aster (`run_aster`)** | Native (`Salome-Meca` / `conda-forge`) | Via **Docker** (`linux/amd64`) or **Remote SSH** | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |

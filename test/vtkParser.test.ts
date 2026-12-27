@@ -12,7 +12,12 @@ import {
   validateCodeAsterExport,
 } from '../src/parsers/exportParser.js';
 import { decodeFwb1, decodeFwbAny, encodeFwb1 } from '../src/parsers/fwbCodec.js';
+import { parseAbaqusInpText, parseAnsysCdbText } from '../src/parsers/inpCdbParser.js';
+import { decodeMedNames, parseMedRmedBuffer } from '../src/parsers/medParser.js';
+import { parseGmshMshBuffer } from '../src/parsers/mshParser.js';
+import { buildProprietaryOfflineError } from '../src/parsers/proprietaryHandler.js';
 import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
+import { parseXdmfBuffer } from '../src/parsers/xdmfParser.js';
 import {
   computeVonMisesFromBuffer,
   extractSurfaceAndWireframe,
@@ -51,6 +56,7 @@ import {
   normalizeVtkRelativePath,
   resolveDefaultDockerPlatform,
   resolveMpiExecutable,
+  shouldFallbackToZeroPythonMed,
   summarizeOperatingStatus,
 } from '../src/solvers/onboardingHelpers.js';
 import {
@@ -1062,4 +1068,319 @@ test('REX v0.1.12: IGES/IGS detection in isGmshDatasetHeader and vtkPolyData cel
   assert.equal(mapPolyDataCellToPolyIndex(159, 0, 160), -1);
   assert.equal(mapPolyDataCellToPolyIndex(5, 2, 3), 0);
   assert.equal(mapPolyDataCellToPolyIndex(-1, 0, 0), -1);
+});
+
+test('Zero-Python MED/RMED WASM reader parses mesh, FAS groups, NOEU/ELNO/ELGA fields, Von Mises, and fallback guard', async () => {
+  assert.equal(shouldFallbackToZeroPythonMed('Error: spawn python3 ENOENT', '.rmed'), true);
+  assert.equal(shouldFallbackToZeroPythonMed("ImportError: No module named 'h5py'", '.med'), true);
+  assert.equal(shouldFallbackToZeroPythonMed('Python >= 3.10 is required', '.rmed'), true);
+  assert.equal(shouldFallbackToZeroPythonMed('Error: spawn python3 ENOENT', '.inp'), false);
+  assert.equal(shouldFallbackToZeroPythonMed('Corrupt file header', '.rmed'), false);
+
+  const { default: h5wasm } = await import('h5wasm');
+  const mod = await h5wasm.ready;
+  const tmpMed = `/unit_test_zero_py_${Date.now()}.rmed`;
+  let medBytes: Uint8Array;
+  try {
+    const f = new h5wasm.File(tmpMed, 'w');
+    const ens = f.create_group('ENS_MAA');
+    const mesh = ens.create_group('PIPE');
+    mesh.create_attribute('ESP', 3, null, '<i4');
+    const noe = mesh.create_group('NOE');
+    // 4 nodes in ILC=1 non-interlaced layout: X=[0,1,0,0], Y=[0,0,1,0], Z=[0,0,0,1]
+    const coo = noe.create_dataset({
+      name: 'COO',
+      data: new Float64Array([0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      dtype: '<f8',
+    });
+    coo.create_attribute('ILC', 1, null, '<i4');
+    coo.create_attribute('NBR', 4, null, '<i4');
+    noe.create_dataset({ name: 'FAM', data: new Int32Array([1, 0, 0, 0]), dtype: '<i4' });
+
+    const mai = mesh.create_group('MAI');
+    // 1x TE4 (cells [0]), 1x TR3 on bottom face [0,2,1] (tests partner inheritance!), 1x SE2 crack front [0,1]
+    const te4 = mai.create_group('TE4');
+    const te4Nod = te4.create_dataset({ name: 'NOD', data: new Int32Array([1, 2, 3, 4]), dtype: '<i4' });
+    te4Nod.create_attribute('ILC', 0, null, '<i4');
+    te4.create_dataset({ name: 'FAM', data: new Int32Array([-1]), dtype: '<i4' });
+
+    const tr3 = mai.create_group('TR3');
+    const tr3Nod = tr3.create_dataset({ name: 'NOD', data: new Int32Array([1, 3, 2]), dtype: '<i4' });
+    tr3Nod.create_attribute('ILC', 0, null, '<i4');
+    tr3.create_dataset({ name: 'FAM', data: new Int32Array([-2]), dtype: '<i4' });
+
+    const se2 = mai.create_group('SE2');
+    const se2Nod = se2.create_dataset({ name: 'NOD', data: new Int32Array([1, 2]), dtype: '<i4' });
+    se2Nod.create_attribute('ILC', 0, null, '<i4');
+    se2.create_dataset({ name: 'FAM', data: new Int32Array([-3]), dtype: '<i4' });
+
+    const fas = f.create_group('FAS').create_group('PIPE');
+    const fNoe = fas.create_group('NOEUD').create_group('FIX');
+    fNoe.create_attribute('NUM', 1, null, '<i4');
+    fNoe.create_group('GRO').create_dataset({
+      name: 'NOM',
+      data: new Uint8Array(Buffer.from('PIN_NODE'.padEnd(80, '\0'), 'ascii')),
+      shape: [1, 80],
+      dtype: '<B',
+    });
+
+    const fEle = fas.create_group('ELEME');
+    const gBody = fEle.create_group('F_BODY');
+    gBody.create_attribute('NUM', -1, null, '<i4');
+    gBody.create_group('GRO').create_dataset({
+      name: 'NOM',
+      data: new Uint8Array(Buffer.from('VOL_BODY'.padEnd(80, '\0'), 'ascii')),
+      shape: [1, 80],
+      dtype: '<B',
+    });
+    const gLine = fEle.create_group('F_LINE');
+    gLine.create_attribute('NUM', -3, null, '<i4');
+    gLine.create_group('GRO').create_dataset({
+      name: 'NOM',
+      data: new Uint8Array(Buffer.from('CRACK_FRONT'.padEnd(80, '\0'), 'ascii')),
+      shape: [1, 80],
+      dtype: '<B',
+    });
+
+    const cha = f.create_group('CHA');
+    const fDepl = cha.create_group('DEPL');
+    fDepl.create_attribute('NCO', 3, null, '<i4');
+    fDepl.create_attribute(
+      'NOM',
+      'DX              DY              DZ              ',
+      null,
+      'S48'
+    );
+    const s1 = fDepl.create_group('0000000000000000000100000000000000000001');
+    s1.create_attribute('NDT', 1, null, '<i4');
+    s1.create_attribute('PDT', 0.25, null, '<f8');
+    const noeP = s1.create_group('NOE').create_group('MED_NO_PROFILE_INTERNAL');
+    noeP.create_attribute('NBR', 4, null, '<i4');
+    noeP.create_dataset({
+      name: 'CO',
+      data: new Float64Array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]),
+      dtype: '<f8',
+    }).create_attribute('ILC', 0, null, '<i4');
+
+    const fSigm = cha.create_group('SIGM_ELNO');
+    fSigm.create_attribute('NCO', 6, null, '<i4');
+    fSigm.create_attribute(
+      'NOM',
+      'SIXX            SIYY            SIZZ            SIXY            SIXZ            SIYZ            ',
+      null,
+      'S96'
+    );
+    const sigStep = fSigm.create_group('0000000000000000000100000000000000000001');
+    sigStep.create_attribute('NDT', 1, null, '<i4');
+    sigStep.create_attribute('PDT', 0.25, null, '<f8');
+    const sigSub = sigStep.create_group('NOE.TE4').create_group('MED_NO_PROFILE_INTERNAL');
+    sigSub.create_attribute('NBR', 1, null, '<i4');
+    sigSub.create_attribute('NGA', 4, null, '<i4');
+    // Uniaxial SIZZ=100 at all 4 element nodes -> VMIS = 100
+    sigSub.create_dataset({
+      name: 'CO',
+      data: new Float64Array([
+        0, 0, 100, 0, 0, 0,
+        0, 0, 100, 0, 0, 0,
+        0, 0, 100, 0, 0, 0,
+        0, 0, 100, 0, 0, 0,
+      ]),
+      dtype: '<f8',
+    }).create_attribute('ILC', 0, null, '<i4');
+
+    const fElga = cha.create_group('ENER_ELGA');
+    fElga.create_attribute('NCO', 1, null, '<i4');
+    fElga.create_attribute('NOM', 'TOTALE          ', null, 'S16');
+    const eStep = fElga.create_group('0000000000000000000100000000000000000001');
+    eStep.create_attribute('NDT', 1, null, '<i4');
+    eStep.create_attribute('PDT', 0.25, null, '<f8');
+    const eSub = eStep.create_group('MAI.TE4').create_group('MED_NO_PROFILE_INTERNAL');
+    eSub.create_attribute('NBR', 1, null, '<i4');
+    eSub.create_attribute('NGA', 4, null, '<i4');
+    eSub.create_dataset({ name: 'CO', data: new Float64Array([10, 20, 30, 40]), dtype: '<f8' });
+
+    f.close();
+    medBytes = mod.FS.readFile(tmpMed);
+  } finally {
+    try { mod.FS.unlink(tmpMed); } catch {}
+  }
+
+  assert.deepEqual(decodeMedNames('DX              DY              ', 16), ['DX', 'DY']);
+
+  const parsed = await parseMedRmedBuffer(medBytes, 'synthetic_zero_py.rmed');
+  assert.equal(parsed.format, 'rmed');
+  assert.equal(parsed.solverHint, 'code_aster');
+  assert.equal(parsed.timesteps.length, 1);
+
+  const ts = parsed.timesteps[0];
+  assert.equal(ts.points.length, 12);
+  assert.equal(ts.numVolumeCells, 1);
+  assert.equal(ts.numSurfaceCells, 4);
+  assert.ok(ts.lines.length >= 3);
+
+  const depl = ts.fields.find((x) => x.name === 'DEPL');
+  assert.ok(depl && depl.association === 'point' && depl.numComponents === 3);
+  assert.equal(depl.data[3], 1);
+
+  const sigNoeu = ts.fields.find((x) => x.name === 'SIGM_ELNO_NOEU');
+  assert.ok(sigNoeu && sigNoeu.provenance === 'extrapolated');
+  assert.ok(Math.abs(sigNoeu.data[2] - 100) < 1e-4);
+
+  const vmis = ts.fields.find((x) => x.name === 'SIGM_ELNO_VMIS');
+  assert.ok(vmis && vmis.provenance === 'derived');
+  // Every boundary triangle (including TR3 partner) should inherit VMIS = 100
+  for (const val of vmis.data) {
+    assert.ok(Math.abs(val - 100) < 1e-3, `Expected inherited VMIS=100 on all faces, got ${val}`);
+  }
+
+  const clouds = (ts.metadata?.elgaClouds as Record<string, { numPoints: number; values: number[] }>) ?? {};
+  assert.ok(clouds['ENER_ELGA'] && clouds['ENER_ELGA'].numPoints === 4);
+
+  const pinGrp = (parsed.groups ?? []).find((g) => g.name === 'PIN_NODE');
+  const bodyGrp = (parsed.groups ?? []).find((g) => g.name === 'VOL_BODY');
+  const lineGrp = (parsed.groups ?? []).find((g) => g.name === 'CRACK_FRONT');
+  assert.ok(pinGrp && pinGrp.kind === 'node' && pinGrp.nodeIndices?.length === 1);
+  assert.ok(bodyGrp && bodyGrp.kind === 'element' && (bodyGrp.surfaceCellIndices?.length ?? 0) === 4);
+  assert.ok(lineGrp && lineGrp.kind === 'line' && lineGrp.lineSegments?.length === 3);
+
+  const roundtrip = decodeFwb1(encodeFwb1(parsed));
+  assert.equal(roundtrip.header.timesteps[0].numPoints, 4);
+  const encodedClouds = roundtrip.header.timesteps[0].metadata?.elgaClouds as Record<
+    string,
+    { pointsBuffer?: { byteLength: number }; valuesBuffer?: { byteLength: number }; points?: unknown }
+  >;
+  assert.ok(encodedClouds?.['ENER_ELGA']?.pointsBuffer?.byteLength === 48);
+  assert.ok(encodedClouds?.['ENER_ELGA']?.valuesBuffer?.byteLength === 16);
+  assert.equal(encodedClouds?.['ENER_ELGA']?.points, undefined, 'elgaClouds must use binary buffers, not JSON arrays');
+
+  // Verify 4-component 2D/axisymmetric Von Mises tensor fix (no OOB/NaN!)
+  const vm2d = computeVonMisesFromBuffer(
+    new Float32Array([100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100, 0]),
+    4,
+    ['SIXX', 'SIYY', 'SIZZ', 'SIXY'],
+    'code_aster'
+  );
+  assert.equal(vm2d.length, 3);
+  for (let vi = 0; vi < 3; vi++) {
+    assert.ok(Math.abs(vm2d[vi] - 100) < 1e-4, `Expected 100 on 4-component 2D Von Mises, got ${vm2d[vi]}`);
+  }
+
+  // Verify invalid HDF5 magic signature throws clean error before calling libhdf5 WASM
+  await assert.rejects(
+    () => parseMedRmedBuffer(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9]), 'corrupt.rmed'),
+    /missing standard HDF5 signature/i
+  );
+
+  // If external PIPE_V2 .rmed is present on disk, verify real-world Zero-Python load parity + surface compaction (~1.9 MB)
+  const pipeRmed = '/Volumes/AnhTuanDAU/Mesh_pipe_fissure/canalisation_fissuree/v2/results/PIPE_V2_X65_GIRTH_epfm_results.rmed';
+  if (fs.existsSync(pipeRmed)) {
+    const t0 = performance.now();
+    const pipeParsed = await parseMedRmedBuffer(fs.readFileSync(pipeRmed), pipeRmed);
+    const dtMs = performance.now() - t0;
+    assert.equal(pipeParsed.timesteps[0].points.length / 3, 12826);
+    assert.equal(pipeParsed.timesteps[0].metadata?.uncompactedNumPoints, 66265);
+    assert.equal(pipeParsed.timesteps[0].numSurfaceCells, 4307);
+    assert.equal(pipeParsed.timesteps[0].numVolumeCells, 15492);
+    assert.equal((pipeParsed.groups ?? []).length, 27);
+    assert.ok(pipeParsed.timesteps[0].fields.some((fld) => fld.name === 'r_ep_pw_DEPL'));
+    assert.ok(pipeParsed.timesteps[0].fields.some((fld) => fld.name === 'r_ep_pw_SIGM_NOEU'));
+    const fwbBytes = encodeFwb1(pipeParsed);
+    assert.ok(fwbBytes.byteLength < 2_200_000, `Expected compacted PIPE_V2 FWB1 < 2.2MB, got ${fwbBytes.byteLength}`);
+    assert.ok(dtMs < 5000, `Expected Zero-Python PIPE_V2 RMED parse under 5s, got ${dtMs.toFixed(1)}ms`);
+  }
+});
+
+test('Zero-Python pre-existing file readers: Abaqus .inp, ANSYS .cdb, Gmsh .msh, XDMF+HDF5, and .odb diagnostics', async () => {
+  const inpPath = path.join(process.cwd(), 'examples', 'abaqus_bracket.inp');
+  const inpParsed = await parseAbaqusInpText(fs.readFileSync(inpPath, 'utf8'), inpPath);
+  assert.equal(inpParsed.format, 'inp');
+  assert.equal(inpParsed.timesteps[0].numVolumeCells, 4);
+  assert.equal(inpParsed.timesteps[0].numSurfaceCells, 20);
+  assert.ok(((inpParsed.metadata?.bcMarkers as unknown[])?.length ?? 0) > 0);
+  assert.ok(((inpParsed.metadata?.loadMarkers as unknown[])?.length ?? 0) > 0);
+  assert.ok(inpParsed.timesteps[0].fields.some((f) => f.name === 'Quality_SICN'));
+
+  const cdbPath = path.join(process.cwd(), 'examples', 'ansys_beam.cdb');
+  const cdbParsed = parseAnsysCdbText(fs.readFileSync(cdbPath, 'utf8'), cdbPath);
+  assert.equal(cdbParsed.format, 'cdb');
+  assert.equal(cdbParsed.timesteps[0].numVolumeCells, 1);
+  assert.equal(cdbParsed.timesteps[0].numSurfaceCells, 6);
+  assert.ok(cdbParsed.timesteps[0].fields.some((f) => f.name === 'ANSYS_MatID'));
+
+  const mshAscii = [
+    '$MeshFormat',
+    '4.1 0 8',
+    '$EndMeshFormat',
+    '$PhysicalNames',
+    '1',
+    '3 7 "VOL_ALL"',
+    '$EndPhysicalNames',
+    '$Entities',
+    '0 0 0 1',
+    '1 0 0 0 1 1 1 1 7',
+    '$EndEntities',
+    '$Nodes',
+    '1 4 1 4',
+    '3 1 0 4',
+    '1',
+    '2',
+    '3',
+    '4',
+    '0 0 0',
+    '1 0 0',
+    '0 1 0',
+    '0 0 1',
+    '$EndNodes',
+    '$Elements',
+    '1 1 1 1',
+    '3 1 4 1',
+    '1 1 2 3 4',
+    '$EndElements',
+  ].join('\n');
+  const mshParsed = parseGmshMshBuffer(Buffer.from(mshAscii, 'utf8'), 'unit.msh');
+  assert.equal(mshParsed.format, 'msh');
+  assert.equal(mshParsed.timesteps[0].numVolumeCells, 1);
+  assert.equal(mshParsed.timesteps[0].numSurfaceCells, 4);
+  assert.ok(mshParsed.groups?.some((g) => g.name === 'VOL_ALL' && (g.surfaceCellIndices?.length ?? 0) === 4));
+
+  const { default: h5wasm } = await import('h5wasm');
+  const h5Mod = await h5wasm.ready;
+  const h5Mem = `/xdmf_unit_${Date.now()}.h5`;
+  let h5Bytes: Uint8Array;
+  try {
+    const hf = new h5wasm.File(h5Mem, 'w');
+    const meshGrp = hf.create_group('Mesh');
+    meshGrp.create_dataset({
+      name: 'geometry',
+      data: new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      shape: [3, 3],
+      dtype: '<f8',
+    });
+    meshGrp.create_dataset({
+      name: 'topology',
+      data: new Int32Array([0, 1, 2]),
+      shape: [1, 3],
+      dtype: '<i4',
+    });
+    hf.create_group('Func').create_dataset({
+      name: 'u',
+      data: new Float64Array([0, 0, 1, 0, 0, 2, 0, 0, 3]),
+      shape: [3, 3],
+      dtype: '<f8',
+    });
+    hf.close();
+    h5Bytes = h5Mod.FS.readFile(h5Mem);
+  } finally {
+    try { h5Mod.FS.unlink(h5Mem); } catch {}
+  }
+  const xdmfXml = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="M" GridType="Uniform"><Time Value="0.5"/><Topology TopologyType="Triangle" NumberOfElements="1"><DataItem Format="HDF" Dimensions="1 3">data.h5:/Mesh/topology</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="HDF" Dimensions="3 3">data.h5:/Mesh/geometry</DataItem></Geometry><Attribute Name="u" AttributeType="Vector" Center="Node"><DataItem Format="HDF" Dimensions="3 3">data.h5:/Func/u</DataItem></Attribute></Grid></Domain></Xdmf>`;
+  const xdmfParsed = await parseXdmfBuffer(Buffer.from(xdmfXml, 'utf8'), 'unit.xdmf', async () => h5Bytes);
+  assert.equal(xdmfParsed.format, 'xdmf');
+  assert.equal(xdmfParsed.timesteps[0].timeValue, 0.5);
+  assert.equal(xdmfParsed.timesteps[0].numSurfaceCells, 1);
+  assert.equal(xdmfParsed.timesteps[0].fields[0].data[8], 3);
+
+  const odbDiag = await buildProprietaryOfflineError(path.join(process.cwd(), 'examples', 'fake.odb'), '');
+  assert.equal(typeof odbDiag.canInvokePythonBridge, 'boolean');
+  assert.ok(odbDiag.canInvokePythonBridge || /\.odb/i.test(odbDiag.errorMessage));
 });

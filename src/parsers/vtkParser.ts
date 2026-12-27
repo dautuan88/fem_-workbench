@@ -130,6 +130,7 @@ export interface SurfaceExtractResult {
   polys: Uint32Array;
   lines: Uint32Array;
   surfaceToCell: Uint32Array;
+  surfaceVolumePartners?: Int32Array;
   summary: Record<string, number>;
   numVolumeCells: number;
   numSurfaceCells: number;
@@ -394,17 +395,21 @@ export function extractSurfaceAndWireframeFlat(
   }
 
   // Suppress exposed 3D volume boundary faces that duplicate explicit direct 2D polygons
+  const directPartners = new Int32Array(directIdx);
+  directPartners.fill(-1);
   if (directIdx > 0 && activeVolFaceCount > 0) {
     const dCap = Math.max(1, directIdx);
     const d0 = new Uint32Array(dCap);
     const d1 = new Uint32Array(dCap);
     const d2 = new Uint32Array(dCap);
     const d3 = new Uint32Array(dCap);
+    const dSurfIdx = new Int32Array(dCap);
     const dMask = nextPow2(Math.max(16, Math.ceil(dCap * 2))) - 1;
     const dTable = new Int32Array(dMask + 1);
     dTable.fill(-1);
     let dCount = 0;
     let dp = 0;
+    let curDirectIdx = 0;
     while (dp < directPos) {
       const k = directPolys[dp];
       if (k === 3 || k === 4) {
@@ -426,11 +431,13 @@ export function extractSurfaceAndWireframeFlat(
           d1[dCount] = b;
           d2[dCount] = c;
           d3[dCount] = d;
+          dSurfIdx[dCount] = curDirectIdx;
           dTable[sl] = dCount;
           dCount++;
         }
       }
       dp += 1 + k;
+      curDirectIdx++;
     }
     if (dCount > 0) {
       for (let i = 0; i < faceCount; i++) {
@@ -445,6 +452,9 @@ export function extractSurfaceAndWireframeFlat(
             d2[cur] === fSort2[i] &&
             d3[cur] === fSort3[i]
           ) {
+            if (directPartners[dSurfIdx[cur]] === -1) {
+              directPartners[dSurfIdx[cur]] = fSrcCell[i];
+            }
             fActive[i] = 0;
             activeVolFaceCount--;
             activeVolPolysLen -= fOrig3[i] === UINT32_SENTINEL ? 4 : 5;
@@ -459,6 +469,11 @@ export function extractSurfaceAndWireframeFlat(
   const totalSurfaceCells = directIdx + activeVolFaceCount;
   const polys = new Uint32Array(directPos + activeVolPolysLen);
   const surfaceToCell = new Uint32Array(totalSurfaceCells);
+  const surfaceVolumePartners = new Int32Array(totalSurfaceCells);
+  surfaceVolumePartners.fill(-1);
+  if (directIdx > 0) {
+    surfaceVolumePartners.set(directPartners, 0);
+  }
 
   if (directPos > 0) {
     polys.set(directPolys.subarray(0, directPos), 0);
@@ -496,6 +511,7 @@ export function extractSurfaceAndWireframeFlat(
     polys,
     lines,
     surfaceToCell,
+    surfaceVolumePartners,
     summary,
     numVolumeCells: numVolume,
     numSurfaceCells: totalSurfaceCells,
@@ -522,7 +538,7 @@ export function extractSurfaceAndWireframe(cells: CellItem[]): SurfaceExtractRes
   return extractSurfaceAndWireframeFlat(conn, offsets, types, cells.length);
 }
 
-interface XmlNode {
+export interface XmlNode {
   tag: string;
   attrs: Record<string, string>;
   text: string;
@@ -539,7 +555,7 @@ function parseXmlAttrs(attrString: string): Record<string, string> {
   return attrs;
 }
 
-function parseXmlTree(xml: string): XmlNode {
+export function parseXmlTree(xml: string): XmlNode {
   const cleaned = xml
     .replace(/<\?[\s\S]*?\?>/g, '')
     .replace(/<!--[\s\S]*?-->/g, '');
@@ -912,7 +928,7 @@ interface FlatCellChunk {
   defaultType: number;
 }
 
-interface RawTagField {
+export interface RawTagField {
   name: string;
   values: NumericTypedArray | Float64Array | number[];
   numComponents: number;
@@ -1210,7 +1226,75 @@ class SurfLookupTs {
   }
 }
 
-function extractVtkStyleGroupsTs(
+export function extractCellGroupExtrasFlat(
+  types: ArrayLike<number>,
+  conn: ArrayLike<number>,
+  offsets: ArrayLike<number>,
+  surfaceToCell: Uint32Array,
+  surfaceVolumePartners: Int32Array | undefined,
+  matchedCells: Set<number>
+): Pick<FwbGroupMeta, 'kind' | 'surfaceCellIndices' | 'lineSegments' | 'nodeIndices' | 'count'> {
+  if (matchedCells.size === 0) {
+    return { kind: 'element', surfaceCellIndices: [], count: 0 };
+  }
+  const surfIndices: number[] = [];
+  for (let s = 0; s < surfaceToCell.length; s++) {
+    const direct = surfaceToCell[s];
+    const partner =
+      surfaceVolumePartners && s < surfaceVolumePartners.length ? surfaceVolumePartners[s] : -1;
+    if (matchedCells.has(direct) || (partner >= 0 && matchedCells.has(partner))) {
+      surfIndices.push(s);
+    }
+  }
+  const lineSegments: number[] = [];
+  const nodeSet = new Set<number>();
+  let has1d = false;
+  let only0d = true;
+  for (const ci of matchedCells) {
+    if (ci < 0 || ci >= offsets.length) continue;
+    const vtype = types[ci];
+    const start = ci === 0 ? 0 : offsets[ci - 1];
+    const end = offsets[ci];
+    const len = end - start;
+    if (vtype !== 1 && vtype !== 2) {
+      only0d = false;
+    }
+    if (LINE_VTK_TYPES.has(vtype) && len >= 2) {
+      has1d = true;
+      lineSegments.push(2, conn[start], conn[start + 1]);
+      nodeSet.add(conn[start]);
+      nodeSet.add(conn[start + 1]);
+    } else if (surfIndices.length === 0) {
+      for (let pos = start; pos < end; pos++) {
+        if (conn[pos] >= 0) nodeSet.add(conn[pos]);
+      }
+    }
+  }
+  if (only0d && surfIndices.length === 0 && nodeSet.size > 0) {
+    const sorted = [...nodeSet].sort((a, b) => a - b);
+    return { kind: 'node', nodeIndices: sorted, count: sorted.length };
+  }
+  if (has1d && surfIndices.length === 0) {
+    const sorted = [...nodeSet].sort((a, b) => a - b);
+    return {
+      kind: 'line',
+      lineSegments,
+      nodeIndices: sorted,
+      count: Math.floor(lineSegments.length / 3),
+    };
+  }
+  const out: Pick<FwbGroupMeta, 'kind' | 'surfaceCellIndices' | 'lineSegments' | 'nodeIndices' | 'count'> = {
+    kind: 'element',
+    surfaceCellIndices: surfIndices,
+    count: surfIndices.length > 0 ? surfIndices.length : matchedCells.size,
+  };
+  if (surfIndices.length === 0 && nodeSet.size > 0) {
+    out.nodeIndices = [...nodeSet].sort((a, b) => a - b);
+  }
+  return out;
+}
+
+export function extractVtkStyleGroupsTs(
   points: Float32Array,
   conn: IndexArray,
   offsets: IndexArray,
@@ -1498,7 +1582,39 @@ function extractVtkStyleGroupsTs(
   return groups;
 }
 
-function compactSurfaceMesh(
+export function compactPointFieldsWithSource(
+  fields: ParsedFieldInput[],
+  numTotalPoints: number,
+  usedSrc: Uint32Array
+): ParsedFieldInput[] {
+  const usedCount = usedSrc.length;
+  return fields.map((f) => {
+    if (f.association !== 'point') return f;
+    const nc = f.numComponents;
+    if (Math.floor(f.data.length / nc) !== numTotalPoints) return f;
+    const compactData = new Float32Array(usedCount * nc);
+    if (nc === 1) {
+      for (let ni = 0; ni < usedCount; ni++) compactData[ni] = f.data[usedSrc[ni]];
+    } else if (nc === 3) {
+      for (let ni = 0; ni < usedCount; ni++) {
+        const src = usedSrc[ni] * 3;
+        const dst = ni * 3;
+        compactData[dst] = f.data[src];
+        compactData[dst + 1] = f.data[src + 1];
+        compactData[dst + 2] = f.data[src + 2];
+      }
+    } else {
+      for (let ni = 0; ni < usedCount; ni++) {
+        const src = usedSrc[ni] * nc;
+        const dst = ni * nc;
+        for (let c = 0; c < nc; c++) compactData[dst + c] = f.data[src + c];
+      }
+    }
+    return { ...f, data: compactData };
+  });
+}
+
+export function compactSurfaceMesh(
   points: Float32Array,
   polys: Uint32Array,
   lines: Uint32Array,
@@ -1510,6 +1626,7 @@ function compactSurfaceMesh(
   lines: Uint32Array;
   groups: FwbGroupMeta[] | undefined;
   uncompactedNumPoints: number | null;
+  usedSrc?: Uint32Array;
 } {
   const numTotalPoints = Math.floor(points.length / 3);
   if (numTotalPoints === 0 || (polys.length === 0 && lines.length === 0)) {
@@ -1676,6 +1793,7 @@ function compactSurfaceMesh(
     lines: compLines,
     groups: remappedGroups,
     uncompactedNumPoints: numTotalPoints,
+    usedSrc,
   };
 }
 

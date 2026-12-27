@@ -258,6 +258,22 @@ export function computeVonMisesFromBuffer(
   componentNames: string[] = [],
   ordering: TensorOrdering = 'auto'
 ): Float32Array {
+  if (numComponents === 4) {
+    const n = Math.floor(data.length / 4);
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const b = i * 4;
+      const sxx = data[b];
+      const syy = data[b + 1];
+      const szz = data[b + 2];
+      const sxy = data[b + 3];
+      const vmSq =
+        0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) + 3 * (sxy * sxy);
+      out[i] = Math.sqrt(Math.max(0, vmSq));
+    }
+    return out;
+  }
+
   let resolved: TensorOrdering = ordering;
   if (resolved === 'auto') {
     if (numComponents === 9) {
@@ -272,7 +288,7 @@ export function computeVonMisesFromBuffer(
         resolved = 'vtk';
       }
     } else {
-      throw new Error(`Expected 6 or 9 tensor components, got ${numComponents}`);
+      throw new Error(`Expected 4, 6, or 9 tensor components, got ${numComponents}`);
     }
   }
 

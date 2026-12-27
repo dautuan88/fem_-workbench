@@ -87,8 +87,8 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
     await this.refreshStatusBar(false);
     const label =
       mode === 'visualizer-only'
-        ? 'Visualizer-Only Mode (Pure-TS VTK/VTU/VTP/PVD/PVTU & Editors; solver prompts suppressed)'
-        : 'Auto Solver Mode (Detects Python, Gmsh, FEniCSx & Code_Aster when available)';
+        ? 'Visualizer-Only Mode (Zero-Python Viewer for VTK/VTU/VTP/PVD/PVTU/MED/RMED/MSH/INP/CDB/XDMF & Editors; script/solver prompts suppressed)'
+        : 'Auto Solver Mode (Zero-Python file reading first; Python for meshing scripts & solver runs)';
     void vscode.window.showInformationMessage(`FEM Workbench switched to ${label}.`);
   }
 
@@ -190,7 +190,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
             ? '$(layers) Switch to Auto Solver Mode'
             : '$(eye) Switch to Visualizer-Only Mode',
         description: 'Toggle whether missing solver prompts are suppressed',
-        detail: 'Visualizer-Only keeps Pure-TS VTU/PVTU/VTP/VTK/PVD & .comm/.export tools enabled',
+        detail: 'Visualizer-Only keeps Zero-Python reading for VTU/PVTU/VTP/VTK/PVD/MED/RMED/MSH/INP/CDB/XDMF & editors active',
         action: () =>
           this.setOperatingMode(summary.mode === 'visualizer-only' ? 'auto' : 'visualizer-only'),
       },
@@ -501,7 +501,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
             ? `Python backend ('numpy' + 'h5py')`
             : `Python FEM backend`;
       const action = await vscode.window.showWarningMessage(
-        `${what} is not available for '${contextLabel}'. Pure-TS VTU/VTP/PVTU/PVD viewing still works without Python.`,
+        `${what} is not available for '${contextLabel}'. Zero-Python viewing of pre-existing VTU/PVTU/VTP/VTK/PVD/MED/RMED/MSH/INP/CDB/XDMF files still works without Python.`,
         'Setup Local .venv',
         'Select Python Env',
         'Install Guide',

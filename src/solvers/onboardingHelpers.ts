@@ -232,6 +232,29 @@ export function detectMissingCapabilityKind(
   return null;
 }
 
+export function shouldFallbackToZeroPythonMed(
+  errorMessage: string,
+  fileExt?: string
+): boolean {
+  const ext = (fileExt ?? '').toLowerCase();
+  if (ext !== '.med' && ext !== '.rmed') {
+    return false;
+  }
+  const kind = detectMissingCapabilityKind(errorMessage, ext);
+  if (kind === 'python' || kind === 'h5py') {
+    return true;
+  }
+  const lower = errorMessage.toLowerCase();
+  return (
+    lower.includes('python >= 3.10') ||
+    lower.includes('python 3.10') ||
+    lower.includes('requires python') ||
+    lower.includes('no python') ||
+    lower.includes('is not recognized') ||
+    lower.includes('not found')
+  );
+}
+
 export function summarizeOperatingStatus(
   probe: EnvironmentProbe | null,
   operatingMode: OperatingMode,
@@ -265,11 +288,11 @@ export function summarizeOperatingStatus(
   const yesNo = (ok: boolean, note?: string) => (ok ? `Ready${note ? ` (${note})` : ''}` : 'Not configured');
   const tooltipLines = [
     `Mode: ${modeLabel}${operatingMode === 'visualizer-only' ? ' (locked by user setting)' : ''}`,
-    `Pure-TS Viewer (.vtu/.pvtu/.vtp/.vtk/.pvd): Ready (No Python needed)`,
+    `Pure-TS / WASM Viewer (.vtu/.pvtu/.vtp/.vtk/.pvd/.med/.rmed/.msh/.inp/.cdb/.xdmf): Ready (No Python needed)`,
     probe
       ? `Python: ${probe.pythonExecutable} (${probe.pythonVersion})`
-      : 'Python: Not probed or unavailable',
-    `Python Core (MED/RMED/INP/CDB/XDMF/Slice): ${yesNo(pythonCoreReady)}`,
+      : 'Python: Optional (only needed for meshing scripts, solvers & solid slice)',
+    `Python Compute / Script Backend (.geo/.py meshing, solvers, solid slice, .bp/.npz): ${yesNo(pythonCoreReady)}`,
     `Gmsh Mesher (.geo/.py): ${yesNo(gmshReady, probe?.packages?.gmsh?.version ?? undefined)}`,
     `FEniCSx (DOLFINx): ${yesNo(fenicsxReady, probe?.packages?.dolfinx?.version ?? undefined)}`,
     `Code_Aster: ${yesNo(codeAsterReady, asterAvailability?.source === 'docker' ? `docker:${asterAvailability.dockerImage}` : (asterAvailability?.cmd ?? undefined))}`,
@@ -304,8 +327,8 @@ export function formatSetupGuideMarkdown(
     '',
     '| Capability | Status | Works Without IT / Admin Rights? |',
     '|---|---|---|',
-    '| **Pure-TS 3D Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.comm`/`.export` editors) | ✅ Ready | **Yes — Native on Windows, macOS & Linux (Zero Python)** |',
-    `| **Python Core Backend** (\`.med\`, \`.rmed\`, \`.inp\`, \`.cdb\`, \`.xdmf\`, \`.npz\`, solid slice) | ${badge(status.pythonCoreReady)} | Native on Windows, macOS & Linux via user \`.venv\` |`,
+    '| **Zero-Python 3D Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.med`, `.rmed`, `.msh`, `.inp`, `.cdb`, `.xdmf`, `.comm`/`.export` editors) | ✅ Ready | **Yes — Native on Windows, macOS & Linux (Zero Python)** |',
+    `| **Python Compute & Scripting Backend** (Solid volumetric slicing, \`.bp\`/\`.npz\`, massive meshes, \`.geo\`/\`.py\` meshing & solver runs) | ${badge(status.pythonCoreReady)} | Native on Windows, macOS & Linux via user \`.venv\` |`,
     `| **Gmsh Desktop Studio** (live \`.geo\`, Python \`gmsh\`, \`.step\`, 1D/2D/3D meshing) | ${badge(status.gmshReady)} | Native on Windows, macOS & Linux via pip \`gmsh\` wheel |`,
     `| **FEniCSx (DOLFINx + MPI)** | ${badge(status.fenicsxReady)} | Native on Linux & macOS; **Windows requires WSL2 / Docker / Remote SSH** |`,
     `| **Code_Aster** (\`run_aster\` / \`as_run\` / \`cave\`) | ${badge(status.codeAsterReady)} | Native on Linux; **Windows & macOS use Docker / WSL2 / Remote SSH** |`,
@@ -316,8 +339,8 @@ export function formatSetupGuideMarkdown(
     '',
     'If your company or university laptop restricts installing FEA solvers:',
     '- Leave or set **`femWorkbench.operatingMode`** to **`visualizer-only`** via **FEM Workbench: Switch Operating Mode**.',
-    '- You still have full hardware-accelerated WebGL postprocessing for `.vtu`, `.pvtu`, `.vtp`, `.vtk`, and `.pvd`, plus `.comm`/`.export`/`.mess` Code_Aster authoring tools.',
-    '- Pre-generated `.msh`, `.inp`, `.cdb`, `.med`/`.rmed` files can be converted or opened whenever a read-only user Python environment with `numpy` + `h5py` is available.',
+    '- You still have full hardware-accelerated WebGL postprocessing for all pre-existing readable meshes & results (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, **`.med`/`.rmed`**, **`.msh`**, **`.inp`**, **`.cdb`**, **`.xdmf`**) plus `.comm`/`.export`/`.mess` Code_Aster authoring tools.',
+    '- Python is **only** needed when generating meshes from CAD/scripts (`.geo`/`.step`/`.py`), running FEniCSx/Code_Aster solvers, or performing volumetric solid slicing.',
     '',
     '## 2. Optional Local Python Backend + Gmsh (`.venv`, No Root Needed)',
     '',
