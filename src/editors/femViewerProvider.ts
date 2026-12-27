@@ -72,6 +72,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     }
   }
 
+  private snippetEditChain: Promise<void> = Promise.resolve();
+
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly pythonBridge: PythonBridge,
@@ -322,7 +324,23 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     }
   }
 
-  private async insertGmshSnippet(
+  private insertGmshSnippet(
+    baseUri: vscode.Uri,
+    snippetType: 'physicalSurface' | 'physicalVolume' | 'meshSize',
+    tag: number,
+    value?: number
+  ): Promise<void> {
+    const run = this.snippetEditChain.then(() =>
+      this.performInsertGmshSnippet(baseUri, snippetType, tag, value)
+    );
+    this.snippetEditChain = run.catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      void vscode.window.showErrorMessage(`Failed to insert Gmsh CAD snippet: ${message}`);
+    });
+    return this.snippetEditChain;
+  }
+
+  private async performInsertGmshSnippet(
     baseUri: vscode.Uri,
     snippetType: 'physicalSurface' | 'physicalVolume' | 'meshSize',
     tag: number,
@@ -406,10 +424,10 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     const suffix = insertLine < doc.lineCount ? '\n' : '';
     edit.insert(doc.uri, pos, `${prefix}${indent}${snippet}${suffix}`);
     await vscode.workspace.applyEdit(edit);
-    await this.ensureSavedOnDisk(doc.uri.fsPath);
+    await this.ensureSavedOnDisk(doc.uri.fsPath, true);
 
     const existingEd = vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath === targetPath);
-    const targetCol = existingEd?.viewColumn ?? vscode.ViewColumn.One;
+    const targetCol = existingEd?.viewColumn ?? vscode.ViewColumn.Beside;
     const revealLine = insertLine < doc.lineCount ? insertLine : Math.max(0, doc.lineCount - 1);
     await vscode.window.showTextDocument(doc, {
       viewColumn: targetCol,
@@ -544,6 +562,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       filters: {
         'FEM Meshes & Results': [
           'vtu',
+          'pvtu',
           'vtp',
           'vtk',
           'pvd',
@@ -553,6 +572,11 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
           'xmf',
           'msh',
           'geo',
+          'step',
+          'stp',
+          'brep',
+          'iges',
+          'igs',
           'inp',
           'cdb',
           'npz',
@@ -741,6 +765,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
   ): Promise<void> {
     const fileName = path.basename(uri.fsPath);
     try {
+      await this.snippetEditChain;
       await this.ensureSavedOnDisk(uri.fsPath, true);
       await this.postMsg(panel, {
         type: 'status',
@@ -779,6 +804,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     if (!saveUri) return;
 
     try {
+      await this.snippetEditChain;
       await this.ensureSavedOnDisk(uri.fsPath, true);
       await this.postMsg(panel, {
         type: 'status',

@@ -31,7 +31,9 @@ import {
   extractTopKTuples,
   getCustomColormapPreset,
   getDiagnosticGuide,
+  isGmshDatasetHeader,
   isInternalMetadataField,
+  mapPolyDataCellToPolyIndex,
   parseViewBookmark,
   serializeViewBookmark,
 } from '../src/webview/caeHelpers.js';
@@ -1049,4 +1051,15 @@ test('Compatibility hardening (v0.1.6): WebGL/VDI, Python < 3.10, and Linux libG
   const libGlu = getDiagnosticGuide('ImportError: libGLU.so.1: cannot open shared object file: No such file or directory');
   assert.ok(libGlu && /Missing Linux System Graphics Libraries/i.test(libGlu.title));
   assert.ok(libGlu.commands.some((c) => c.code.includes('libglu1-mesa')));
+});
+
+test('REX v0.1.12: IGES/IGS detection in isGmshDatasetHeader and vtkPolyData cell offset mapping', () => {
+  assert.equal(isGmshDatasetHeader({ solverHint: 'cad', format: 'iges' }), true);
+  assert.equal(isGmshDatasetHeader({ solverHint: 'cad', format: 'igs' }), true);
+  assert.equal(isGmshDatasetHeader({ solverHint: 'abaqus', format: 'inp' }), false);
+
+  assert.equal(mapPolyDataCellToPolyIndex(1081, 0, 160), 921);
+  assert.equal(mapPolyDataCellToPolyIndex(159, 0, 160), -1);
+  assert.equal(mapPolyDataCellToPolyIndex(5, 2, 3), 0);
+  assert.equal(mapPolyDataCellToPolyIndex(-1, 0, 0), -1);
 });

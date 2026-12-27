@@ -75,7 +75,13 @@ async function createCdpClient(wsUrl, preferChildFrameName = null) {
   const call = (method, params = {}) =>
     new Promise((resolve, reject) => {
       const id = seq++;
-      pending.set(id, { resolve, reject });
+      const t = setTimeout(() => {
+        if (pending.delete(id)) reject(new Error(`CDP call timed out after 25s: ${method}`));
+      }, 25000);
+      pending.set(id, {
+        resolve: (v) => { clearTimeout(t); resolve(v); },
+        reject: (e) => { clearTimeout(t); reject(e); },
+      });
       ws.send(JSON.stringify({ id, method, params }));
     });
 
@@ -149,11 +155,12 @@ async function openNewWebviewTarget(prevIds, openFn) {
 
 async function getViewportScreenBox(wbCdp, cdp) {
   const outer = await wbCdp.evalJs(`(() => {
-    const frames = Array.from(document.querySelectorAll('iframe.webview'));
+    const frames = Array.from(document.querySelectorAll('iframe.webview.ready'));
     const visible = frames.map(f => {
       const r = f.getBoundingClientRect();
-      return { left: r.left, top: r.top, width: r.width, height: r.height, area: r.width * r.height };
-    }).filter(r => r.width > 100 && r.height > 100);
+      const cs = getComputedStyle(f);
+      return { left: r.left, top: r.top, width: r.width, height: r.height, vis: cs.visibility, disp: cs.display, area: r.width * r.height };
+    }).filter(r => r.vis !== 'hidden' && r.disp !== 'none' && r.width > 100 && r.height > 100 && r.left >= 0 && r.top >= 0 && r.left < window.innerWidth && r.top < window.innerHeight);
     visible.sort((a, b) => b.area - a.area);
     return visible[0] || null;
   })()`);
@@ -209,6 +216,67 @@ async function cdpDragPointer(wbCdp, x0, y0, x1, y1, button = 'left', steps = 8)
     await new Promise((r) => setTimeout(r, 15));
   }
   await wbCdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x1, y: y1, button, clickCount: 1 });
+  await new Promise((r) => setTimeout(r, 250));
+}
+
+async function waitForQuickInput(wbCdp, textSubstr = '', timeoutMs = 8000) {
+  const ok = await waitUntil(
+    () =>
+      wbCdp.evalJs(
+        `(() => {
+          const w = document.querySelector('.quick-input-widget');
+          if (!w || getComputedStyle(w).display === 'none') return false;
+          const q = ${JSON.stringify(textSubstr)};
+          const ph = w.querySelector('input')?.getAttribute('placeholder') || '';
+          return !q || (w.textContent || '').includes(q) || ph.includes(q);
+        })()`
+      ),
+    timeoutMs
+  );
+  assert.equal(ok, true, `Timed out waiting for VS Code QuickInput (${textSubstr || 'any'})`);
+}
+
+async function sendQuickInputKey(wbCdp, key = 'Enter', code = 'Enter', vk = 13, text = '\r') {
+  await wbCdp.call('Page.bringToFront').catch(() => {});
+  await wbCdp.evalJs('document.querySelector(".quick-input-widget input")?.focus()');
+  await wbCdp.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: vk });
+  if (text) {
+    await wbCdp.call('Input.dispatchKeyEvent', { type: 'char', text, unmodifiedText: text, key, code, windowsVirtualKeyCode: vk });
+  }
+  await wbCdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk });
+}
+
+async function driveQuickPick(wbCdp, itemSubstr, timeoutMs = 8000) {
+  await waitForQuickInput(wbCdp, '', timeoutMs);
+  const pickedOk = await wbCdp.evalJs(
+    `(() => {
+      const rows = Array.from(document.querySelectorAll('.quick-input-list .monaco-list-row'));
+      const row = rows.find((r) => (r.textContent || '').includes(${JSON.stringify(itemSubstr)}));
+      if (!row) return false;
+      row.click();
+      return true;
+    })()`
+  );
+  assert.equal(pickedOk, true, `QuickPick item matching '${itemSubstr}' not found`);
+  await new Promise((r) => setTimeout(r, 150));
+}
+
+async function acceptSimpleDialog(wbCdp, timeoutMs = 8000) {
+  await waitForQuickInput(wbCdp, '', timeoutMs);
+  await new Promise((r) => setTimeout(r, 180));
+  const okClicked = await wbCdp.evalJs(
+    `(() => {
+      const btn = document.querySelector('.quick-input-action .monaco-button, .quick-input-header .monaco-button');
+      if (btn && ((btn.textContent || '').includes('OK') || (btn.textContent || '').includes('Save') || (btn.textContent || '').includes('Open'))) {
+        btn.click();
+        return true;
+      }
+      return false;
+    })()`
+  );
+  if (!okClicked) {
+    await sendQuickInputKey(wbCdp);
+  }
   await new Promise((r) => setTimeout(r, 250));
 }
 
@@ -386,18 +454,31 @@ exports.run = async () => {
     document.getElementById('btn-validate')?.click();
     await new Promise((r) => setTimeout(r, 100));
     const issueOk = document.querySelector('#issues .issue')?.textContent || '';
+    const pMpi = document.getElementById('p-mpi');
+    const pMem = document.getElementById('p-mem');
+    const pMode = document.getElementById('p-mode');
+    if (pMpi && pMem && pMode) {
+      pMpi.value = '2'; pMpi.dispatchEvent(new Event('change'));
+      pMem.value = '1024'; pMem.dispatchEvent(new Event('change'));
+      pMode.value = 'batch'; pMode.dispatchEvent(new Event('change'));
+      pMpi.value = '1'; pMpi.dispatchEvent(new Event('change'));
+      pMem.value = '512'; pMem.dispatchEvent(new Event('change'));
+      pMode.value = 'interactif'; pMode.dispatchEvent(new Event('change'));
+    }
     document.getElementById('btn-add-file')?.click();
     const afterAdd = document.querySelectorAll('#files-body tr').length;
     const dels = document.querySelectorAll('#files-body button');
     dels[dels.length - 1]?.click();
     const afterDel = document.querySelectorAll('#files-body tr').length;
-    return { before, afterAdd, afterDel, issueOk, runBtn: Boolean(document.getElementById('btn-run')) };
+    return { before, afterAdd, afterDel, issueOk, rawBtn: Boolean(document.getElementById('btn-raw')), runBtn: Boolean(document.getElementById('btn-run')) };
   })()`);
   assert.equal(expRes.before, 4);
   assert.equal(expRes.afterAdd, 5);
   assert.equal(expRes.afterDel, 4);
   assert.equal(expRes.runBtn, true);
   assert.equal(expCdp.consoleErrors.length + expCdp.exceptions.length, 0);
+  await expCdp.evalJs(`document.getElementById('btn-raw')?.click();`);
+  await waitUntil(() => vscode.window.activeTextEditor?.document.uri.fsPath.endsWith('code_aster_demo.export'), 5000);
   await new Promise((r) => setTimeout(r, 250));
   await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor').catch(() => {});
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -456,12 +537,18 @@ exports.run = async () => {
     const rainbowMidRgb = Array.from(cbCtx.getImageData(9, 70, 1, 1).data).slice(0, 3);
     setVal('#sel-cmap', 'Viridis (matplotlib)'); setVal('#sel-cmap-bands', '12'); setVal('#sel-cmap-scale', 'log10');
     setVal('#sel-cmap-bands', '256'); setVal('#sel-cmap-scale', 'linear');
+    for (const preset of ['gmsh', 'abaqus', 'macTrackpad', 'paraview']) setVal('#sel-mouse-preset', preset);
+    const dfField = document.getElementById('sel-deform-field');
+    if (dfField && dfField.options.length > 0) { dfField.value = dfField.options[0].value; dfField.dispatchEvent(new Event('change')); }
+    setVal('#inp-deform-scale', '2'); setVal('#inp-deform-scale', '1');
     click('#chk-deform'); click('#chk-warp-harmonic'); click('#btn-warp-play');
     const warpPlaying = document.getElementById('btn-warp-play').classList.contains('active');
     click('#btn-warp-play'); click('#chk-warp-harmonic'); click('#chk-deform');
-    click('#chk-thresh'); click('#btn-thresh-fit'); click('#chk-thresh');
-    setVal('#sel-slice-mode', 'clip'); setVal('#sel-slice-mode', 'slice'); setVal('#sel-slice-mode', 'off');
-    click('#chk-glyph'); click('#chk-glyph');
+    click('#chk-thresh'); setVal('#inp-thresh-min', '100'); setVal('#inp-thresh-max', '100000'); click('#btn-thresh-fit'); click('#chk-thresh');
+    setVal('#sel-slice-mode', 'clip'); setVal('#sel-slice-axis', 'custom'); setVal('#inp-slice-nx', '1'); setVal('#inp-slice-ny', '1'); setVal('#inp-slice-nz', '0'); setVal('#rng-slice-pos', '40', 'input'); click('#chk-slice-preview'); click('#chk-slice-flip'); setVal('#sel-slice-mode', 'slice'); setVal('#sel-slice-mode', 'off'); click('#chk-slice-preview');
+    const glField = document.getElementById('sel-glyph-field');
+    if (glField && glField.options.length > 0) { glField.value = glField.options[0].value; glField.dispatchEvent(new Event('change')); }
+    click('#chk-glyph'); setVal('#inp-glyph-stride', '1'); setVal('#inp-glyph-scale', '1.5'); click('#chk-glyph');
     setVal('#inp-calc-name', 'DispMm', 'input');
     setVal('#inp-calc-expr', 'mag(DEPL) * 1000', 'input');
     click('#btn-calc-apply');
@@ -583,6 +670,68 @@ exports.run = async () => {
     if (document.getElementById('btn-probe')?.classList.contains('active')) document.getElementById('btn-probe')?.click();
   })()`);
 
+  // Exhaustive live VS Code button checks: sidebar-resizer, PNG 1x/Report/Alpha, Save/Load View, CSV exports, Split Compare
+  const resizerPt = await getSelectorScreenPoint(wbCdp, vtuCdp, '#sidebar-resizer');
+  const sbWidthBefore = await vtuCdp.evalJs(`document.getElementById('sidebar').getBoundingClientRect().width`);
+  if (resizerPt) {
+    await cdpDragPointer(wbCdp, resizerPt.x, resizerPt.y, resizerPt.x + 35, resizerPt.y, 'left', 4);
+  }
+  const sbWidthAfter = await vtuCdp.evalJs(`document.getElementById('sidebar').getBoundingClientRect().width`);
+  assert.ok(sbWidthAfter >= sbWidthBefore + 15, `Expected sidebar-resizer drag to widen sidebar (${sbWidthBefore} -> ${sbWidthAfter})`);
+
+  // Click real PNG export dropdown items + Bookmark + CSV exports via VS Code simpleDialog
+  await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-shot-1x')?.click();`);
+  await acceptSimpleDialog(wbCdp);
+  await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-shot-report')?.click();`);
+  await acceptSimpleDialog(wbCdp);
+  await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-shot-alpha')?.click();`);
+  await acceptSimpleDialog(wbCdp);
+  await vtuCdp.evalJs(`document.getElementById('btn-save-view')?.click();`);
+  await acceptSimpleDialog(wbCdp);
+  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'cantilever_beam_1x.png')), 5000), true, 'Expected live btn-shot-1x PNG on disk');
+  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'cantilever_beam_report_2x.png')), 5000), true, 'Expected live btn-shot-report PNG on disk');
+  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'cantilever_beam_transparent_2x.png')), 5000), true, 'Expected live btn-shot-alpha PNG on disk');
+  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'cantilever_beam.vtu.fwb-view.json')), 5000), true, 'Expected live btn-save-view JSON on disk');
+
+  await vtuCdp.evalJs(`document.getElementById('btn-plot-line')?.click(); const ax = document.getElementById('sel-plot-axis'); ax.value = 'x'; ax.dispatchEvent(new Event('change')); document.getElementById('btn-export-csv')?.click();`);
+  await acceptSimpleDialog(wbCdp);
+  const tblField = await vtuCdp.evalJs(`document.getElementById('btn-close-chart')?.click(); document.getElementById('btn-table')?.click(); document.getElementById('btn-table-csv')?.click(); document.getElementById('sel-field')?.value || 'field';`);
+  await acceptSimpleDialog(wbCdp);
+  await vtuCdp.evalJs(`document.getElementById('btn-close-table')?.click();`);
+  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'plot_over_x.csv')), 5000), true, 'Expected Plot Over Line CSV export on disk');
+  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, `extremes_${tblField}.csv`)), 5000), true, `Expected Top-25 Table CSV export (extremes_${tblField}.csv) on disk`);
+
+  await vtuCdp.evalJs(`document.getElementById('btn-load-view')?.click();`);
+  await waitForQuickInput(wbCdp, '', 8000);
+  await wbCdp.evalJs('document.querySelector(".quick-input-widget input")?.focus()');
+  await wbCdp.call('Input.insertText', { text: 'cantilever_beam.vtu.fwb-view.json' });
+  await new Promise((r) => setTimeout(r, 150));
+  await sendQuickInputKey(wbCdp);
+  await new Promise((r) => setTimeout(r, 250));
+
+  await vtuCdp.evalJs(`document.getElementById('btn-compare')?.click();`);
+  await waitForQuickInput(wbCdp, '', 8000);
+  await wbCdp.evalJs(`(() => {
+    const inp = document.querySelector('.quick-input-widget input');
+    if (inp) {
+      inp.focus();
+    }
+  })()`);
+  await wbCdp.call('Input.insertText', { text: 'cantilever_beam.vtu' });
+  await new Promise((r) => setTimeout(r, 150));
+  await sendQuickInputKey(wbCdp);
+  const cmpVisible = await waitUntil(() => vtuCdp.evalJs(`!document.getElementById('compare-pane')?.classList.contains('hidden')`), 10000);
+  assert.equal(cmpVisible, true, 'Expected Split Compare pane visible after picking secondary file');
+  const cmpTitle = await vtuCdp.evalJs(`(() => {
+    document.getElementById('chk-compare-link')?.click();
+    document.getElementById('chk-compare-diff')?.click();
+    const t = document.getElementById('lbl-compare-title')?.textContent || '';
+    document.getElementById('btn-compare-close')?.click();
+    return t;
+  })()`);
+  assert.ok(cmpTitle.includes('Diff'), `Expected Diff title in Compare pane, got: ${cmpTitle}`);
+  vtuRes.compareDiffTitle = cmpTitle;
+
   assert.equal(vtuCdp.consoleErrors.length + vtuCdp.exceptions.length, 0);
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   vtuCdp.ws.close();
@@ -606,6 +755,10 @@ exports.run = async () => {
     document.getElementById('btn-next-step').click();
     await new Promise((r) => setTimeout(r, 250));
     const lbl = document.getElementById('lbl-time').textContent;
+    const fpsEl = document.getElementById('sel-fps');
+    if (fpsEl) { fpsEl.value = '12'; fpsEl.dispatchEvent(new Event('change')); fpsEl.value = '4'; fpsEl.dispatchEvent(new Event('change')); }
+    const rngStep = document.getElementById('rng-step');
+    if (rngStep) { rngStep.value = '2'; rngStep.dispatchEvent(new Event('input')); }
     document.getElementById('btn-plot-line').click();
     const ax = document.getElementById('sel-plot-axis');
     ax.value = 'overTime';
@@ -636,10 +789,14 @@ exports.run = async () => {
       const el2 = chips.find(c => (c.textContent || '').includes('BRACKET_2:TIP_SECTION'));
       const n1 = chips.find(c => (c.textContent || '').includes('BRACKET_1:CLAMPED_END'));
       if (!el1 || !el2 || !n1) return null;
+      document.getElementById('chk-bc-symbols')?.click();
+      document.getElementById('chk-bc-symbols')?.click();
+      document.getElementById('chk-group-isolate-nodes')?.click();
       el1.click(); el2.click(); n1.click();
       const activeCount = document.querySelectorAll('#group-chips .fw-chip.active').length;
       const summaryTxt = document.getElementById('lbl-groups-summary')?.textContent;
       const statsTxt = document.getElementById('lbl-stats')?.textContent;
+      document.getElementById('chk-group-isolate-nodes')?.click();
       document.getElementById('btn-groups-all')?.click();
       const clearedCount = document.querySelectorAll('#group-chips .fw-chip[data-group-key].active').length;
       return { activeCount, summaryTxt, statsTxt, clearedCount, bc: document.getElementById('bc-load-badge')?.textContent };
@@ -666,16 +823,42 @@ exports.run = async () => {
       await new Promise((r) => setTimeout(r, 300));
       assert.ok((vscode.window.activeTextEditor?.document.getText() || '').includes('DEPL'));
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+      prevIds = await listIframeIds();
+      const npzCdp = await openNewWebviewTarget(prevIds, () =>
+        vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(WS_DIR, 'test_fields.npz')), 'femWorkbench.npzViewer')
+      );
+      await waitForViewerReady(npzCdp, 'test_fields.npz');
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      npzCdp.ws.close();
+    }
+    if (fs.existsSync(path.join(WS_DIR, 'test_diag.odb'))) {
+      prevIds = await listIframeIds();
+      const odbCdp = await openNewWebviewTarget(prevIds, () =>
+        vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(WS_DIR, 'test_diag.odb')), 'femWorkbench.npzViewer')
+      );
+      const odbErrOk = await waitUntil(
+        () => odbCdp.evalJs(`((document.querySelector('.fw-diag-card')?.textContent || document.querySelector('.fw-error-box')?.textContent || '')).includes('.odb')`),
+        10000
+      );
+      assert.equal(odbErrOk, true, 'Expected honest proprietary .odb diagnostic card (.fw-diag-card) in live VS Code');
+      await odbCdp.evalJs(`document.querySelector('.diag-copy-btn')?.click(); document.getElementById('btn-diag-env')?.click();`);
+      await waitUntil(() => (vscode.window.activeTextEditor?.document.getText() || '').includes('FEM Workbench Environment Diagnostics'), 8000);
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      odbCdp.ws.close();
     }
     summary.stages.pythonReaders = { inpBc, cdbBc };
   }
 
+  console.log('[kaizen-stage] 6. pythonReaders done, starting 7. gmshStudio');
   if (hasGmsh) {
     prevIds = await listIframeIds();
     const gmshCdp = await openNewWebviewTarget(prevIds, () =>
       vscode.commands.executeCommand('femWorkbench.openInGmshStudio', vscode.Uri.file(path.join(WS_DIR, 'gmsh_pipe_flange.py')))
     );
+    console.log('[kaizen-stage] 7a1. gmsh target opened');
     await waitForViewerReady(gmshCdp, 'gmsh_pipe_flange.py');
+    console.log('[kaizen-stage] 7a2. gmsh viewer ready');
     const gmshPre = await gmshCdp.evalJs(`(async () => {
       document.getElementById('tab-btn-gmsh').click();
       document.querySelector('#gmsh-entities-list .fw-chip')?.click();
@@ -691,6 +874,7 @@ exports.run = async () => {
     dirtyEdit.insert(pyUri, new vscode.Position(0, 0), '# dirty-unsaved-remesh-edit\n');
     await vscode.workspace.applyEdit(dirtyEdit);
     assert.equal(pyDocPre.isDirty, true, 'Expected gmsh_pipe_flange.py to be dirty before clicking Remesh');
+    console.log('[kaizen-stage] 7a3. running gmshRes');
     const gmshRes = await gmshCdp.evalJs(`(async () => {
       const waitRemesh = async (fn, pred) => {
         const prev = document.getElementById('lbl-stats').textContent;
@@ -727,10 +911,90 @@ exports.run = async () => {
       document.getElementById('btn-isolate-bad-q').click();
       document.getElementById('btn-gmsh-q-sicn').click();
       const stats = await waitRemesh(() => document.getElementById('btn-gmsh-refine').click());
+      const waitSettled = async (label, fn) => {
+        fn();
+        await new Promise((r) => setTimeout(r, 250));
+        const t0 = Date.now();
+        while (Date.now() - t0 < 5000) {
+          const ov = document.getElementById('status-overlay');
+          if (ov?.classList.contains('hidden')) return label + ':' + document.getElementById('lbl-stats').textContent;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        return label + ':TIMEOUT_OV=' + (document.getElementById('status-overlay')?.textContent || '').trim().slice(0, 120);
+      };
+      const optLog = [];
+      const orderEl = document.getElementById('sel-gmsh-order');
+      const algo2dEl = document.getElementById('sel-gmsh-algo2d');
+      const algo3dEl = document.getElementById('sel-gmsh-algo3d');
+      const smoothEl = document.getElementById('inp-gmsh-smooth');
+      const curvEl = document.getElementById('chk-gmsh-curvature');
+      const optEl = document.getElementById('sel-gmsh-optimize');
+      optLog.push(await waitSettled('order2', () => { orderEl.value = '2'; orderEl.dispatchEvent(new Event('change')); }));
+      optLog.push(await waitSettled('algo2d5', () => { algo2dEl.value = '5'; algo2dEl.dispatchEvent(new Event('change')); }));
+      optLog.push(await waitSettled('algo3d10', () => { algo3dEl.value = '10'; algo3dEl.dispatchEvent(new Event('change')); }));
+      optLog.push(await waitSettled('smooth3', () => { smoothEl.value = '3'; smoothEl.dispatchEvent(new Event('change')); }));
+      optLog.push(await waitSettled('curv', () => { curvEl.click(); }));
+      optLog.push(await waitSettled('netgen', () => { optEl.value = 'Netgen'; optEl.dispatchEvent(new Event('change')); }));
+      optLog.push(await waitSettled('reset', () => { orderEl.value = '1'; optEl.value = 'none'; algo2dEl.value = '6'; algo3dEl.value = '1'; smoothEl.value = '0'; if (curvEl.checked) curvEl.checked = false; orderEl.dispatchEvent(new Event('change')); }));
+      document.getElementById('chk-cad-curves')?.click();
+      document.getElementById('chk-cad-curves')?.click();
+      document.getElementById('chk-cad-points')?.click();
+      document.getElementById('chk-cad-points')?.click();
+      document.getElementById('chk-gmsh-autoremesh')?.click();
       const ovHidden = document.getElementById('status-overlay').classList.contains('hidden');
       const ovText = document.getElementById('status-overlay').textContent;
-      return { ovHidden, ovText, statsHexOnOpen, stats1d, stats2d, statsHex3d, statsFine, stats };
+      return { ovHidden, ovText, statsHexOnOpen, stats1d, stats2d, statsHex3d, statsFine, stats, optLog };
     })()`);
+    console.log('[kaizen-stage] 7b. gmshRes opts:', JSON.stringify(gmshRes.optLog));
+    await gmshCdp.evalJs(`(() => {
+      const th = document.getElementById('chk-thresh');
+      if (th && th.checked) th.click();
+      document.querySelector('#viewcube .cam-preset[data-view="iso"]')?.click();
+      document.getElementById('gmsh-cad-inspector')?.classList.add('hidden');
+      document.getElementById('btn-gmsh-pick-cad')?.click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 200));
+    const gmshBox = await getViewportScreenBox(wbCdp, gmshCdp);
+    if (gmshBox) {
+      await wbCdp.call('Page.bringToFront').catch(() => {});
+      const hitEl = await wbCdp.evalJs(`(() => {
+        const el = document.elementFromPoint(${gmshBox.cx}, ${gmshBox.cy});
+        return el ? el.tagName + '#' + el.id + '.' + el.className : 'null';
+      })()`);
+      console.log('[kaizen-stage] 7c0. elementFromPoint:', hitEl);
+      await cdpClickPoint(wbCdp, gmshBox.cx, gmshBox.cy);
+    }
+    const pickDiag = await gmshCdp.evalJs(`(() => {
+      const ov = document.getElementById('status-overlay')?.classList.contains('hidden');
+      const insp = document.getElementById('gmsh-cad-inspector')?.textContent || '';
+      const activePick = document.getElementById('btn-gmsh-pick-cad')?.classList.contains('active');
+      const lastPick = document.getElementById('btn-gmsh-pick-cad')?.dataset.lastPick || '';
+      const lbl = document.getElementById('lbl-stats')?.textContent || '';
+      const fields = Array.from(document.getElementById('sel-field')?.options || []).map(o => o.value);
+      const canvas = document.querySelector('#viewport canvas');
+      const rect = document.getElementById('viewport')?.getBoundingClientRect();
+      return { ov, insp, activePick, lastPick, lbl, fields, cw: canvas?.width, ch: canvas?.height, rw: rect?.width, rh: rect?.height };
+    })()`);
+    console.log('[kaizen-stage] 7c. pickDiag:', JSON.stringify(pickDiag), 'gmshBox:', JSON.stringify(gmshBox));
+    const cadPickedVis = await waitUntil(() => gmshCdp.evalJs(`!document.getElementById('gmsh-cad-inspector')?.classList.contains('hidden')`), 5000);
+    assert.equal(cadPickedVis, true, 'Expected live canvas Pick CAD Surface Tag click to open CAD inspector');
+    console.log('[kaizen-stage] 7d. clicking export vtu');
+    await gmshCdp.evalJs(`(() => {
+      document.getElementById('btn-cad-isolate')?.click();
+      const th = document.getElementById('chk-thresh');
+      if (th && th.checked) th.click();
+      document.getElementById('btn-cad-add-vol')?.click();
+      document.getElementById('btn-cad-add-size')?.click();
+      const expFmt = document.getElementById('sel-gmsh-export');
+      if (expFmt) expFmt.value = 'vtu';
+      document.getElementById('btn-gmsh-export')?.click();
+    })()`);
+    console.log('[kaizen-stage] 7e. waiting acceptSimpleDialog');
+    await acceptSimpleDialog(wbCdp);
+    console.log('[kaizen-stage] 7f. waiting gmshVtuOk');
+    const gmshVtuOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'gmsh_pipe_flange.vtu')), 10000);
+    assert.equal(gmshVtuOk, true, 'Expected btn-gmsh-export to write gmsh_pipe_flange.vtu');
+    await gmshCdp.evalJs(`document.getElementById('btn-gmsh-pick-cad')?.click()`);
     assert.equal(gmshPre.cadOpen && gmshRes.ovHidden, true, `Gmsh Studio final overlay not hidden: ${JSON.stringify({ gmshPre, gmshRes })}`);
     assert.equal(/0 vol/.test(gmshRes.statsHexOnOpen), false, `REX v0.1.7: Direct Recombine click on open must produce >0 volume hexes, got: ${gmshRes.statsHexOnOpen}`);
     assert.ok(!gmshRes.statsHexOnOpen.startsWith('343 pts'), `Direct Recombine click on open must remesh to all-hex, got: ${gmshRes.statsHexOnOpen}`);
@@ -744,6 +1008,7 @@ exports.run = async () => {
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     gmshCdp.ws.close();
     summary.stages.gmshStudio = gmshRes;
+    console.log('[kaizen-stage] 7. gmshStudio done, starting externalRmed');
   } else if (REQUIRE_LIVE_SOLVERS) {
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but Python gmsh was not found.');
   }
@@ -779,10 +1044,14 @@ exports.run = async () => {
       const selectedCnt = chips.filter(c => c.classList.contains('active')).length;
       const summary = document.getElementById('lbl-groups-summary')?.textContent || '';
       const clearBtnVis = !document.getElementById('btn-groups-clear')?.classList.contains('hidden');
+      const elgaEl = document.getElementById('chk-elga-cloud');
+      const hasElga = Boolean(elgaEl && !elgaEl.disabled);
+      if (hasElga) { elgaEl.click(); elgaEl.click(); }
       return {
         compVal,
         fissCount,
         clearBtnVis,
+        hasElga,
         nodeCount: nodeChips.length,
         elemCount: elemChips.length,
         lineCount: lineChips.length,
@@ -866,7 +1135,69 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     summary.stages.rex019Checks = { stepTabVis, igesTabVis, convStats };
   }
 
-  // 9. Live Code_Aster Docker & FEniCSx Serial+MPI Solvers
+  // 9. Remaining Untested VS Code Commands
+  console.log('[kaizen-stage] 9. remaining commands starting');
+  await vscode.commands.executeCommand('femWorkbench.createProjectManifest');
+  assert.equal(fs.existsSync(path.join(WS_DIR, 'fem-workbench.json')), true, 'Expected createProjectManifest to create fem-workbench.json');
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+  console.log('[kaizen-stage] 9a. validate comm + extractCatalog + convertToVtu');
+  await vscode.commands.executeCommand('femWorkbench.validateCodeAsterStudy', hoverCommUri);
+  await vscode.commands.executeCommand('femWorkbench.extractCodeAsterCatalog');
+
+  const convCmdPromise = vscode.commands.executeCommand('femWorkbench.convertToVtu', vscode.Uri.file(path.join(WS_DIR, 'abaqus_bracket.inp')));
+  await acceptSimpleDialog(wbCdp);
+  await convCmdPromise;
+  assert.equal(fs.existsSync(path.join(WS_DIR, 'abaqus_bracket.converted.vtu')), true, 'Expected convertToVtu command to write abaqus_bracket.converted.vtu');
+
+  console.log('[kaizen-stage] 9b. setOperatingMode + envHub + selectPy + openAdios');
+  const modePromise1 = vscode.commands.executeCommand('femWorkbench.setOperatingMode');
+  await driveQuickPick(wbCdp, 'Visualizer-Only Mode');
+  await modePromise1;
+  assert.equal(vscode.workspace.getConfiguration('femWorkbench').get('operatingMode'), 'visualizer-only');
+  const modePromise2 = vscode.commands.executeCommand('femWorkbench.setOperatingMode');
+  await driveQuickPick(wbCdp, 'Auto Mode');
+  await modePromise2;
+  assert.equal(vscode.workspace.getConfiguration('femWorkbench').get('operatingMode'), 'auto');
+  console.log('[kaizen-stage] 9b1. operatingMode done -> envHub');
+
+  const hubPromise = vscode.commands.executeCommand('femWorkbench.environmentHub');
+  await waitForQuickInput(wbCdp, 'FEM Workbench Environment Hub');
+  await sendQuickInputKey(wbCdp, 'Escape', 'Escape', 27, '');
+  await hubPromise;
+  console.log('[kaizen-stage] 9b2. envHub done -> selectPy');
+
+  const selPyPromise = vscode.commands.executeCommand('femWorkbench.selectPythonEnvironment');
+  await waitForQuickInput(wbCdp);
+  await sendQuickInputKey(wbCdp, 'Escape', 'Escape', 27, '');
+  await selPyPromise;
+  console.log('[kaizen-stage] 9b3. selectPy done -> openAdios');
+
+  const adiosPromise = vscode.commands.executeCommand('femWorkbench.openAdiosDirectory');
+  await waitForQuickInput(wbCdp);
+  await sendQuickInputKey(wbCdp, 'Escape', 'Escape', 27, '');
+  await adiosPromise;
+
+  console.log('[kaizen-stage] 9c. setupLocalPython + generateStudy');
+  let setupPromptVerified = false;
+  try {
+    await vscode.commands.executeCommand('femWorkbench.setupLocalPython');
+  } catch (err) {
+    setupPromptVerified = /Create an isolated Python virtual environment/i.test(String(err));
+  }
+  assert.equal(setupPromptVerified, true, 'Expected setupLocalPython to trigger explicit confirmation prompt');
+
+  const genPromise = vscode.commands.executeCommand('femWorkbench.generateStudy');
+  await driveQuickPick(wbCdp, 'Code_Aster');
+  await driveQuickPick(wbCdp, '3D Linear Elasticity');
+  await driveQuickPick(wbCdp, 'Steel S355');
+  await waitForQuickInput(wbCdp, 'Study base filename');
+  await sendQuickInputKey(wbCdp);
+  await genPromise;
+  assert.equal(fs.existsSync(path.join(WS_DIR, 'code_aster_elasticity.export')), true, 'Expected generateStudy to create code_aster_elasticity.export');
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+  // 10. Live Code_Aster Docker + Convergence Monitor & FEniCSx Serial+MPI Solvers
   if (HAS_DOCKER_ASTER) {
     await vscode.commands.executeCommand('femWorkbench.runCodeAster', exportUri);
     const asterOk = await waitUntil(() => {
@@ -874,7 +1205,15 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       return fs.existsSync(m) && fs.readFileSync(m, 'utf8').includes('DIAGNOSTIC JOB : OK');
     }, 30000);
     assert.equal(asterOk, true, 'Expected live Docker Code_Aster run to pass');
+    await vscode.commands.executeCommand('femWorkbench.openMessConvergence', vscode.Uri.file(path.join(WS_DIR, 'code_aster_demo.mess')));
+    const messWebviewOk = await waitUntil(async () => {
+      const list = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+      return list.some((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench'));
+    }, 8000);
+    assert.equal(messWebviewOk, true, 'Expected openMessConvergence to display Convergence Monitor webview');
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     summary.stages.liveCodeAster = asterOk;
+    console.log('[kaizen-stage] 10a. liveCodeAster + convergence done');
   } else if (REQUIRE_LIVE_SOLVERS) {
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but Docker local/code-aster:latest not found.');
   }
@@ -901,6 +1240,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     const mpiOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam_p1_000001.vtu')), 25000);
     assert.equal(mpiOk, true, 'Expected live FEniCSx MPI task to produce rank-1 .vtu');
     summary.stages.liveFenicsx = { serialOk, mpiOk };
+    console.log('[kaizen-stage] 10b. liveFenicsx serial+mpi done');
   } else if (REQUIRE_LIVE_SOLVERS) {
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but DOLFINx environment was not found.');
   }

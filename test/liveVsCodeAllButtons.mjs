@@ -69,6 +69,8 @@ function prepareIsolatedWorkspace(wsDir, pyExe) {
     'utf8'
   );
 
+  fs.writeFileSync(path.join(wsDir, 'test_diag.odb'), Buffer.from('SIMULIA_ODB_SYNTHETIC_STUB'));
+
   // Synthesize self-contained test_fields.npz if Python + numpy are available
   if (pyExe) {
     try {
@@ -137,6 +139,8 @@ async function main() {
       {
         ...(pyExe ? { 'femWorkbench.pythonPath': pyExe } : {}),
         'femWorkbench.autoOpenResults': false,
+        'files.simpleDialog.enable': true,
+        'window.dialogStyle': 'custom',
         'security.workspace.trust.enabled': false,
       },
       null,

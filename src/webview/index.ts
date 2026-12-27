@@ -56,7 +56,9 @@ import {
   ExtremeTupleRow,
   getCustomColormapPreset,
   getDiagnosticGuide,
+  isGmshDatasetHeader,
   isInternalMetadataField,
+  mapPolyDataCellToPolyIndex,
   MousePreset,
   normalizeVec3,
   parseViewBookmark,
@@ -860,14 +862,7 @@ class FemWebviewApp {
   private refreshConditionalSectionsVisibility(): void {
     if (!this.payload) return;
     const h = this.payload.header;
-    const isGmsh =
-      h.solverHint === 'gmsh' ||
-      h.format === 'msh' ||
-      h.format === 'geo' ||
-      h.format === 'py' ||
-      h.format === 'step' ||
-      h.format === 'stp' ||
-      h.format === 'brep';
+    const isGmsh = isGmshDatasetHeader(h);
     const qStats = (h.metadata as { qualityStats?: Record<string, number> } | undefined)?.qualityStats;
     const hasSurfaceCells = (h.timesteps[0]?.numSurfaceCells ?? 0) > 0;
     const metaBc = h.metadata as { bcMarkers?: unknown[]; loadMarkers?: unknown[] } | undefined;
@@ -1651,25 +1646,65 @@ class FemWebviewApp {
         this.cellPicker.initializePickList();
         this.cellPicker.addPickList(this.actor);
         this.cellPicker.pick([x, y, 0], renderer);
-        const cellId = this.cellPicker.getCellId();
+        const rawCellId = this.cellPicker.getCellId();
+        let polyCellId = mapPolyDataCellToPolyIndex(
+          rawCellId,
+          this.polyData.getNumberOfVerts(),
+          this.polyData.getNumberOfLines()
+        );
+        let fallbackPtId = -1;
+        if (polyCellId < 0 && this.activeRenderPolys.length > 0) {
+          this.pointPicker.setPickFromList(true);
+          this.pointPicker.initializePickList();
+          this.pointPicker.addPickList(this.actor);
+          this.pointPicker.pick([x, y, 0], renderer);
+          fallbackPtId = this.pointPicker.getPointId();
+          if (fallbackPtId >= 0) {
+            let ci = 0;
+            let p = 0;
+            while (p < this.activeRenderPolys.length) {
+              const cnt = this.activeRenderPolys[p];
+              if (cnt <= 0 || p + cnt >= this.activeRenderPolys.length) break;
+              for (let k = 1; k <= cnt; k++) {
+                if (this.activeRenderPolys[p + k] === fallbackPtId) {
+                  polyCellId = ci;
+                  break;
+                }
+              }
+              if (polyCellId >= 0) break;
+              p += 1 + cnt;
+              ci++;
+            }
+          }
+        }
         const curStep = this.resolveStepData(this.activeStep);
-        if (cellId >= 0 && curStep) {
+        let pickedSurfTag = 0;
+        if (polyCellId >= 0 && curStep) {
           if (this.sliceMode === 'clip' || this.sliceMode === 'slice') {
             this.elGmshCadInspector.classList.remove('hidden');
             this.elGmshCadInspector.innerHTML =
               '<div><strong>CAD Pick paused during Clip/Slice</strong> — turn Clip/Slice Off or click a Surface chip above.</div>';
             return;
           }
-          const mappedCellId = this.activeCellToSourceCell ? (this.activeCellToSourceCell[cellId] ?? -1) : cellId;
+          const mappedCellId = this.activeCellToSourceCell
+            ? (this.activeCellToSourceCell[polyCellId] ?? -1)
+            : polyCellId;
           const tagField =
             curStep.ts.fields.find((f) => f.name === 'Gmsh_SurfaceTag') ??
             curStep.ts.fields.find((f) => f.name === 'Gmsh_SurfacePhysicalID');
           if (tagField && mappedCellId >= 0) {
             const arr = this.getFieldData(curStep.payload, tagField);
-            const surfTag = Math.round(arr[mappedCellId] ?? 0);
-            if (surfTag > 0) this.inspectCadSurfaceTag(surfTag);
+            pickedSurfTag = Math.round(arr[mappedCellId] ?? 0);
+            if (pickedSurfTag > 0) this.inspectCadSurfaceTag(pickedSurfTag);
           }
         }
+        this.elGmshBtnPickCad.dataset.lastPick = JSON.stringify({
+          rawCellId,
+          polyOffset: this.polyData.getNumberOfVerts() + this.polyData.getNumberOfLines(),
+          polyCellId,
+          fallbackPtId,
+          pickedSurfTag,
+        });
         return;
       }
 
@@ -1695,7 +1730,12 @@ class FemWebviewApp {
         this.cellPicker.initializePickList();
         this.cellPicker.addPickList(this.actor);
         this.cellPicker.pick([x, y, 0], renderer);
-        const cId = this.cellPicker.getCellId();
+        const rawCId = this.cellPicker.getCellId();
+        const cId = mapPolyDataCellToPolyIndex(
+          rawCId,
+          mappedPd?.getNumberOfVerts() ?? 0,
+          mappedPd?.getNumberOfLines() ?? 0
+        );
         const cPos = this.cellPicker.getPickPosition() as [number, number, number];
         if (cId >= 0 && mappedPts.length > 0) {
           pos = [cPos[0], cPos[1], cPos[2]];
@@ -1992,14 +2032,7 @@ class FemWebviewApp {
     }
 
     // Gmsh Desktop section + Quality summary + CAD Points
-    const isGmsh =
-      h.solverHint === 'gmsh' ||
-      h.format === 'msh' ||
-      h.format === 'geo' ||
-      h.format === 'py' ||
-      h.format === 'step' ||
-      h.format === 'stp' ||
-      h.format === 'brep';
+    const isGmsh = isGmshDatasetHeader(h);
     if (isGmsh && (!h.groups || h.groups.length === 0)) {
       const warnDiv = document.createElement('div');
       warnDiv.className = 'fw-warning';

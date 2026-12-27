@@ -851,3 +851,16 @@ export function getCustomColormapPreset(name: string): CustomColormapPreset | nu
   return null;
 }
 
+const GMSH_FORMATS = new Set(['msh', 'geo', 'py', 'step', 'stp', 'brep', 'iges', 'igs']);
+
+/** Returns true when a dataset header represents a Gmsh script/mesh or CAD geometry editable in Gmsh Studio. */
+export function isGmshDatasetHeader(h: { solverHint: string; format: string }): boolean {
+  return h.solverHint === 'gmsh' || GMSH_FORMATS.has(h.format.toLowerCase());
+}
+
+/** Maps a vtkPolyData flat cell index (verts -> lines -> polys) to the 0-based surface polygon index. */
+export function mapPolyDataCellToPolyIndex(rawCellId: number, numVerts: number, numLines: number): number {
+  const polyOffset = Math.max(0, numVerts) + Math.max(0, numLines);
+  return rawCellId >= polyOffset ? rawCellId - polyOffset : -1;
+}
+

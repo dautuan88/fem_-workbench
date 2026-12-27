@@ -280,6 +280,7 @@ export function activate(context: vscode.ExtensionContext): void {
       });
       if (!saveUri) return;
 
+      let convertedOk = false;
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
@@ -289,10 +290,19 @@ export function activate(context: vscode.ExtensionContext): void {
         async (_progress, token) => {
           try {
             await pythonBridge.convertToVtu(uri.fsPath, saveUri.fsPath, 0, token);
-            const choice = await vscode.window.showInformationMessage(
-              `Converted to ${path.basename(saveUri.fsPath)}`,
-              'Open in FEM Viewer'
-            );
+            convertedOk = true;
+          } catch (err) {
+            vscode.window.showErrorMessage(`Conversion failed: ${String(err)}`);
+          }
+        }
+      );
+      if (convertedOk) {
+        void vscode.window
+          .showInformationMessage(
+            `Converted to ${path.basename(saveUri.fsPath)}`,
+            'Open in FEM Viewer'
+          )
+          .then(async (choice) => {
             if (choice === 'Open in FEM Viewer') {
               await vscode.commands.executeCommand(
                 'vscode.openWith',
@@ -300,11 +310,8 @@ export function activate(context: vscode.ExtensionContext): void {
                 FemViewerProvider.viewType
               );
             }
-          } catch (err) {
-            vscode.window.showErrorMessage(`Conversion failed: ${String(err)}`);
-          }
-        }
-      );
+          });
+      }
     }),
 
     vscode.commands.registerCommand('femWorkbench.inspectNpz', async (arg?: unknown) => {

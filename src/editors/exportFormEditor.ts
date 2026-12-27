@@ -36,6 +36,7 @@ export class ExportFormEditorProvider implements vscode.CustomTextEditorProvider
     webviewPanel.webview.html = this.getHtml(webviewPanel.webview);
 
     let applyingEdit = false;
+    let editChain: Promise<void> = Promise.resolve();
 
     const pushState = async () => {
       const manifest = parseCodeAsterExport(document.getText());
@@ -74,21 +75,30 @@ export class ExportFormEditorProvider implements vscode.CustomTextEditorProvider
       if (msg.type === 'ready') {
         await pushState();
       } else if (msg.type === 'updateManifest' && msg.manifest) {
-        const nextText = serializeCodeAsterExport(msg.manifest);
-        if (nextText === document.getText()) return;
-        applyingEdit = true;
-        try {
-          const edit = new vscode.WorkspaceEdit();
-          const fullRange = new vscode.Range(
-            document.positionAt(0),
-            document.positionAt(document.getText().length)
-          );
-          edit.replace(document.uri, fullRange, nextText);
-          await vscode.workspace.applyEdit(edit);
-        } finally {
-          applyingEdit = false;
-        }
-        await pushState();
+        const nextManifest = msg.manifest;
+        const run = editChain.then(async () => {
+          const curText = document.getText();
+          const nextText = serializeCodeAsterExport(nextManifest);
+          if (nextText === curText) return;
+          applyingEdit = true;
+          try {
+            const edit = new vscode.WorkspaceEdit();
+            const fullRange = new vscode.Range(
+              document.positionAt(0),
+              document.positionAt(curText.length)
+            );
+            edit.replace(document.uri, fullRange, nextText);
+            await vscode.workspace.applyEdit(edit);
+          } finally {
+            applyingEdit = false;
+          }
+          await pushState();
+        });
+        editChain = run.catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          void vscode.window.showErrorMessage(`Failed to update .export file: ${message}`);
+        });
+        await editChain;
       } else if (msg.type === 'runStudy') {
         await document.save();
         await vscode.commands.executeCommand('femWorkbench.runCodeAster', document.uri);

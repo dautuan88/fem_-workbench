@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.12] - 2026-12-27
+
+### Fixed & Verified (21/21 Commands + All Interactive Controls Live VS Code Sweep)
+- **Gmsh CAD Pick & Probe Polygon Index Offset (`src/webview/index.ts`, `src/webview/caeHelpers.ts`)**: Added `mapPolyDataCellToPolyIndex()` subtracting `getNumberOfVerts() + getNumberOfLines()` from `vtkCellPicker.getCellId()` on meshes with 1D CAD curve lines (`polyOffset`) plus a `vtkPointPicker`-to-surface-cell fallback so 3D canvas `Pick CAD Surface Tag` resolves exact surface tags cleanly.
+- **Keep Gmsh 3D Studio Visible When Inserting Snippets (`src/editors/femViewerProvider.ts`)**: Switched `performInsertGmshSnippet` default fallback column from `vscode.ViewColumn.One` to `vscode.ViewColumn.Beside` so inserting `+ Phys Surf`, `+ Vol`, or `+ MeshSize` never covers the active 3D Viewer.
+- **Race-Free Edits & Auto-Remesh Guard (`src/editors/exportFormEditor.ts`, `src/editors/femViewerProvider.ts`)**: Serialized concurrent `WorkspaceEdit` updates (`editChain` in `.export` Form, `snippetEditChain` + watcher suppression before remesh/export in `FemViewerProvider`) so rapid parameter edits, multi-button CAD snippet clicks, and `Export` under `Auto-Remesh on Save` never fail or cancel in-flight exports.
+- **Non-Blocking `convertToVtu` Completion Toast (`src/extension.ts`)**: Moved `"Open in FEM Viewer"` action toast outside `withProgress()` so conversion progress completes immediately when the `.converted.vtu` file is ready.
+- **IGES Detection & Compare Picker Completeness (`src/webview/caeHelpers.ts`, `src/editors/femViewerProvider.ts`)**: Unified `isGmshDatasetHeader()` (adding `iges`/`igs`) and added `pvtu`, `step`, `stp`, `brep`, `iges`, `igs` to Split Compare's Open dialog filters.
+- **Full 21-Command + UI Coverage (`test/suite/liveVsCodeSuite.js`, `test/vtkParser.test.ts`)**: Expanded live VS Code verification to exercise all 21 commands (`generateStudy`, `convertToVtu`, `openMessConvergence`, `extractCodeAsterCatalog`, `createProjectManifest`, `environmentHub`, `setOperatingMode`, `selectPythonEnvironment`, `openAdiosDirectory`, `setupLocalPython`, etc.), `btn-shot-1x`/`report`/`alpha`, `btn-save-view`/`load-view`, `btn-export-csv`/`table-csv`, `btn-compare`, `sidebar-resizer`, `.npz`/`.odb`, and all Gmsh Studio controls.
+
 ## [0.1.11] - 2026-12-26
 
 ### Fixed (Post-v0.1.10 Live Marketplace Installation Kaizen Audit / REX)
