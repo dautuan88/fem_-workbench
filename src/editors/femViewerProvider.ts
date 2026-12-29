@@ -1050,10 +1050,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       return encodeFwb1(parsedXdmf);
     };
 
-    const preferPython =
-      operatingMode !== 'visualizer-only' &&
-      backendMode === 'python-preferred' &&
-      fileSizeMB >= 0;
+    const preferPython = operatingMode !== 'visualizer-only' && backendMode === 'python-preferred';
 
     if (zeroPythonExtendedExts.has(ext) && !preferPython) {
       return runZeroPythonExtended();

@@ -65,6 +65,17 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
   const elemEntityTags: number[] = [];
   const elemDims: number[] = [];
 
+  let missingNodeRefs = 0;
+  let skippedUnknownElems = 0;
+  const nodeIdx = (nid: number): number => {
+    const v = nodeIdToIdx.get(nid);
+    if (v === undefined) {
+      missingNodeRefs++;
+      return 0;
+    }
+    return v;
+  };
+
   while (pos < raw.length) {
     const [line, nextPos] = readLine(raw, pos);
     pos = nextPos;
@@ -107,6 +118,34 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
         if (endTag === '$EndPhysicalNames') break;
       }
     } else if (line === '$Entities') {
+      if (isBinary && version >= 4.0) {
+        const counts = [0, 8, 16, 24].map((o) => Number(view.getBigUint64(pos + o, true)));
+        pos += 32;
+        for (let dim = 0; dim < 4; dim++) {
+          for (let k = 0; k < counts[dim]; k++) {
+            const etag = view.getInt32(pos, true);
+            pos += 4 + (dim === 0 ? 24 : 48);
+            const numPhys = Number(view.getBigUint64(pos, true));
+            pos += 8;
+            const pIds: number[] = [];
+            for (let pi = 0; pi < numPhys; pi++) {
+              pIds.push(view.getInt32(pos, true));
+              pos += 4;
+            }
+            if (dim > 0) {
+              const numBound = Number(view.getBigUint64(pos, true));
+              pos += 8 + 4 * numBound;
+            }
+            if (pIds.length > 0) entityToPhysical.set(`${dim}:${etag}`, pIds);
+          }
+        }
+        while (pos < raw.length) {
+          const [endTag, pEnd] = readLine(raw, pos);
+          pos = pEnd;
+          if (endTag === '$EndEntities') break;
+        }
+        continue;
+      }
       const [cntLine, p2] = readLine(raw, pos);
       pos = p2;
       const [nPts, nCurv, nSurf, nVol] = cntLine.split(/\s+/).map((x) => parseInt(x, 10) || 0);
@@ -238,7 +277,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
               }
               const nodes: number[] = [];
               for (let ni = 0; ni < nNodes; ni++) {
-                nodes.push(nodeIdToIdx.get(view.getInt32(pos, true)) ?? 0);
+                nodes.push(nodeIdx(view.getInt32(pos, true)));
                 pos += 4;
               }
               cellNodesList.push(nodes);
@@ -258,8 +297,13 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             const nTags = vals[2] || 0;
             const ptag = nTags >= 1 ? vals[3] : 0;
             const etag = nTags >= 2 ? vals[4] : 0;
-            const [vtype] = GMSH_TO_VTK[etype] ?? [7, 1];
-            const nodes = vals.slice(3 + nTags).map((nid) => nodeIdToIdx.get(nid) ?? 0);
+            const spec2 = GMSH_TO_VTK[etype];
+            if (!spec2) {
+              skippedUnknownElems++;
+              continue;
+            }
+            const vtype = spec2[0];
+            const nodes = vals.slice(3 + nTags).map((nid) => nodeIdx(nid));
             cellNodesList.push(nodes);
             cellTypesList.push(vtype);
             elemPhysTags.push(ptag);
@@ -285,7 +329,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
               pos += 8; // eid
               const nodes: number[] = [];
               for (let ni = 0; ni < nNodes; ni++) {
-                nodes.push(nodeIdToIdx.get(Number(view.getBigUint64(pos, true))) ?? 0);
+                nodes.push(nodeIdx(Number(view.getBigUint64(pos, true))));
                 pos += 8;
               }
               cellNodesList.push(nodes);
@@ -304,13 +348,18 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             pos = p3;
             const bp = bhdr.split(/\s+/).map((x) => parseInt(x, 10));
             const [edim, etag, etype, nInBlock] = bp;
-            const [vtype] = GMSH_TO_VTK[etype] ?? [7, 1];
+            const spec2 = GMSH_TO_VTK[etype];
+            const vtype = spec2 ? spec2[0] : 0;
             const ptag = entityToPhysical.get(`${edim}:${etag}`)?.[0] ?? 0;
             for (let k = 0; k < nInBlock; k++) {
               const [eLine, pN] = readLine(raw, pos);
               pos = pN;
+              if (!spec2) {
+                skippedUnknownElems++;
+                continue;
+              }
               const vals = eLine.split(/\s+/).map((x) => parseInt(x, 10));
-              const nodes = vals.slice(1).map((nid) => nodeIdToIdx.get(nid) ?? 0);
+              const nodes = vals.slice(1).map((nid) => nodeIdx(nid));
               cellNodesList.push(nodes);
               cellTypesList.push(vtype);
               elemPhysTags.push(ptag);
@@ -476,7 +525,11 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
   const hasSurfPhys = surfPhysArr.some((v) => v !== 0);
   const dimLabels: Record<number, string> = { 0: 'Point', 1: 'Curve', 2: 'Surface', 3: 'Volume' };
   const groups: FwbGroupMeta[] = [];
-  for (const [key, name] of [...physicalNames.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [key, name] of [...physicalNames.entries()].sort((a, b) => {
+    const [ad, at] = a[0].split(':').map(Number);
+    const [bd, bt] = b[0].split(':').map(Number);
+    return ad - bd || at - bt;
+  })) {
     const [dimStr, tagStr] = key.split(':');
     const dim = parseInt(dimStr, 10);
     const tag = parseInt(tagStr, 10);
@@ -519,6 +572,12 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
   }
 
   const warnings: string[] = [];
+  if (missingNodeRefs > 0) {
+    warnings.push(`Gmsh mesh references ${missingNodeRefs} undefined node id(s); those were mapped to node 0 (corrupt or truncated file?).`);
+  }
+  if (skippedUnknownElems > 0) {
+    warnings.push(`Skipped ${skippedUnknownElems} element(s) of unsupported Gmsh element types.`);
+  }
   if (qRes.stats.invertedCount > 0) {
     warnings.push(`Detected ${qRes.stats.invertedCount} inverted/negative-Jacobian element(s) in Gmsh mesh.`);
   }

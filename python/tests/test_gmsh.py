@@ -86,6 +86,29 @@ $EndElements
     assert np.allclose(ds4.timesteps[0].fields["Gmsh_PhysicalID"].data, 7.0)
     assert any(g["name"] == "PipeWall" for g in ds4.groups)
 
+    # D1 regression: binary Gmsh v4.1 $Entities must preserve physical groups without crashing
+    gmsh = pytest.importorskip("gmsh")
+    msh4_bin = tmp_path / "box_v4_bin.msh"
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("binv4")
+        box_tag = gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
+        gmsh.model.occ.synchronize()
+        gmsh.model.addPhysicalGroup(3, [box_tag], 10, "VOL_TEN")
+        gmsh.model.addPhysicalGroup(2, [1], 2, "FACE_TWO")
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 0.6)
+        gmsh.model.mesh.generate(3)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
+        gmsh.option.setNumber("Mesh.Binary", 1)
+        gmsh.write(str(msh4_bin))
+    finally:
+        gmsh.finalize()
+    ds_bin = load_fem_dataset(msh4_bin)
+    assert ds_bin.timesteps[0].num_volume_cells > 0
+    gmap = {g["name"]: g.get("count", 0) for g in ds_bin.groups}
+    assert gmap.get("VOL_TEN", 0) > 0 and gmap.get("FACE_TWO", 0) > 0
+
 
 def test_live_gmsh_geo_and_python_script_meshing_and_export(tmp_path: Path) -> None:
     pytest.importorskip("gmsh")

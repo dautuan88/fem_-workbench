@@ -143,7 +143,7 @@ function loadDataItem(
     return { values, shape: dims, isInt };
   }
 
-  throw new Error(`Unsupported XDMF DataItem Format='${fmt}'`);
+  throw new Error(`Unsupported XDMF DataItem Format='${fmt}' in zero-Python reader (use HDF or XML; Binary needs the Python backend).`);
 }
 
 interface CachedGeom {
@@ -218,14 +218,22 @@ export async function parseXdmfBuffer(
           const flat = topoLoaded.values;
           while (k < flat.length) {
             const code = Math.trunc(flat[k++]);
-            const [vt, nn] = XDMF_MIXED_TO_VTK[code] ?? [7, 3];
+            const mspec = XDMF_MIXED_TO_VTK[code];
+            if (!mspec) throw new Error(`Unsupported XDMF mixed topology cell code ${code} in zero-Python reader.`);
+            const [vt, nn] = mspec;
             const nodes: number[] = [];
             for (let j = 0; j < nn && k < flat.length; j++, k++) nodes.push(Math.trunc(flat[k]));
             cellTypes.push(vt);
             cellNodes.push(nodes);
           }
         } else {
-          const [vt, nn] = XDMF_TO_VTK[ttype] ?? [5, 3];
+          const spec = XDMF_TO_VTK[ttype];
+          if (!spec) {
+            throw new Error(
+              `Unsupported XDMF TopologyType='${topoEl.attrs.TopologyType ?? ''}' in zero-Python reader; select a Python environment (femWorkbench.selectPythonEnvironment) or export VTU/PVD from DOLFINx.`
+            );
+          }
+          const [vt, nn] = spec;
           const rows = Math.floor(topoLoaded.values.length / nn);
           for (let r = 0; r < rows; r++) {
             const nodes: number[] = [];

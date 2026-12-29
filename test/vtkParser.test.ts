@@ -1384,3 +1384,76 @@ test('Zero-Python pre-existing file readers: Abaqus .inp, ANSYS .cdb, Gmsh .msh,
   assert.equal(typeof odbDiag.canInvokePythonBridge, 'boolean');
   assert.ok(odbDiag.canInvokePythonBridge || /\.odb/i.test(odbDiag.errorMessage));
 });
+
+test('Zero-Python D1-D5 regressions: binary v4.1 $Entities, numeric group sort, dangling nodes/unknown types, and XDMF unknown topology', async () => {
+  // Build a genuine binary Gmsh v4.1 buffer with $Entities (1 volume tag=1, physTag=10; 1 face tag=1, physTag=2)
+  const parts: Buffer[] = [];
+  const pushStr = (s: string) => parts.push(Buffer.from(s, 'ascii'));
+  const u32 = (v: number) => { const b = Buffer.alloc(4); b.writeInt32LE(v, 0); return b; };
+  const u64 = (v: number) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(v), 0); return b; };
+  const f64 = (...vals: number[]) => {
+    const b = Buffer.alloc(vals.length * 8);
+    vals.forEach((v, idx) => b.writeDoubleLE(v, idx * 8));
+    return b;
+  };
+
+  pushStr('$MeshFormat\n4.1 1 8\n');
+  parts.push(u32(1));
+  pushStr('\n$EndMeshFormat\n');
+  pushStr('$PhysicalNames\n2\n2 10 "FACE_TEN"\n2 2 "FACE_TWO"\n$EndPhysicalNames\n');
+  pushStr('$Entities\n');
+  // 0 pts, 0 curves, 2 surfaces, 1 volume
+  parts.push(u64(0), u64(0), u64(2), u64(1));
+  // Surface 1 -> phys 10, 0 bounding curves
+  parts.push(u32(1), f64(0, 0, 0, 1, 1, 0), u64(1), u32(10), u64(0));
+  // Surface 2 -> phys 2, 0 bounding curves
+  parts.push(u32(2), f64(0, 0, 0, 1, 1, 0), u64(1), u32(2), u64(0));
+  // Volume 1 -> phys 10 (no volume phys name, exercises surface phys matching), 0 bounding surfaces
+  parts.push(u32(1), f64(0, 0, 0, 1, 1, 1), u64(0), u64(0));
+  pushStr('\n$EndEntities\n');
+  pushStr('$Nodes\n');
+  parts.push(u64(1), u64(4), u64(1), u64(4));
+  parts.push(u32(3), u32(1), u32(0), u64(4));
+  parts.push(u64(1), u64(2), u64(3), u64(4));
+  parts.push(f64(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1));
+  pushStr('\n$EndNodes\n');
+  pushStr('$Elements\n');
+  // 3 blocks: surf1 tri (1 elem), surf2 tri (1 elem), vol1 tet (1 elem)
+  parts.push(u64(3), u64(3), u64(1), u64(3));
+  parts.push(u32(2), u32(1), u32(2), u64(1), u64(1), u64(1), u64(2), u64(3));
+  parts.push(u32(2), u32(2), u32(2), u64(1), u64(2), u64(1), u64(2), u64(4));
+  parts.push(u32(3), u32(1), u32(4), u64(1), u64(3), u64(1), u64(2), u64(3), u64(4));
+  pushStr('\n$EndElements\n');
+
+  const binParsed = parseGmshMshBuffer(Buffer.concat(parts), 'bin_v4.msh');
+  assert.equal(binParsed.timesteps[0].numVolumeCells, 1);
+  assert.equal(binParsed.timesteps[0].numSurfaceCells, 4);
+  // D2: numeric sort puts tag 2 ("FACE_TWO") before tag 10 ("FACE_TEN"), and D1 populates both counts = 1
+  assert.deepEqual(
+    (binParsed.groups ?? []).map((g) => [g.name, g.count]),
+    [
+      ['FACE_TWO', 1],
+      ['FACE_TEN', 1],
+    ]
+  );
+
+  // D3 + D4: dangling node reference and unsupported element type emit warnings instead of silently corrupting
+  const warnMsh = [
+    '$MeshFormat', '2.2 0 8', '$EndMeshFormat',
+    '$Nodes', '3', '1 0 0 0', '2 1 0 0', '3 0 1 0', '$EndNodes',
+    '$Elements', '2',
+    '1 2 2 1 1 1 2 999',
+    '2 99 2 1 1 1 2 3',
+    '$EndElements',
+  ].join('\n');
+  const warnParsed = parseGmshMshBuffer(Buffer.from(warnMsh, 'utf8'), 'warn.msh');
+  assert.ok((warnParsed.warnings ?? []).some((w) => /undefined node id/i.test(w)));
+  assert.ok((warnParsed.warnings ?? []).some((w) => /unsupported Gmsh element/i.test(w)));
+
+  // D5: unknown XDMF TopologyType rejects clearly instead of silently misinterpreting as Triangle
+  const badXdmf = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="M" GridType="Uniform"><Topology TopologyType="Hexahedron_27" NumberOfElements="1"><DataItem Format="XML" Dimensions="1 3">0 1 2</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="XML" Dimensions="3 3">0 0 0 1 0 0 0 1 0</DataItem></Geometry></Grid></Domain></Xdmf>`;
+  await assert.rejects(
+    () => parseXdmfBuffer(Buffer.from(badXdmf, 'utf8'), 'bad.xdmf', async () => new Uint8Array(0)),
+    /Unsupported XDMF TopologyType/i
+  );
+});

@@ -97,6 +97,27 @@ def read_gmsh_msh(path: str | Path, include_volume: bool = True) -> FemDataset:
                 physical_names[(dim, tag)] = name
             _end, pos = _read_line(raw, pos)
 
+        elif line == "$Entities" and is_binary and version >= 4.0:
+            n_pts, n_curv, n_surf, n_vol = struct.unpack_from("<4Q", raw, pos)
+            pos += 32
+            for dim, cnt in ((0, n_pts), (1, n_curv), (2, n_surf), (3, n_vol)):
+                for _ in range(cnt):
+                    etag = struct.unpack_from("<i", raw, pos)[0]
+                    pos += 4 + (24 if dim == 0 else 48)
+                    num_phys = struct.unpack_from("<Q", raw, pos)[0]
+                    pos += 8
+                    phys_ids = list(struct.unpack_from(f"<{num_phys}i", raw, pos)) if num_phys else []
+                    pos += 4 * num_phys
+                    if dim > 0:
+                        n_bound = struct.unpack_from("<Q", raw, pos)[0]
+                        pos += 8 + 4 * n_bound
+                    if phys_ids:
+                        entity_to_physical[(dim, etag)] = phys_ids
+            while pos < len(raw):
+                end_tag, pos = _read_line(raw, pos)
+                if end_tag == "$EndEntities":
+                    break
+
         elif line == "$Entities":
             counts_line, pos = _read_line(raw, pos)
             n_pts, n_curv, n_surf, n_vol = [int(x) for x in counts_line.split()[:4]]
