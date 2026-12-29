@@ -2097,3 +2097,59 @@ def openOdb(path, readOnly=True):
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v0.2.7 Zero-Python Abaqus .inp + .dat (*NODE PRINT / *EL PRINT) multi-increment, SEC PT, and footnote hardening', async () => {
+  const inpText = [
+    '*NODE',
+    '1, 0.0, 0.0, 0.0',
+    '2, 1.0, 0.0, 0.0',
+    '3, 0.0, 1.0, 0.0',
+    '4, 0.0, 0.0, 1.0',
+    '*ELEMENT, TYPE=C3D4, ELSET=SOLID',
+    '10, 1, 2, 3, 4',
+  ].join('\n');
+
+  const datText = [
+    '  STEP   1   INCREMENT   1',
+    '  THE FOLLOWING TABLE IS PRINTED AT THE INTEGRATION POINTS FOR ELEMENT TYPE C3D4',
+    ' ELEMENT  PT SEC PT FOOT-    S11         S22         S33         S12         S13         S23',
+    '                    NOTE',
+    '      10   1      1      1.0000E+02  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00',
+    ' MAXIMUM                 1.0000E+02',
+    '  STEP   1   INCREMENT   2',
+    '  THE FOLLOWING TABLE IS PRINTED FOR NODES BELONGING TO NODE SET ALL',
+    '',
+    '    NODE FOOT-     U1          U2          U3',
+    '         NOTE',
+    '       1       0.0000E+00  0.0000E+00  0.0000E+00',
+    '       2       1.5000D-02  0.0000E+00  0.0000E+00',
+    '       1) Footnote line that must NOT match as node 1',
+    ' MAXIMUM       1.5000E-02',
+    '',
+    '  THE FOLLOWING TABLE IS PRINTED AT THE INTEGRATION POINTS FOR ELEMENT TYPE C3D4',
+    '',
+    ' ELEMENT  PT SEC PT FOOT-    S11         S22         S33         S12         S13         S23',
+    '                    NOTE',
+    '      10   1      1      2.0000E+02  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00',
+    '      10   2      1      4.0000E+02  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00',
+    ' MAXIMUM                 4.0000E+02',
+  ].join('\n');
+
+  const parsed = await parseAbaqusInpText(inpText, '/fake/job_dat.inp', async (targetPath) =>
+    targetPath.endsWith('job_dat.dat') ? datText : null
+  );
+  const ts = parsed.timesteps[0];
+  const uFld = ts.fields.find((f) => f.name === 'U');
+  assert.ok(uFld && uFld.association === 'point' && uFld.numComponents === 3);
+  assert.ok(Math.abs(uFld.data[3] - 0.015) < 1e-6);
+  const sFld = ts.fields.find((f) => f.name === 'S');
+  assert.ok(sFld && sFld.association === 'cell' && sFld.numComponents === 6);
+  // Must use Increment 2 only: avg(200, 400) = 300 MPa (NOT averaged with Increment 1's 100 MPa)
+  const vmFld = ts.fields.find((f) => f.name === 'S_VonMises');
+  assert.ok(vmFld && Math.abs(vmFld.data[0] - 300.0) < 1e-3);
+  assert.ok((parsed.warnings ?? []).some((w) => w.includes('job_dat.dat')));
+
+  // Binary .dat must be ignored cleanly
+  const parsedBin = await parseAbaqusInpText(inpText, '/fake/job_bin.inp', async () => '\x00\x01BINARY\x00');
+  assert.equal(parsedBin.timesteps[0].fields.some((f) => f.name === 'S_VonMises'), false);
+});

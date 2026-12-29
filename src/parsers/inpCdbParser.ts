@@ -5,6 +5,7 @@ import {
   ParsedFieldInput,
   ParsedTimestepInput,
 } from '../types/fem.js';
+import { buildAbaqusDatFields } from './abaqusDatParser.js';
 import { computeElementQualitiesFlat } from './qualityTs.js';
 import {
   compactSurfaceMesh,
@@ -590,7 +591,9 @@ export async function parseAbaqusInpText(
   }
 
   const ptsFlat: number[] = [];
+  const nodeLabels: number[] = [];
   const cellsList: Array<{ vtype: number; nodes: number[] }> = [];
+  const elemLabels: number[] = [];
   const cellElsetIds: number[] = [];
   const cellPartIds: number[] = [];
   const elsetNameToId = new Map<string, number>();
@@ -618,6 +621,7 @@ export async function parseAbaqusInpText(
         nidToIdx.set(nid, gidx);
         const [tx, ty, tz] = applyInstanceTransform(partData.nodes.get(nid)!, trans, rot);
         ptsFlat.push(tx, ty, tz);
+        nodeLabels.push(nid);
         if (instLabel) nodeLookup.set(`${instLabel.toUpperCase()}.${nid}`, gidx);
         if (!nodeLookup.has(String(nid))) nodeLookup.set(String(nid), gidx);
       });
@@ -707,6 +711,7 @@ export async function parseAbaqusInpText(
       const mapped = nids.map((n) => nidToIdx.get(n)!);
       const cellIdx = cellsList.length;
       cellsList.push({ vtype, nodes: mapped });
+      elemLabels.push(eid);
       localEidToCell.set(eid, cellIdx);
       if (!elemIdLookup.has(String(eid))) elemIdLookup.set(String(eid), cellIdx);
       if (instLabel) elemIdLookup.set(`${instLabel.toUpperCase()}.${eid}`, cellIdx);
@@ -982,6 +987,28 @@ export async function parseAbaqusInpText(
         data: mapArr(qRes.aspectRatio),
       }
     );
+  }
+
+  // Automatic Abaqus .inp + .dat (*NODE PRINT / *EL PRINT) ASCII results pairing
+  if (readInclude && /\.inp$/i.test(sourcePath)) {
+    const datPath = sourcePath.replace(/\.inp$/i, '.dat');
+    const datText = await readInclude(datPath);
+    if (datText) {
+      const datName = datPath.split(/[\\/]/).pop() || 'results.dat';
+      const { fields: datFields, attachedNames } = buildAbaqusDatFields(
+        datText,
+        datName,
+        Math.floor(pts.length / 3),
+        surf.numSurfaceCells,
+        nodeLabels,
+        elemLabels,
+        surf.surfaceToCell
+      );
+      if (datFields.length > 0) {
+        fields.push(...datFields);
+        warnings.unshift(`Attached Abaqus .dat ASCII results (${attachedNames.join(', ')}) from '${datName}'.`);
+      }
+    }
   }
 
   let polysOut = surf.polys;

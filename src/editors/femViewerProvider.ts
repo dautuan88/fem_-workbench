@@ -951,6 +951,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       '.rmed',
       '.msh',
       '.inp',
+      '.dat',
       '.fil',
       '.frd',
       '.cdb',
@@ -1053,6 +1054,26 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         const rawBytes = await vscode.workspace.fs.readFile(uri);
         return encodeFwb1(parseGmshMshBuffer(rawBytes, uri.fsPath));
       }
+      const MAX_ZERO_PYTHON_DAT_BYTES = 64 * 1024 * 1024;
+      const readExternalSafe = async (targetPath: string): Promise<string | null> => {
+        try {
+          const targetUri = vscode.Uri.file(targetPath);
+          if (/\.dat$/i.test(targetPath)) {
+            const st = await vscode.workspace.fs.stat(targetUri);
+            if (st.size > MAX_ZERO_PYTHON_DAT_BYTES) {
+              void vscode.window.showWarningMessage(
+                `FEM Workbench: Companion '${path.basename(targetPath)}' (${(st.size / (1024 * 1024)).toFixed(0)} MB) exceeds the 64 MB Zero-Python .dat limit; switch to Python backend to stream large .dat results.`
+              );
+              return null;
+            }
+          }
+          const bytes = await vscode.workspace.fs.readFile(targetUri);
+          return new TextDecoder('utf-8').decode(bytes);
+        } catch {
+          return null;
+        }
+      };
+
       if (ext === '.inp') {
         await this.postMsg(panel, {
           type: 'status',
@@ -1061,15 +1082,31 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         });
         const rawBytes = await vscode.workspace.fs.readFile(uri);
         const text = new TextDecoder('utf-8').decode(rawBytes);
-        const parsed = await parseAbaqusInpText(text, uri.fsPath, async (targetPath) => {
-          try {
-            const bytes = await vscode.workspace.fs.readFile(vscode.Uri.file(targetPath));
-            return new TextDecoder('utf-8').decode(bytes);
-          } catch {
-            return null;
-          }
-        });
+        const parsed = await parseAbaqusInpText(text, uri.fsPath, readExternalSafe);
         return encodeFwb1(parsed);
+      }
+      if (ext === '.dat') {
+        const inpPath = uri.fsPath.replace(/\.dat$/i, '.inp');
+        let inpBytes: Uint8Array | null = null;
+        try {
+          inpBytes = await vscode.workspace.fs.readFile(vscode.Uri.file(inpPath));
+        } catch {
+          inpBytes = null;
+        }
+        if (inpBytes) {
+          await this.postMsg(panel, {
+            type: 'status',
+            message: `Pairing ${fileName} with companion ${path.basename(inpPath)} (Zero-Python)...`,
+            cancellable: true,
+          });
+          const inpText = new TextDecoder('utf-8').decode(inpBytes);
+          const parsed = await parseAbaqusInpText(inpText, inpPath, readExternalSafe);
+          return encodeFwb1(parsed);
+        }
+        // Fall back to ANSYS .dat (ds.dat with NBLOCK/EBLOCK) when no companion .inp exists
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        const text = new TextDecoder('utf-8').decode(rawBytes);
+        return encodeFwb1(parseAnsysCdbText(text, uri.fsPath));
       }
       if (ext === '.fil') {
         await this.postMsg(panel, {

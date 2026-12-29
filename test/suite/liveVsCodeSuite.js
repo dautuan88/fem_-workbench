@@ -1286,13 +1286,23 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       'utf8'
     );
 
-    // 5) .odb default click + binary .fil skip -> .inp fallthrough
+    // 5) .odb default click + binary .fil skip -> .inp + .dat (*NODE PRINT / *EL PRINT) pairing fallthrough!
     const odbPath = path.join(fDir, 'live_plate.odb');
     fs.writeFileSync(odbPath, Buffer.from('proprietary_odb_bytes'));
     fs.writeFileSync(path.join(fDir, 'live_plate.fil'), Buffer.from([0, 0, 0, 8, 42, 66, 73, 78, 0]));
     fs.writeFileSync(
       path.join(fDir, 'live_plate.inp'),
       '*NODE\n1, 0, 0, 0\n2, 1, 0, 0\n3, 1, 1, 0\n4, 0, 1, 0\n*ELEMENT, TYPE=S4\n1, 1, 2, 3, 4\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fDir, 'live_plate.dat'),
+      [
+        '  THE FOLLOWING TABLE IS PRINTED AT THE INTEGRATION POINTS FOR ELEMENT TYPE S4',
+        ' ELEMENT  PT FOOT-    S11         S22         S33         S12',
+        '       1   1      1.2000E+02  0.0000E+00  0.0000E+00  0.0000E+00',
+        ' MAXIMUM          1.2000E+02',
+      ].join('\n'),
       'utf8'
     );
 
@@ -1325,8 +1335,8 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     console.log('[kaizen-stage] 8b5. .vtp ok:', vtpStats);
     const vtkStats = await openAndCheck(path.join(WS_DIR, 'modal_plate.vtk'), 'modal_plate.vtk', '96 surf');
     console.log('[kaizen-stage] 8b6. .vtk ok:', vtkStats);
-    // Open .odb directly via default vscode.open: must skip binary live_plate.fil and load live_plate.inp!
-    const odbFallbackStats = await openAndCheck(odbPath, 'live_plate', '1 surf · 0 vol');
+    // Open .odb directly via default vscode.open: must skip binary live_plate.fil and load live_plate.inp + live_plate.dat (S_VonMises)!
+    const odbFallbackStats = await openAndCheck(odbPath, 'live_plate', '1 surf · 0 vol', 'S_VonMises');
     console.log('[kaizen-stage] 8b7. .odb default+fallback ok:', odbFallbackStats);
 
     // 6) Live command: femWorkbench.exportOdbToVtuScript

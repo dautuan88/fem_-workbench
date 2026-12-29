@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.7] - 2026-12-29
+
+### Added (Abaqus `.inp` + `.dat` ASCII Results Pairing — Kaizen Phase 2)
+- **Zero-Python TS & Python Abaqus `.dat` Results Table Parser (`src/parsers/abaqusDatParser.ts`, `python/fem_workbench_core/readers/dat_reader.py`)**:
+  - Automatically parses `*NODE PRINT` (`U1..U3`, `RF1..RF3`, `NT11`, etc.) and `*EL PRINT` (`S11..S23`, `S11..S12` 2D, `E`/`LE`/`PE`, integration-point cell-averaged) ASCII tables with Fortran `D` exponent support and automatic `S_VonMises` derivation.
+- **Automatic `.inp` + `.dat` Pairing (`src/parsers/inpCdbParser.ts`, `python/fem_workbench_core/readers/inp_reader.py`, `src/editors/femViewerProvider.ts`, `python/fem_workbench_core/converters.py`)**:
+  - Opening `model.inp` (or `model.odb` falling back to `model.inp` on a machine without Abaqus) automatically attaches nodal and element fields from companion `model.dat` whenever result tables are present.
+  - Opening `model.dat` via *Open With → FEM 3D Viewer* automatically pairs with `model.inp` (preserving ANSYS `ds.dat` fallback when no `.inp` exists).
+
 ## [0.2.6] - 2026-12-29
 
 ### Verified & Hardened (100% Live VS Code E2E Format & Command Coverage — Kaizen Phase 1)

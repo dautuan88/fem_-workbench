@@ -608,7 +608,9 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
 
     # Assemble global points and elements (either from Part Instances or Global mesh)
     all_pts_chunks: list[np.ndarray] = []
+    node_labels: list[int] = []
     all_cells: list[tuple[int, np.ndarray]] = []
+    elem_labels: list[int] = []
     cell_elset_ids: list[int] = []
     cell_part_ids: list[int] = []
     elset_name_to_id: dict[str, int] = {}
@@ -631,6 +633,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
             coords = np.array([nodes_dict[nid] for nid in sorted_nids], dtype=np.float64)
             coords = _apply_instance_transform(coords, trans, rot)
             all_pts_chunks.append(coords.astype(np.float32))
+            node_labels.extend(sorted_nids)
             for nid, gidx in nid_to_idx.items():
                 if inst_label:
                     node_lookup[f"{inst_label.upper()}.{nid}"] = gidx
@@ -700,6 +703,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
             mapped = np.array([nid_to_idx[nid] for nid in nids], dtype=np.int64)
             cell_idx = len(all_cells)
             all_cells.append((vtype, mapped))
+            elem_labels.append(eid)
             local_eid_to_cell[eid] = cell_idx
             elem_id_lookup.setdefault(str(eid), cell_idx)
             if inst_label:
@@ -932,7 +936,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
         raw_volume_cell_fields=raw_vol_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
     )
-    return FemDataset(
+    ds = FemDataset(
         source_path=str(p),
         format_name="inp",
         solver_hint="abaqus",  # type: ignore[arg-type]
@@ -946,3 +950,9 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
             "loadMarkers": load_markers,
         },
     )
+    dat_cand = p.with_suffix(".dat")
+    if dat_cand.is_file():
+        from .dat_reader import attach_abaqus_dat_results
+
+        attach_abaqus_dat_results(ds, dat_cand, node_labels, elem_labels, surf_to_cell)
+    return ds

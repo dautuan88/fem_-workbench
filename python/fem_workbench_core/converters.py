@@ -67,7 +67,12 @@ def load_fem_dataset(path: str | Path, include_volume: bool = True) -> FemDatase
         return read_abaqus_fil(p)
     if ext == ".frd":
         return read_calculix_frd(p)
-    if ext in (".cdb", ".dat"):
+    if ext == ".dat":
+        inp_cand = p.with_suffix(".inp")
+        if inp_cand.is_file():
+            return read_abaqus_inp(inp_cand, include_volume=include_volume)
+        return read_ansys_cdb(p, include_volume=include_volume)
+    if ext == ".cdb":
         return read_ansys_cdb(p, include_volume=include_volume)
     if ext == ".odb":
         return read_abaqus_odb(p, include_volume=include_volume)

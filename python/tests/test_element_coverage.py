@@ -598,3 +598,60 @@ def test_v025_odb_skips_binary_fil_and_falls_through_to_inp(tmp_path: Path, monk
     assert ds.timesteps[0].num_surface_cells == 1
     assert any("plate.inp" in w for w in ds.warnings)
     assert any("plate.fil" in w for w in ds.warnings)
+
+
+def test_v027_abaqus_inp_dat_pairing_and_odb_fallthrough(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opening .inp (or .odb falling back to .inp) auto-attaches *NODE PRINT / *EL PRINT tables from companion .dat."""
+    from fem_workbench_core.converters import load_fem_dataset
+    from fem_workbench_core.readers.odb_reader import read_abaqus_odb
+
+    inp_file = tmp_path / "beam_dat.inp"
+    inp_file.write_text(
+        "*NODE\n1, 0, 0, 0\n2, 1, 0, 0\n3, 0, 1, 0\n4, 0, 0, 1\n"
+        "*ELEMENT, TYPE=C3D4, ELSET=ALL\n10, 1, 2, 3, 4\n",
+        encoding="utf-8",
+    )
+    dat_file = tmp_path / "beam_dat.dat"
+    dat_file.write_text(
+        "\n".join([
+            "  STEP   1   INCREMENT   1",
+            "  THE FOLLOWING TABLE IS PRINTED AT THE INTEGRATION POINTS FOR ELEMENT TYPE C3D4",
+            " ELEMENT  PT SEC PT FOOT-    S11         S22         S33         S12         S13         S23",
+            "      10   1      1      5.0000E+01  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00",
+            " MAXIMUM                 5.0000E+01",
+            "  STEP   1   INCREMENT   2",
+            "  THE FOLLOWING TABLE IS PRINTED FOR NODES",
+            "    NODE FOOT-     U1          U2          U3",
+            "       2       1.5000D-02  0.0000E+00  0.0000E+00",
+            "       1) Footnote line ignored",
+            " MAXIMUM       1.5000E-02",
+            "  THE FOLLOWING TABLE IS PRINTED AT THE INTEGRATION POINTS FOR ELEMENT TYPE C3D4",
+            " ELEMENT  PT SEC PT FOOT-    S11         S22         S33         S12         S13         S23",
+            "      10   1      1      1.0000E+02  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00",
+            "      10   2      1      2.0000E+02  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00  0.0000E+00",
+            " MAXIMUM                 2.0000E+02",
+        ]),
+        encoding="utf-8",
+    )
+
+    # 1. Direct .inp load attaches Increment 2 U, S, S_VonMises (150 MPa, NOT averaged with Inc 1's 50 MPa) + raw_volume_cell_fields
+    ds_inp = load_fem_dataset(inp_file)
+    assert "U" in ds_inp.timesteps[0].fields
+    assert "S" in ds_inp.timesteps[0].fields
+    assert "S_VonMises" in ds_inp.timesteps[0].fields
+    assert abs(float(ds_inp.timesteps[0].fields["S_VonMises"].data[0]) - 150.0) < 1e-3
+    assert "S" in ds_inp.timesteps[0].raw_volume_cell_fields
+    assert "S_VonMises" in ds_inp.timesteps[0].raw_volume_cell_fields
+
+    # 2. Opening .dat directly pairs with companion .inp
+    ds_dat = load_fem_dataset(dat_file)
+    assert "S_VonMises" in ds_dat.timesteps[0].fields
+
+    # 3. Opening .odb without Abaqus falls back to .inp AND carries .dat stress/displacement fields
+    odb_file = tmp_path / "beam_dat.odb"
+    odb_file.write_bytes(b"proprietary_odb")
+    monkeypatch.delenv("FEM_ABAQUS_SSH_HOST", raising=False)
+    monkeypatch.setattr("fem_workbench_core.readers.odb_reader.resolve_abaqus_executable", lambda: None)
+    ds_odb = read_abaqus_odb(odb_file)
+    assert "S_VonMises" in ds_odb.timesteps[0].fields
+    assert abs(float(ds_odb.timesteps[0].fields["S_VonMises"].data[0]) - 150.0) < 1e-3
