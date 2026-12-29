@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0] - 2026-12-29
+
+### Added (Full Zero-Python Z-set / ZéBuLoN Support: `.geof`, `.ut`/`.node`/`.ctnod`/`.integ`, Z-set `.inp` & `Zrun` Runner)
+- **Zero-Python Z-set Mesh & Result Parser (`src/parsers/zsetParser.ts`)**:
+  - **`.geof` Meshes**: Parses `***geometry` (`**node`, `**element`) and `***group` (`**nset`, `**elset`, `**faset`, `**liset`) across all 1D/2D/3D linear and quadratic Z-set elements (`c3d4/5/6/8/10/13/15/20`, `c2d3/4/6/8`, `cax*`, `s3d*`, `l2d*`) with exact Muscat/Z-set quadratic node permutations and element aspect-ratio quality.
+  - **`.ut` / `.utp` Multi-Timestep Results**: Reads companion binary big-endian `float32` `.node` (nodal displacements/rotations), `.ctnod` (nodal-extrapolated integration fields), and `.integ` (Gauss-point element-averaged cell fields) across all timesteps. Automatically assembles displacement vector `U` (`U1/U2/U3`), symmetric 6-component stress/strain tensors (`SIG`, `ETO`, `EIN`), and `SIG_VonMises` — unlocking Principal Stresses (`σ1/σ2/σ3`), Hydrostatic (`σm`), Triaxiality (`η`), and ASME VIII Div.2 Stress Linearization directly on Z-set results with **Zero Python**.
+  - **Conflict-Free Z-set `.inp` Content Sniffing**: Distinguishes Z-set decks (`****calcul` / `****simulate` / `***mesh`) from Abaqus decks (`*NODE` / `*ELEMENT`) without breaking Abaqus `.inp` viewing.
+- **Z-set Solver Runner & Muscat/BasicTools Python Script Auto-Detection (`src/solvers/smartScriptRunner.ts`, `src/solvers/femScriptDetector.ts`)**:
+  - Added `femWorkbench.runZset` command, `femWorkbench.zset.runner` setting (default `Zrun`), Z-set `.inp` CodeLens (`▶ Run Z-set (Zrun) & Visualize`), Editor Title Bar button, and automatic side-by-side `.ut` visualization after `Zrun` completes.
+  - Added `zset_py` auto-detection for Python scripts importing `Muscat`, `BasicTools`, or `zset`.
+
 ## [0.3.2] - 2026-12-29
 
 ### Fixed (REX: `vscode.Task` Auto-Visualize Race Condition + Full Real-Click Electron VS Code E2E)

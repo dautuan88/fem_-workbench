@@ -5,6 +5,7 @@ import { PythonBridge } from './backend/pythonBridge.js';
 import { ExportFormEditorProvider } from './editors/exportFormEditor.js';
 import { FemViewerProvider } from './editors/femViewerProvider.js';
 import { decodeFwbAny } from './parsers/fwbCodec.js';
+import { isZsetInpText } from './parsers/zsetParser.js';
 import { CodeAsterRunner } from './solvers/codeAsterRunner.js';
 import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
 import { EnvironmentOnboardingManager } from './solvers/environmentOnboarding.js';
@@ -55,8 +56,8 @@ export function activate(context: vscode.ExtensionContext): void {
   // Trigger non-blocking initial probe so Status Bar displays Visualizer Mode vs Solver Ready cleanly
   void onboarding.refreshStatusBar(false);
 
-  const lastPyCtx = { fem: false, gmsh: false, fenicsx: false, smart: false };
-  const setPyCtx = (fem: boolean, gmsh: boolean, fenicsx: boolean, smart: boolean) => {
+  const lastPyCtx = { fem: false, gmsh: false, fenicsx: false, smart: false, zsetInp: false };
+  const setPyCtx = (fem: boolean, gmsh: boolean, fenicsx: boolean, smart: boolean, zsetInp: boolean) => {
     if (lastPyCtx.fem !== fem) {
       lastPyCtx.fem = fem;
       void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFem', fem);
@@ -74,14 +75,25 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsSmartFem', smart);
       scriptCodeLensProvider.refresh();
     }
+    if (lastPyCtx.zsetInp !== zsetInp) {
+      lastPyCtx.zsetInp = zsetInp;
+      void vscode.commands.executeCommand('setContext', 'femWorkbench.activeInpIsZset', zsetInp);
+      scriptCodeLensProvider.refresh();
+    }
   };
   const syncActivePyContext = (editor: vscode.TextEditor | undefined) => {
-    if (
-      !editor ||
-      (editor.document.languageId !== 'python' &&
-        path.extname(editor.document.uri.fsPath).toLowerCase() !== '.py')
-    ) {
-      setPyCtx(false, false, false, false);
+    if (!editor) {
+      setPyCtx(false, false, false, false, false);
+      return;
+    }
+    const ext = path.extname(editor.document.uri.fsPath).toLowerCase();
+    if (ext === '.inp') {
+      const sample = editor.document.getText(new vscode.Range(0, 0, 120, 0)).slice(0, 8000);
+      setPyCtx(false, false, false, false, isZsetInpText(sample));
+      return;
+    }
+    if (editor.document.languageId !== 'python' && ext !== '.py') {
+      setPyCtx(false, false, false, false, false);
       return;
     }
     const sample = editor.document.getText(new vscode.Range(0, 0, 250, 0)).slice(0, 16000);
@@ -90,7 +102,8 @@ export function activate(context: vscode.ExtensionContext): void {
       isFemPythonSource(sample) || Boolean(det),
       isGmshPythonSource(sample) || det?.kind === 'gmsh',
       isFenicsxPythonSource(sample) || det?.kind === 'fenicsx',
-      Boolean(det)
+      Boolean(det),
+      false
     );
   };
   syncActivePyContext(vscode.window.activeTextEditor);
@@ -113,7 +126,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...FemViewerProvider.register(context, pythonBridge, viewerProvider),
     ExportFormEditorProvider.register(context),
     vscode.languages.registerCodeLensProvider(
-      [{ language: 'python' }, { pattern: '**/*.py' }],
+      [{ language: 'python' }, { pattern: '**/*.py' }, { pattern: '**/*.inp' }],
       scriptCodeLensProvider
     ),
     vscode.window.registerTreeDataProvider('femWorkbench.explorer', explorer),
@@ -173,6 +186,9 @@ export function activate(context: vscode.ExtensionContext): void {
               'xdmf',
               'xmf',
               'msh',
+              'geof',
+              'ut',
+              'utp',
               'geo',
               'step',
               'stp',
@@ -293,6 +309,15 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await smartScriptRunner.runScriptAndVisualize(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.runZset', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.inp')) {
+        vscode.window.showWarningMessage('Open or select a Z-set .inp deck first.');
+        return;
+      }
+      await smartScriptRunner.runZsetInp(uri);
     }),
 
     vscode.commands.registerCommand('femWorkbench.validateCodeAsterStudy', async (arg?: unknown) => {
@@ -478,6 +503,9 @@ export function activate(context: vscode.ExtensionContext): void {
                 'frd',
                 'inp',
                 'msh',
+                'geof',
+                'ut',
+                'utp',
                 'cdb',
                 'xdmf',
                 'xmf',

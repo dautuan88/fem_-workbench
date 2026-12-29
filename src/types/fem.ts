@@ -13,6 +13,7 @@ export type SolverHint =
   | 'gmsh'
   | 'abaqus'
   | 'ansys'
+  | 'zset'
   | 'vtk'
   | 'unknown';
 

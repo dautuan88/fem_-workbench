@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { FemViewerProvider } from '../editors/femViewerProvider.js';
+import { isZsetInpText } from '../parsers/zsetParser.js';
 import {
   detectFemPythonScript,
   FemScriptDetection,
@@ -58,7 +59,20 @@ export class FemScriptCodeLensProvider implements vscode.CodeLensProvider, vscod
   }
 
   public provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
-    if (document.languageId !== 'python' && !document.uri.fsPath.toLowerCase().endsWith('.py')) {
+    const fsLower = document.uri.fsPath.toLowerCase();
+    if (fsLower.endsWith('.inp')) {
+      const sample = document.getText(new vscode.Range(0, 0, 120, 0)).slice(0, 8000);
+      if (!isZsetInpText(sample)) return [];
+      return [
+        new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
+          title: '$(beaker) Run Z-set (Zrun) & Visualize',
+          tooltip: 'Detected Z-set (.inp) deck. Click to run Zrun and auto-open generated .ut results beside editor.',
+          command: 'femWorkbench.runZset',
+          arguments: [document.uri],
+        }),
+      ];
+    }
+    if (document.languageId !== 'python' && !fsLower.endsWith('.py')) {
       return [];
     }
     const sample = document.getText(new vscode.Range(0, 0, 250, 0)).slice(0, 16000);
@@ -143,21 +157,88 @@ export class SmartScriptRunner {
 
     const scriptDir = path.dirname(targetUri.fsPath);
     const scriptName = path.basename(targetUri.fsPath);
-    const beforeSnap = await snapshotFemOutputDir(scriptDir);
 
     const execSpec = await this.resolveTaskCommand(det, targetUri);
     if (!execSpec) return;
 
-    const shellExec = new vscode.ShellExecution(execSpec.executable, execSpec.args, {
-      cwd: scriptDir,
+    await this.executeFemTaskAndAutoOpen({
+      targetUri,
+      scriptDir,
+      label: det.label,
+      taskName: `${det.label}: ${scriptName}`,
+      solverId: det.kind,
+      executable: execSpec.executable,
+      args: execSpec.args,
+      failMessage: (code) =>
+        `${det.label} script '${scriptName}' exited with code ${code ?? 'unknown'}. Check the terminal output.`,
+      emptyResultMessage: `${det.label} script '${scriptName}' completed cleanly (no new mesh/result file detected in folder).`,
     });
+  }
+
+  /**
+   * Run a Z-set (ZéBuLoN) `.inp` deck via `Zrun` (or configured `femWorkbench.zset.runner`)
+   * and automatically open the generated `.ut` result beside the editor.
+   */
+  public async runZsetInp(uri: vscode.Uri): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    if (cfg.get<string>('operatingMode', 'auto') === 'visualizer-only') {
+      void vscode.window.showWarningMessage(
+        'Z-set execution is disabled while femWorkbench.operatingMode is set to "visualizer-only".'
+      );
+      return;
+    }
+
+    const openDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+    if (openDoc?.isDirty) {
+      const saved = await openDoc.save();
+      if (!saved) return;
+    }
+
+    const zrunBin = cfg.get<string>('zset.runner', 'Zrun').trim() || 'Zrun';
+    if (!(await commandExistsOnPath(zrunBin))) {
+      void this.promptMissingRunner(
+        `Z-set runner ('${zrunBin}') was not found on PATH. Configure 'femWorkbench.zset.runner' or run on a Remote SSH Linux host with Z-set installed.`,
+        'femWorkbench.zset.runner'
+      );
+      return;
+    }
+
+    const scriptDir = path.dirname(uri.fsPath);
+    const stem = path.basename(uri.fsPath, path.extname(uri.fsPath));
+    await this.executeFemTaskAndAutoOpen({
+      targetUri: uri,
+      scriptDir,
+      label: 'Z-set',
+      taskName: `Z-set (${zrunBin}): ${stem}`,
+      solverId: 'zset',
+      executable: zrunBin,
+      args: [stem],
+      failMessage: (code) =>
+        `Z-set (${zrunBin}) on '${stem}.inp' exited with code ${code ?? 'unknown'}. Check the terminal output.`,
+      emptyResultMessage: `Z-set (${zrunBin}) on '${stem}.inp' completed cleanly (no new .ut/.geof file detected).`,
+    });
+  }
+
+  private async executeFemTaskAndAutoOpen(opts: {
+    targetUri: vscode.Uri;
+    scriptDir: string;
+    label: string;
+    taskName: string;
+    solverId: string;
+    executable: string;
+    args: string[];
+    failMessage: (code: number | undefined) => string;
+    emptyResultMessage: string;
+  }): Promise<void> {
+    const beforeSnap = await snapshotFemOutputDir(opts.scriptDir);
+    const shellExec = new vscode.ShellExecution(opts.executable, opts.args, { cwd: opts.scriptDir });
     const taskScope =
-      vscode.workspace.getWorkspaceFolder(targetUri) ??
+      vscode.workspace.getWorkspaceFolder(opts.targetUri) ??
       (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
     const task = new vscode.Task(
-      { type: 'femWorkbench', solver: det.kind, script: targetUri.fsPath },
+      { type: 'femWorkbench', solver: opts.solverId, script: opts.targetUri.fsPath },
       taskScope,
-      `${det.label}: ${scriptName}`,
+      opts.taskName,
       'FEM Workbench',
       shellExec
     );
@@ -190,25 +271,25 @@ export class SmartScriptRunner {
       cleanup();
 
       if (e.exitCode !== 0) {
-        void vscode.window.showErrorMessage(
-          `${det.label} script '${scriptName}' exited with code ${e.exitCode ?? 'unknown'}. Check the terminal output.`
-        );
+        void vscode.window.showErrorMessage(opts.failMessage(e.exitCode));
         return;
       }
 
-      const autoOpen = vscode.workspace.getConfiguration('femWorkbench').get<boolean>('autoOpenResults', true);
-      if (!autoOpen) return;
-      const afterSnap = await snapshotFemOutputDir(scriptDir);
-      const newest = pickNewestGeneratedFemFile(beforeSnap, afterSnap);
-      if (newest) {
-        await this.viewerProvider.openProgrammaticPanel(vscode.Uri.file(newest));
-        void vscode.window.showInformationMessage(
-          `${det.label} finished — opened '${path.basename(newest)}' in FEM 3D Viewer.`
-        );
-      } else {
-        void vscode.window.showInformationMessage(
-          `${det.label} script '${scriptName}' completed cleanly (no new mesh/result file detected in folder).`
-        );
+      try {
+        const autoOpen = vscode.workspace.getConfiguration('femWorkbench').get<boolean>('autoOpenResults', true);
+        if (!autoOpen) return;
+        const afterSnap = await snapshotFemOutputDir(opts.scriptDir);
+        const newest = pickNewestGeneratedFemFile(beforeSnap, afterSnap);
+        if (newest) {
+          await this.viewerProvider.openProgrammaticPanel(vscode.Uri.file(newest));
+          void vscode.window.showInformationMessage(
+            `${opts.label} finished — opened '${path.basename(newest)}' in FEM 3D Viewer.`
+          );
+        } else {
+          void vscode.window.showInformationMessage(opts.emptyResultMessage);
+        }
+      } catch (err: unknown) {
+        void vscode.window.showErrorMessage(`Failed to open generated FEM result: ${String(err)}`);
       }
     });
 
@@ -221,7 +302,7 @@ export class SmartScriptRunner {
       execution = await vscode.tasks.executeTask(task);
     } catch (err: unknown) {
       cleanup();
-      void vscode.window.showErrorMessage(`Failed to start ${det.label} task: ${String(err)}`);
+      void vscode.window.showErrorMessage(`Failed to start ${opts.label} task: ${String(err)}`);
     }
   }
 

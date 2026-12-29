@@ -35,6 +35,9 @@ export class FemTreeItem extends vscode.TreeItem {
           '.cdb',
           '.fil',
           '.frd',
+          '.geof',
+          '.ut',
+          '.utp',
           '.odb',
           '.rst',
           '.rth',
@@ -227,9 +230,9 @@ export class FemProjectExplorer implements vscode.TreeDataProvider<FemTreeItem> 
     }
 
     const patternMap: Record<string, string> = {
-      meshes: '**/*.{med,msh,vtp,vtk,inp,cdb,step,stp,brep,iges,igs}',
+      meshes: '**/*.{med,msh,geof,vtp,vtk,inp,cdb,step,stp,brep,iges,igs}',
       studies: '**/*.{comm,export,geo,py}',
-      results: '**/*.{rmed,vtu,pvd,xdmf,xmf,npz,odb,fil,frd,rst,rth}',
+      results: '**/*.{rmed,vtu,pvd,xdmf,xmf,ut,utp,npz,odb,fil,frd,rst,rth}',
       logs: '**/*.{mess,resu,log,dat}',
     };
     const pattern = patternMap[key];

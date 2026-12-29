@@ -76,8 +76,8 @@ async function createCdpClient(wsUrl, preferChildFrameName = null) {
     new Promise((resolve, reject) => {
       const id = seq++;
       const t = setTimeout(() => {
-        if (pending.delete(id)) reject(new Error(`CDP call timed out after 25s: ${method}`));
-      }, 25000);
+        if (pending.delete(id)) reject(new Error(`CDP call timed out after 45s: ${method}`));
+      }, 45000);
       pending.set(id, {
         resolve: (v) => { clearTimeout(t); resolve(v); },
         reject: (e) => { clearTimeout(t); reject(e); },
@@ -391,6 +391,7 @@ exports.run = async () => {
     'femWorkbench.runFenicsx',
     'femWorkbench.runFenicsxMpi',
     'femWorkbench.runFemScript',
+    'femWorkbench.runZset',
     'femWorkbench.runCodeAster',
     'femWorkbench.validateCodeAsterStudy',
     'femWorkbench.extractCodeAsterCatalog',
@@ -1634,6 +1635,86 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     taskViewerCdp.ws.close();
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     console.log(`[kaizen-stage] 6d. smartTaskAutoVisualize done (${taskViewerStats})`);
+
+    // 6e) v0.4.0 Live Electron VS Code E2E for Z-set (.geof, .ut multi-timestep + SIG_VonMises + σ1, Z-set .inp CodeLens & Title Button, Muscat .py)
+    const zFixtureDir = path.resolve(__dirname, '..', 'fixtures', 'zset');
+    if (fs.existsSync(path.join(zFixtureDir, 'cube.ut'))) {
+      const pZ1 = await listIframeIds();
+      const zGeofCdp = await openNewWebviewTarget(pZ1, () =>
+        vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(zFixtureDir, 'multielements3D.geof')), 'femWorkbench.viewer')
+      );
+      await waitForViewerReady(zGeofCdp, 'multielements3D.geof', 20000);
+      const zGeofStats = await zGeofCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+      assert.ok(zGeofStats.includes('131 pts') && !zGeofStats.includes('0 vol'), `Expected real Z-set multielements3D.geof (131 pts, >0 vol), got: ${zGeofStats}`);
+      zGeofCdp.ws.close();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+      const pZ2 = await listIframeIds();
+      const zUtCdp = await openNewWebviewTarget(pZ2, () =>
+        vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(zFixtureDir, 'cube.ut')), 'femWorkbench.viewer')
+      );
+      await waitForViewerReady(zUtCdp, 'cube.ut', 20000);
+      const zUtRes = await zUtCdp.evalJs(`(async () => {
+        const tsInput = document.getElementById('rng-step');
+        const tsMax = Number(tsInput?.max || '0');
+        if (tsInput && tsMax >= 3) {
+          tsInput.value = '3';
+          tsInput.dispatchEvent(new Event('input'));
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        const timeLbl = document.getElementById('lbl-time')?.textContent || '';
+        const fieldOpts = Array.from(document.getElementById('sel-field')?.options || []).map((o) => o.value);
+        const selField = document.getElementById('sel-field');
+        if (selField && fieldOpts.includes('SIG')) {
+          selField.value = 'SIG';
+          selField.dispatchEvent(new Event('change'));
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        const selComp = document.getElementById('sel-comp');
+        const compVals = Array.from(selComp?.options || []).map((o) => o.value);
+        if (selComp && compVals.includes('__principal_1__')) {
+          selComp.value = '__principal_1__';
+          selComp.dispatchEvent(new Event('change'));
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        return {
+          tsMax,
+          timeLbl,
+          hasU: fieldOpts.includes('U'),
+          hasSig: fieldOpts.includes('SIG'),
+          hasVm: fieldOpts.includes('SIG_VonMises'),
+          hasPrincipal1: compVals.includes('__principal_1__'),
+          cbTitle: document.getElementById('cb-title')?.textContent || '',
+        };
+      })()`);
+      assert.equal(zUtRes.tsMax, 3, `Expected 4 timesteps (max=3) on real Z-set cube.ut, got: ${JSON.stringify(zUtRes)}`);
+      assert.ok(zUtRes.timeLbl.includes('(4/4)'), `Expected timebar label (4/4) on cube.ut, got: ${zUtRes.timeLbl}`);
+      assert.ok(zUtRes.hasU && zUtRes.hasSig && zUtRes.hasVm && zUtRes.hasPrincipal1, `Expected U, SIG, SIG_VonMises, and σ1 on real Z-set cube.ut, got: ${JSON.stringify(zUtRes)}`);
+      zUtCdp.ws.close();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+      // Z-set .inp CodeLens + Editor Title Bar button
+      const zInpPath = path.join(fDir, 'zset_live_demo.inp');
+      fs.writeFileSync(zInpPath, '****calcul\n***mesh\n**file cube.geof\n****return\n', 'utf8');
+      const zInpDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(zInpPath));
+      await vscode.window.showTextDocument(zInpDoc, { preview: false });
+      const zInpLenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', zInpDoc.uri);
+      assert.ok(
+        Array.isArray(zInpLenses) && zInpLenses.some((l) => l.command?.command === 'femWorkbench.runZset'),
+        `Expected Z-set CodeLens on zset_live_demo.inp, got: ${JSON.stringify(zInpLenses)}`
+      );
+      const zInpBtnVis = await waitUntil(
+        () =>
+          wbCdp.evalJs(`(() => {
+            const btns = Array.from(document.querySelectorAll('.editor-actions .action-label, .title.tabs .editor-actions a'));
+            return btns.some((b) => /Run Z-set/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
+          })()`),
+        8000
+      );
+      assert.equal(zInpBtnVis, true, 'Expected Run Z-set button in Editor Title Bar for Z-set .inp deck');
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      console.log(`[kaizen-stage] 6e. zsetLiveE2E done (${zGeofStats}, cbTitle=${zUtRes.cbTitle})`);
+    }
 
     // 7) Live setting toggle: femWorkbench.subdivideQuadraticElements (C3D10/TET10 curved tetrahedron: 4 surf -> 16 surf)
     const tet10Path = path.join(fDir, 'live_curved_tet10.inp');

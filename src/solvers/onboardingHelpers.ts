@@ -274,6 +274,7 @@ const PYTHON_ONLY_EXTS = new Set([
 ]);
 const HDF5_EXTS = new Set(['.med', '.rmed', '.xdmf', '.xmf']);
 const ASCII_EXTS = new Set(['.msh', '.inp', '.dat', '.fil', '.frd', '.cdb']);
+const ZERO_PYTHON_ONLY_EXTS = new Set(['.geof', '.ut', '.utp']);
 
 /**
  * First-principles backend routing based on data physics (HDF5 double-copy vs V8 ASCII GC vs
@@ -294,6 +295,9 @@ export function selectViewerBackend(input: {
 
   if (PYTHON_ONLY_EXTS.has(ext)) {
     return { backend: 'python', reason: 'format-requires-python', allowZeroPythonFallback: false };
+  }
+  if (ZERO_PYTHON_ONLY_EXTS.has(ext)) {
+    return { backend: 'zero-python-extended', reason: 'zset-native-ts', allowZeroPythonFallback: false };
   }
 
   const isHdf5 = HDF5_EXTS.has(ext);

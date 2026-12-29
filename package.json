@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -120,6 +120,15 @@
           },
           {
             "filenamePattern": "*.cdb"
+          },
+          {
+            "filenamePattern": "*.geof"
+          },
+          {
+            "filenamePattern": "*.ut"
+          },
+          {
+            "filenamePattern": "*.utp"
           },
           {
             "filenamePattern": "*.odb"
@@ -249,6 +258,12 @@
         "title": "Run FEM Script & Visualize (Auto-Detect)",
         "category": "FEM Workbench",
         "icon": "$(play-circle)"
+      },
+      {
+        "command": "femWorkbench.runZset",
+        "title": "Run Z-set Simulation (Zrun) & Visualize",
+        "category": "FEM Workbench",
+        "icon": "$(beaker)"
       },
       {
         "command": "femWorkbench.runCodeAster",
@@ -381,7 +396,7 @@
       "explorer/context": [
         {
           "command": "femWorkbench.openInViewer",
-          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geo|step|stp|brep|iges|igs|inp|cdb|npz|odb|rst|rth)$/i",
+          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geof|ut|utp|geo|step|stp|brep|iges|igs|inp|cdb|npz|odb|rst|rth)$/i",
           "group": "navigation"
         },
         {
@@ -420,6 +435,11 @@
           "group": "navigation"
         },
         {
+          "command": "femWorkbench.runZset",
+          "when": "resourceExtname == .inp",
+          "group": "navigation"
+        },
+        {
           "command": "femWorkbench.validateCodeAsterStudy",
           "when": "resourceExtname =~ /\\.(export|comm)$/i",
           "group": "navigation"
@@ -436,7 +456,7 @@
         },
         {
           "command": "femWorkbench.compareMultiCaseCsv",
-          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|inp|fil|frd|cdb)$/i",
+          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geof|ut|utp|inp|fil|frd|cdb)$/i",
           "group": "navigation"
         }
       ],
@@ -444,6 +464,11 @@
         {
           "command": "femWorkbench.runFemScript",
           "when": "(editorLangId == python || resourceExtname == .py) && femWorkbench.activePyIsSmartFem",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runZset",
+          "when": "resourceExtname == .inp && femWorkbench.activeInpIsZset",
           "group": "navigation"
         },
         {
@@ -478,7 +503,7 @@
         },
         {
           "command": "femWorkbench.compareMultiCaseCsv",
-          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|inp|fil|frd|cdb)$/i",
+          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|geof|ut|utp|inp|fil|frd|cdb)$/i",
           "group": "navigation"
         }
       ],
@@ -597,6 +622,11 @@
           "type": "string",
           "default": "abaqus",
           "description": "Abaqus CLI command invoked on the remote SSH host (femWorkbench.abaqusSshHost) for .odb extraction."
+        },
+        "femWorkbench.zset.runner": {
+          "type": "string",
+          "default": "Zrun",
+          "description": "Executable or path for running Z-set (ZéBuLoN) .inp decks (e.g. `Zrun` on PATH or full path on Linux / Remote SSH)."
         },
         "femWorkbench.subdivideQuadraticElements": {
           "type": "boolean",

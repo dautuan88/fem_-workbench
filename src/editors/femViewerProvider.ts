@@ -6,6 +6,12 @@ import { PythonBridge } from '../backend/pythonBridge.js';
 import { encodeFwb1 } from '../parsers/fwbCodec.js';
 import { parseAbaqusFilText, parseCalculixFrdText } from '../parsers/filFrdParser.js';
 import { parseAnsysCdbText, parseAbaqusInpText } from '../parsers/inpCdbParser.js';
+import {
+  isZsetInpText,
+  parseZsetGeofText,
+  parseZsetInpDataset,
+  parseZsetUtDataset,
+} from '../parsers/zsetParser.js';
 import { parseMedRmedBuffer } from '../parsers/medParser.js';
 import { parseGmshMshBuffer } from '../parsers/mshParser.js';
 import { buildProprietaryOfflineError } from '../parsers/proprietaryHandler.js';
@@ -1095,6 +1101,9 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       '.cdb',
       '.xdmf',
       '.xmf',
+      '.geof',
+      '.ut',
+      '.utp',
     ]);
     const proprietaryExts = new Set(['.odb', '.rst', '.rth', '.rmg', '.rfl']);
     const operatingMode = cfg.get<string>('operatingMode', 'auto');
@@ -1217,14 +1226,51 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         }
       };
 
+      const readBinarySafe = async (targetPath: string): Promise<Uint8Array | null> => {
+        try {
+          return await vscode.workspace.fs.readFile(vscode.Uri.file(targetPath));
+        } catch {
+          return null;
+        }
+      };
+
+      if (ext === '.geof') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Reading ${fileName} (Zero-Python Z-set .geof mesh)...`,
+          cancellable: true,
+        });
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        const text = new TextDecoder('utf-8').decode(rawBytes);
+        return encodeFwb1(parseZsetGeofText(text, uri.fsPath));
+      }
+      if (ext === '.ut' || ext === '.utp') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Reading ${fileName} (Zero-Python Z-set .ut/.node/.integ results)...`,
+          cancellable: true,
+        });
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        const text = new TextDecoder('utf-8').decode(rawBytes);
+        return encodeFwb1(await parseZsetUtDataset(text, uri.fsPath, readBinarySafe, readExternalSafe));
+      }
+
       if (ext === '.inp') {
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        const text = new TextDecoder('utf-8').decode(rawBytes);
+        if (isZsetInpText(text)) {
+          await this.postMsg(panel, {
+            type: 'status',
+            message: `Reading ${fileName} (Zero-Python Z-set .inp deck)...`,
+            cancellable: true,
+          });
+          return encodeFwb1(await parseZsetInpDataset(text, uri.fsPath, readBinarySafe, readExternalSafe));
+        }
         await this.postMsg(panel, {
           type: 'status',
           message: `Reading ${fileName} (Zero-Python Abaqus parser)...`,
           cancellable: true,
         });
-        const rawBytes = await vscode.workspace.fs.readFile(uri);
-        const text = new TextDecoder('utf-8').decode(rawBytes);
         const parsed = await parseAbaqusInpText(text, uri.fsPath, readExternalSafe);
         return encodeFwb1(parsed);
       }

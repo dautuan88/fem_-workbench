@@ -7,7 +7,8 @@ export type FemPythonScriptKind =
   | 'code_aster_py'
   | 'fenicsx'
   | 'abaqus_py'
-  | 'ansys_py';
+  | 'ansys_py'
+  | 'zset_py';
 
 export interface FemScriptDetection {
   kind: FemPythonScriptKind;
@@ -40,6 +41,10 @@ const ABAQUS_CAE_RE =
   /(?:from[ \t]+abaqus[ \t]+import\b|from[ \t]+caeModules\b|\bmdb\.models\b|\bsession\.openOdb\b)/;
 const ANSYS_PY_RE = new RegExp(
   `${IMPORT_PREFIX}(?:ansys\\.mapdl|ansys\\.dpf|pymapdl)\\b|^[ \\t]*from[ \\t]+(?:ansys\\.mapdl|ansys\\.dpf)(?:\\.\\w+)*[ \\t]+import\\b`,
+  'm'
+);
+const ZSET_PY_RE = new RegExp(
+  `${IMPORT_PREFIX}(?:Muscat|BasicTools|zset|Zset)\\b|^[ \\t]*from[ \\t]+(?:Muscat|BasicTools|zset|Zset)(?:\\.\\w+)*[ \\t]+import\\b`,
   'm'
 );
 const GMSH_PY_RE = new RegExp(
@@ -101,6 +106,14 @@ export function detectFemPythonScript(sourceText: string): FemScriptDetection | 
       runnerHint: 'Python (ansys-mapdl/dpf)',
     };
   }
+  if (ZSET_PY_RE.test(sample)) {
+    return {
+      kind: 'zset_py',
+      label: 'Z-set / Muscat Python',
+      actionTitle: 'Run Z-set / Muscat Script & Visualize',
+      runnerHint: 'Python (Muscat/Z-set)',
+    };
+  }
   if (GMSH_PY_RE.test(sample)) {
     return {
       kind: 'gmsh',
@@ -122,12 +135,15 @@ const FEM_OUTPUT_RANK: Record<string, number> = {
   '.vtu': 1,
   '.fil': 1,
   '.frd': 1,
+  '.ut': 1,
+  '.utp': 1,
   // Rank 2: Surface / legacy VTK
   '.vtp': 2,
   '.vtk': 2,
   // Rank 3: Generated meshes
   '.med': 3,
   '.msh': 3,
+  '.geof': 3,
   '.inp': 3,
   '.cdb': 3,
 };

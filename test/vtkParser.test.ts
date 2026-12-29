@@ -37,6 +37,12 @@ import {
 import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
 import { parseXdmfBuffer } from '../src/parsers/xdmfParser.js';
 import {
+  isZsetInpText,
+  parseZsetGeofText,
+  parseZsetInpDataset,
+  parseZsetUtDataset,
+} from '../src/parsers/zsetParser.js';
+import {
   computeVonMisesFromBuffer,
   extractSurfaceAndWireframe,
   extractSurfaceAndWireframeFlat,
@@ -2543,4 +2549,78 @@ test('v0.3.0 Smart FEM Python Script Detector (gmsh/salome/code_aster/fenicsx/ab
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('v0.4.0 Z-set (ZéBuLoN) Zero-Python parser (.geof, .ut/.node/.ctnod/.integ, Z-set .inp) & Muscat detector', async () => {
+  const zDir = path.resolve(process.cwd(), 'test/fixtures/zset');
+  const readText = async (p: string) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null);
+  const readBin = async (p: string) => (fs.existsSync(p) ? new Uint8Array(fs.readFileSync(p)) : null);
+
+  // 1. Real Muscat multielements3D.geof covering all 7 3D element families (c3d4/5/6/8/10/15/20) + nsets
+  const multiPath = path.join(zDir, 'multielements3D.geof');
+  const multiParsed = parseZsetGeofText(fs.readFileSync(multiPath, 'utf8'), multiPath);
+  assert.equal(multiParsed.format, 'geof');
+  assert.equal(multiParsed.solverHint, 'zset');
+  assert.equal(multiParsed.warnings, undefined);
+  const mts = multiParsed.timesteps[0];
+  assert.equal(mts.points.length / 3, 131);
+  assert.ok(mts.numVolumeCells >= 7);
+  assert.ok(mts.cellTypesSummary.VTK_QUADRATIC_HEXAHEDRON >= 1);
+  assert.ok(mts.cellTypesSummary.VTK_QUADRATIC_TETRA >= 1);
+  assert.ok(mts.cellTypesSummary.VTK_QUADRATIC_WEDGE >= 1);
+  assert.ok((multiParsed.groups ?? []).some((g) => g.name === 'allnode' && g.kind === 'node'));
+
+  // 2. Real Muscat cube.ut + cube.geof + cube.node + cube.ctnod (4 timesteps, U vector, SIG tensor + Von Mises)
+  const utPath = path.join(zDir, 'cube.ut');
+  const utText = fs.readFileSync(utPath, 'utf8');
+  const utParsed = await parseZsetUtDataset(utText, utPath, readBin, readText);
+  assert.equal(utParsed.format, 'ut');
+  assert.equal(utParsed.timesteps.length, 4);
+  assert.equal(utParsed.timesteps[3].timeValue, 0.2);
+  const uField = utParsed.timesteps[3].fields.find((f) => f.name === 'U');
+  assert.ok(uField && uField.numComponents === 3 && uField.association === 'point');
+  let maxU = 0;
+  for (let i = 0; i < uField.data.length; i++) maxU = Math.max(maxU, Math.abs(uField.data[i]));
+  assert.ok(maxU > 0, 'Expected non-zero nodal displacement U at t=0.2 in real cube.node');
+  const sigField = utParsed.timesteps[3].fields.find((f) => f.name === 'SIG');
+  const vmField = utParsed.timesteps[3].fields.find((f) => f.name === 'SIG_VonMises');
+  assert.ok(sigField && sigField.numComponents === 6);
+  assert.ok(vmField && vmField.numComponents === 1);
+  let maxVm = 0;
+  for (let i = 0; i < vmField.data.length; i++) maxVm = Math.max(maxVm, vmField.data[i]);
+  assert.ok(Number.isFinite(maxVm) && maxVm > 0, 'Expected positive finite SIG_VonMises from real cube.ctnod');
+
+  // 3. Fallback to raw Gauss-point cube.integ when .ctnod is absent (element-averaged cell fields)
+  const readBinNoCtnod = async (p: string) => (/\.ctnod$/i.test(p) ? null : readBin(p));
+  const utIntegOnly = await parseZsetUtDataset(utText, utPath, readBinNoCtnod, readText);
+  const vmCell = utIntegOnly.timesteps[3].fields.find((f) => f.name === 'SIG_VonMises' && f.association === 'cell');
+  assert.ok(vmCell && vmCell.data.length === utIntegOnly.timesteps[3].numSurfaceCells);
+  let maxVmCell = 0;
+  for (let i = 0; i < vmCell.data.length; i++) maxVmCell = Math.max(maxVmCell, vmCell.data[i]);
+  assert.ok(Number.isFinite(maxVmCell) && maxVmCell > 0, 'Expected positive finite cell-averaged SIG_VonMises from raw cube.integ');
+
+  // 4. Content sniffing: Z-set .inp vs Abaqus .inp (including Abaqus *** banner comments) + companion resolution + malformed negative counts
+  assert.equal(isZsetInpText(fs.readFileSync(path.join(zDir, 'calcul1.inp'), 'utf8')), true);
+  assert.equal(isZsetInpText('*HEADING\n*NODE\n1,0,0,0\n*ELEMENT, TYPE=C3D8\n'), false);
+  assert.equal(isZsetInpText('***MATERIAL\n*NODE\n1,0,0,0\n*ELEMENT, TYPE=C3D8\n'), false);
+  const malformedGeof = parseZsetGeofText('***geometry\n**node -1 3\n**element -5\n***return\n', 'malformed.geof');
+  assert.equal(malformedGeof.timesteps[0].points.length, 0);
+  const zInpParsed = await parseZsetInpDataset('****calcul\n***mesh\n**file cube.geof\n****return\n', path.join(zDir, 'virtual_deck.inp'), readBin, readText);
+  assert.equal(zInpParsed.format, 'geof');
+  assert.ok(zInpParsed.timesteps[0].numVolumeCells > 0);
+
+  // 5. Smart Python detector for Muscat/BasicTools/zset + backend routing
+  assert.equal(detectFemPythonScript('from Muscat.IO.UtReader import UtReader')?.kind, 'zset_py');
+  assert.equal(
+    selectViewerBackend({
+      ext: '.ut',
+      effectiveSizeMB: 50,
+      maxDirectFileSizeMB: 64,
+      operatingMode: 'auto',
+      backendMode: 'python-preferred',
+      pythonNumpyReady: true,
+      pythonH5pyReady: true,
+    }).backend,
+    'zero-python-extended'
+  );
 });
