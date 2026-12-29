@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -115,6 +115,12 @@
           },
           {
             "filenamePattern": "*.inp"
+          },
+          {
+            "filenamePattern": "*.fil"
+          },
+          {
+            "filenamePattern": "*.frd"
           },
           {
             "filenamePattern": "*.cdb"
@@ -368,7 +374,7 @@
         },
         {
           "command": "femWorkbench.convertToVtu",
-          "when": "resourceExtname =~ /\\.(med|rmed|xdmf|xmf|pvd|pvtu|vtk|vtp|msh|inp|cdb|npz)$/i",
+          "when": "resourceExtname =~ /\\.(med|rmed|xdmf|xmf|pvd|pvtu|vtk|vtp|msh|inp|fil|frd|cdb|npz)$/i",
           "group": "navigation"
         },
         {
@@ -528,7 +534,17 @@
         "femWorkbench.abaqusPath": {
           "type": "string",
           "default": "",
-          "description": "Optional path to the SIMULIA Abaqus CLI executable (`abaqus`) used when opening proprietary .odb result files (empty = auto-detect on PATH / Remote SSH)."
+          "description": "Optional path to the SIMULIA Abaqus CLI executable (`abaqus`) used when opening proprietary .odb result files (empty = auto-detect on PATH)."
+        },
+        "femWorkbench.abaqusSshHost": {
+          "type": "string",
+          "default": "",
+          "description": "Optional SSH host (e.g. user@hpc.company.com) with Abaqus installed to automatically extract .odb files remotely when local Abaqus is unavailable."
+        },
+        "femWorkbench.abaqusSshCommand": {
+          "type": "string",
+          "default": "abaqus",
+          "description": "Abaqus CLI command invoked on the remote SSH host (femWorkbench.abaqusSshHost) for .odb extraction."
         }
       }
     }

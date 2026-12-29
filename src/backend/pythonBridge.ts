@@ -222,10 +222,10 @@ export class PythonBridge implements vscode.Disposable {
   private buildEnv(): NodeJS.ProcessEnv {
     const pyRoot = this.getBundledPythonRoot();
     const existing = process.env.PYTHONPATH;
-    const abaqusPath = vscode.workspace
-      .getConfiguration('femWorkbench')
-      .get<string>('abaqusPath', '')
-      .trim();
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    const abaqusPath = cfg.get<string>('abaqusPath', '').trim();
+    const abaqusSshHost = cfg.get<string>('abaqusSshHost', '').trim();
+    const abaqusSshCommand = cfg.get<string>('abaqusSshCommand', 'abaqus').trim() || 'abaqus';
     return {
       ...process.env,
       PYTHONPATH: existing ? `${pyRoot}${path.delimiter}${existing}` : pyRoot,
@@ -233,6 +233,7 @@ export class PythonBridge implements vscode.Disposable {
       PYTHONUTF8: '1',
       PYTHONIOENCODING: 'utf-8',
       ...(abaqusPath ? { FEM_ABAQUS_PATH: abaqusPath } : {}),
+      ...(abaqusSshHost ? { FEM_ABAQUS_SSH_HOST: abaqusSshHost, FEM_ABAQUS_SSH_CMD: abaqusSshCommand } : {}),
     };
   }
 

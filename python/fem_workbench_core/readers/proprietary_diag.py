@@ -32,7 +32,7 @@ def _find_companion_open_files(p: Path) -> list[dict[str, str]]:
     if not parent.exists():
         return []
     stem = p.stem.lower()
-    open_exts = (".vtu", ".vtp", ".vtk", ".pvd", ".xdmf", ".rmed", ".med", ".inp", ".cdb")
+    open_exts = (".fil", ".frd", ".vtu", ".vtp", ".vtk", ".pvd", ".xdmf", ".rmed", ".med", ".inp", ".cdb")
     found: list[dict[str, str]] = []
     seen: set[Path] = set()
     for ext in open_exts:
@@ -41,13 +41,16 @@ def _find_companion_open_files(p: Path) -> list[dict[str, str]]:
             seen.add(cand)
             found.append({"name": cand.name, "path": str(cand), "ext": ext})
     try:
+        fuzzy: list[dict[str, str]] = []
         for entry in sorted(parent.iterdir()):
             if entry in seen or not entry.is_file() or entry.name.startswith("._"):
                 continue
             ext = entry.suffix.lower()
             if ext in open_exts and stem in entry.stem.lower():
                 seen.add(entry)
-                found.append({"name": entry.name, "path": str(entry), "ext": ext})
+                fuzzy.append({"name": entry.name, "path": str(entry), "ext": ext})
+        fuzzy.sort(key=lambda item: (open_exts.index(item["ext"]), item["name"]))
+        found.extend(fuzzy)
     except OSError:
         pass
     return found[:6]

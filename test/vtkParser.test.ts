@@ -12,6 +12,7 @@ import {
   validateCodeAsterExport,
 } from '../src/parsers/exportParser.js';
 import { decodeFwb1, decodeFwbAny, encodeFwb1 } from '../src/parsers/fwbCodec.js';
+import { parseAbaqusFilText, parseCalculixFrdText } from '../src/parsers/filFrdParser.js';
 import {
   normalizeCollapsedAbaqusCell,
   parseAbaqusInpText,
@@ -1873,4 +1874,131 @@ test('v0.2.3 100% coverage: Abaqus GK/DCC/MAX/PC3D, non-canonical pyramid apex, 
   const tsMedPoly = await parseMedRmedBuffer(medPolyBytes, 'ts_pog_poe.med');
   assert.equal(tsMedPoly.timesteps[0].numVolumeCells, 2);
   assert.equal(tsMedPoly.timesteps[0].numSurfaceCells, 11);
+});
+
+test('v0.2.4 Zero-Python Abaqus .fil, CalculiX .frd, and 3-tier .odb fallback (SSH -> companion .fil/.frd)', async () => {
+  // 1. CalculiX .frd multi-step (t=0.5 & t=1.0, glued negative time, trimmed -1 line) + STRESS_VonMises
+  const frdText = [
+    '    1CUNIT_CUBE',
+    '    2C                  8                                     1',
+    ' -1         1 0.00000E+00 0.00000E+00 0.00000E+00',
+    ' -1         2 1.00000E+00 0.00000E+00 0.00000E+00',
+    ' -1         3 1.00000E+00 1.00000E+00 0.00000E+00',
+    ' -1         4 0.00000E+00 1.00000E+00 0.00000E+00',
+    ' -1         5 0.00000E+00 0.00000E+00 1.00000E+00',
+    ' -1         6 1.00000E+00 0.00000E+00 1.00000E+00',
+    ' -1         7 1.00000E+00 1.00000E+00 1.00000E+00',
+    ' -1         8 0.00000E+00 1.00000E+00 1.00000E+00',
+    ' -3',
+    '    3C                  1                                     1',
+    ' -1         1    1    0    0',
+    ' -2         1         2         3         4         5         6         7         8',
+    ' -3',
+    '  100CL  101 5.00000E-01          8                     0    1           1',
+    ' -4  DISP        4    1',
+    ' -5  D1          1    2    1    0',
+    ' -5  D2          1    2    2    0',
+    ' -5  D3          1    2    3    0',
+    ' -5  ALL         1    2    0    0    1ALL',
+    ' -1         1 0.00000E+00 0.00000E+00 0.00000E+00',
+    ' -1         2 1.00000E-02 0.00000E+00 0.00000E+00',
+    ' -3',
+    '  100CL 1001-1.00000E+00          8                     0    1           1',
+    ' -4  STRESS      6    1',
+    ' -5  SXX         1    4    1    1',
+    ' -5  SYY         1    4    2    2',
+    ' -5  SZZ         1    4    3    3',
+    ' -5  SXY         1    4    1    2',
+    ' -5  SYZ         1    4    2    3',
+    ' -5  SZX         1    4    3    1',
+    ' -1         1 1.00000E+02 0.00000E+00 0.00000E+00 0.00000E+00 0.00000E+00 0.0',
+    ' -3',
+    ' 9999',
+  ].join('\n');
+  const frdParsed = parseCalculixFrdText(frdText, 'cube.frd');
+  assert.equal(frdParsed.timesteps.length, 2);
+  assert.equal(frdParsed.timesteps[0].timeValue, 0.5);
+  assert.equal(frdParsed.timesteps[1].timeValue, -1.0);
+  assert.equal(frdParsed.timesteps[0].numVolumeCells, 1);
+  assert.equal(frdParsed.timesteps[0].numSurfaceCells, 6);
+  const vmFrd = frdParsed.timesteps[1].fields.find((f) => f.name === 'STRESS_VonMises');
+  assert.ok(vmFrd && Math.abs(vmFrd.data[0] - 100) < 1e-3);
+  assert.throws(() => parseCalculixFrdText('   \n  ', 'empty.frd'), /No valid CalculiX .frd/);
+
+  // 2. Abaqus ASCII .fil reader (*FILE FORMAT, ASCII): 3D 6-comp + 2D 4-comp + binary rejection
+  const fmtI = (v: number) => {
+    const s = String(v);
+    return `I${String(s.length).padStart(2, ' ')}${s}`;
+  };
+  const fmtD = (v: number) => `D${v.toExponential(15).replace('e', 'D').padStart(22, ' ')}`;
+  const fmtA = (s: string) => `A${s.padEnd(8, ' ').slice(0, 8)}`;
+  const filRecs = [
+    `*${fmtI(6)}${fmtI(1901)}${fmtI(1)}${fmtD(0)}${fmtD(0)}${fmtD(0)}`,
+    `*${fmtI(6)}${fmtI(1901)}${fmtI(2)}${fmtD(1)}${fmtD(0)}${fmtD(0)}`,
+    `*${fmtI(6)}${fmtI(1901)}${fmtI(3)}${fmtD(0)}${fmtD(1)}${fmtD(0)}`,
+    `*${fmtI(6)}${fmtI(1901)}${fmtI(4)}${fmtD(0)}${fmtD(0)}${fmtD(1)}`,
+    `*${fmtI(8)}${fmtI(1900)}${fmtI(1)}${fmtA('C3D4')}${fmtI(1)}${fmtI(2)}${fmtI(3)}${fmtI(4)}`,
+    `*${fmtI(4)}${fmtI(2000)}${fmtD(0.5)}${fmtD(0.5)}`,
+    `*${fmtI(6)}${fmtI(101)}${fmtI(2)}${fmtD(0.01)}${fmtD(0)}${fmtD(0)}`,
+    `*${fmtI(3)}${fmtI(1)}${fmtI(1)}`,
+    `*${fmtI(8)}${fmtI(11)}${fmtD(100)}${fmtD(0)}${fmtD(0)}${fmtD(0)}${fmtD(0)}${fmtD(0)}`,
+    `*${fmtI(4)}${fmtI(2000)}${fmtD(1.0)}${fmtD(1.0)}`,
+    `*${fmtI(3)}${fmtI(1)}${fmtI(1)}`,
+    `*${fmtI(8)}${fmtI(11)}${fmtD(200)}${fmtD(0)}${fmtD(0)}${fmtD(0)}${fmtD(0)}${fmtD(0)}`,
+  ].join('\n');
+  const filParsed = parseAbaqusFilText(filRecs, 'tet.fil');
+  assert.equal(filParsed.timesteps.length, 2);
+  assert.equal(filParsed.timesteps[0].numVolumeCells, 1);
+  assert.equal(filParsed.timesteps[0].numSurfaceCells, 4);
+  const vmFil = filParsed.timesteps[0].fields.find((f) => f.name === 'S_VonMises');
+  assert.ok(vmFil && vmFil.data.length === 4 && Math.abs(vmFil.data[0] - 100) < 1e-3);
+  const vmFil2 = filParsed.timesteps[1].fields.find((f) => f.name === 'S_VonMises');
+  assert.ok(vmFil2 && Math.abs(vmFil2.data[0] - 200) < 1e-3);
+
+  // 2b. 2D 4-component plane-stress .fil
+  const fil2dRecs = [
+    `*${fmtI(5)}${fmtI(1901)}${fmtI(1)}${fmtD(0)}${fmtD(0)}`,
+    `*${fmtI(5)}${fmtI(1901)}${fmtI(2)}${fmtD(1)}${fmtD(0)}`,
+    `*${fmtI(5)}${fmtI(1901)}${fmtI(3)}${fmtD(1)}${fmtD(1)}`,
+    `*${fmtI(5)}${fmtI(1901)}${fmtI(4)}${fmtD(0)}${fmtD(1)}`,
+    `*${fmtI(8)}${fmtI(1900)}${fmtI(1)}${fmtA('CPE4')}${fmtI(1)}${fmtI(2)}${fmtI(3)}${fmtI(4)}`,
+    `*${fmtI(4)}${fmtI(2000)}${fmtD(1.0)}${fmtD(1.0)}`,
+    `*${fmtI(3)}${fmtI(1)}${fmtI(1)}`,
+    `*${fmtI(6)}${fmtI(11)}${fmtD(100)}${fmtD(0)}${fmtD(0)}${fmtD(0)}`,
+  ].join('\n');
+  const fil2d = parseAbaqusFilText(fil2dRecs, 'plane.fil');
+  const vm2d = fil2d.timesteps[0].fields.find((f) => f.name === 'S_VonMises');
+  assert.ok(vm2d && Math.abs(vm2d.data[0] - 100) < 1e-3);
+
+  // 2c. Binary .fil fast-fail (NUL bytes + random '*')
+  assert.throws(() => parseAbaqusFilText('\x00\x01*AAAA*DDDD\x00', 'binary.fil'), /FILE FORMAT, ASCII/);
+
+  // 3. Smart 3-tier .odb routing: SSH host injection rejection, SSH + companion always populated, priority ordering
+  const tmpDir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'fwb-odb-tier-'));
+  try {
+    const fakeOdb = path.join(tmpDir, 'job1.odb');
+    fs.writeFileSync(fakeOdb, 'fake');
+    fs.writeFileSync(path.join(tmpDir, 'job1.inp'), '*NODE\n1,0,0,0\n');
+    fs.writeFileSync(path.join(tmpDir, 'job1.frd'), frdText);
+    fs.writeFileSync(path.join(tmpDir, 'job1.fil'), filRecs);
+
+    const sshDiag = await buildProprietaryOfflineError(fakeOdb, '', 'user@hpc.example.com');
+    assert.equal(sshDiag.canInvokePythonBridge, true);
+    assert.equal(sshDiag.useRemoteSsh, true);
+    assert.equal(sshDiag.resolvedSshHost, 'user@hpc.example.com');
+    // companionAutoOpen is still populated for visualizer-only/typescript-only fallback
+    assert.equal(sshDiag.companionAutoOpen?.name, 'job1.fil');
+
+    // Flag-injection SSH host must be rejected
+    const badSsh = await buildProprietaryOfflineError(fakeOdb, '', '-oProxyCommand=id');
+    assert.equal(badSsh.canInvokePythonBridge, false);
+    assert.match(badSsh.errorMessage, /Invalid femWorkbench\.abaqusSshHost/);
+
+    // Priority: .fil > .frd > .inp
+    const compDiag = await buildProprietaryOfflineError(fakeOdb, '', '');
+    assert.equal(compDiag.canInvokePythonBridge, false);
+    assert.equal(compDiag.companionAutoOpen?.name, 'job1.fil');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

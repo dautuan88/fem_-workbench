@@ -12,6 +12,7 @@ import numpy as np
 from .gmsh_runner import run_gmsh_workflow
 from .readers.bp_reader import inspect_bp, read_bp
 from .readers.cdb_reader import read_ansys_cdb
+from .readers.fil_frd_reader import read_abaqus_fil, read_calculix_frd
 from .readers.inp_reader import read_abaqus_inp
 from .readers.med_reader import read_med_rmed
 from .readers.msh_reader import read_gmsh_msh
@@ -62,6 +63,10 @@ def load_fem_dataset(path: str | Path, include_volume: bool = True) -> FemDatase
         )
     if ext == ".inp":
         return read_abaqus_inp(p, include_volume=include_volume)
+    if ext == ".fil":
+        return read_abaqus_fil(p)
+    if ext == ".frd":
+        return read_calculix_frd(p)
     if ext in (".cdb", ".dat"):
         return read_ansys_cdb(p, include_volume=include_volume)
     if ext == ".odb":

@@ -20,9 +20,25 @@ export class FemTreeItem extends vscode.TreeItem {
     if (kind === 'file' && resourceUri) {
       const ext = path.extname(resourceUri.fsPath).toLowerCase();
       if (
-        ['.vtu', '.pvtu', '.vtp', '.vtk', '.pvd', '.med', '.rmed', '.xdmf', '.xmf', '.msh', '.inp', '.cdb'].includes(
-          ext
-        )
+        [
+          '.vtu',
+          '.pvtu',
+          '.vtp',
+          '.vtk',
+          '.pvd',
+          '.med',
+          '.rmed',
+          '.xdmf',
+          '.xmf',
+          '.msh',
+          '.inp',
+          '.cdb',
+          '.fil',
+          '.frd',
+          '.odb',
+          '.rst',
+          '.rth',
+        ].includes(ext)
       ) {
         this.command = {
           command: 'femWorkbench.openInViewer',
@@ -213,7 +229,7 @@ export class FemProjectExplorer implements vscode.TreeDataProvider<FemTreeItem> 
     const patternMap: Record<string, string> = {
       meshes: '**/*.{med,msh,vtp,vtk,inp,cdb,step,stp,brep,iges,igs}',
       studies: '**/*.{comm,export,geo,py}',
-      results: '**/*.{rmed,vtu,pvd,xdmf,xmf,npz,odb,rst,rth}',
+      results: '**/*.{rmed,vtu,pvd,xdmf,xmf,npz,odb,fil,frd,rst,rth}',
       logs: '**/*.{mess,resu,log,dat}',
     };
     const pattern = patternMap[key];

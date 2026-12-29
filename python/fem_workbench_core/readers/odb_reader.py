@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -265,20 +267,125 @@ if __name__ == "__main__":
 '''
 
 
+_SSH_HOST_RE = re.compile(r"^[A-Za-z0-9._@:+\-]+$")
+_REMOTE_TMP_RE = re.compile(r"^/tmp/fwb_odb_[A-Za-z0-9]{6,}$")
+
+
+def _validate_ssh_host(ssh_host: str) -> str:
+    host = ssh_host.strip()
+    if not host or host.startswith("-") or not _SSH_HOST_RE.fullmatch(host):
+        raise ValueError(
+            f"Invalid femWorkbench.abaqusSshHost '{ssh_host}'. Expected a valid SSH host or alias (e.g. 'user@hpc-node'), without leading '-' or whitespace."
+        )
+    return host
+
+
+def _extract_odb_via_ssh(
+    odb_path: Path,
+    script_path: Path,
+    npz_path: Path,
+    ssh_host: str,
+    remote_abaqus_cmd: str = "abaqus",
+) -> None:
+    """Stream an Abaqus .odb to a configured SSH host with Abaqus installed, extract to .npz, and clean up."""
+    host = _validate_ssh_host(ssh_host)
+    local_odb = str(odb_path.resolve())
+    local_script = str(script_path.resolve())
+    mk = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", host, "mktemp -d /tmp/fwb_odb_XXXXXX"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if mk.returncode != 0 or not mk.stdout.strip():
+        raise RuntimeError(
+            f"Remote SSH Abaqus connection to '{host}' failed (exit {mk.returncode}): {(mk.stderr or mk.stdout).strip()}"
+        )
+    remote_dir = mk.stdout.strip().splitlines()[-1].strip()
+    if not _REMOTE_TMP_RE.fullmatch(remote_dir):
+        raise RuntimeError(
+            f"Unexpected remote temp directory from '{host}': '{remote_dir}'. Aborting for safety."
+        )
+    try:
+        r_odb = f"{remote_dir}/input.odb"
+        r_script = f"{remote_dir}/extract_odb.py"
+        r_npz = f"{remote_dir}/odb_extracted.npz"
+        up_odb = subprocess.run(
+            ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", local_odb, f"{host}:{r_odb}"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if up_odb.returncode != 0:
+            raise RuntimeError(f"SCP upload of .odb to '{host}' failed: {(up_odb.stderr or up_odb.stdout).strip()}")
+
+        up_scr = subprocess.run(
+            ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", local_script, f"{host}:{r_script}"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if up_scr.returncode != 0:
+            raise RuntimeError(f"SCP upload of extractor script to '{host}' failed: {(up_scr.stderr or up_scr.stdout).strip()}")
+
+        remote_shell = (
+            f"{shlex.quote(remote_abaqus_cmd)} python {shlex.quote(r_script)} "
+            f"{shlex.quote(r_odb)} {shlex.quote(r_npz)}"
+        )
+        run = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", host, remote_shell],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if run.returncode != 0:
+            raise RuntimeError(
+                f"Remote Abaqus python extraction on '{host}' failed (exit {run.returncode}): {(run.stderr or run.stdout).strip()}"
+            )
+
+        dl = subprocess.run(
+            ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", f"{host}:{r_npz}", str(npz_path.resolve())],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if dl.returncode != 0 or not npz_path.exists():
+            raise RuntimeError(f"SCP download of extracted .npz from '{host}' failed: {(dl.stderr or dl.stdout).strip()}")
+    finally:
+        try:
+            subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, f"rm -rf -- {shlex.quote(remote_dir)}"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except Exception:
+            pass
+
+
 def read_abaqus_odb(path: str | Path, include_volume: bool = True) -> FemDataset:
-    """Read an Abaqus .odb archive via local/remote `abaqus python` runtime when available."""
+    """Read an Abaqus .odb archive via local Abaqus, Remote SSH Abaqus, or companion open results."""
     p = Path(path)
     abaqus_exe = resolve_abaqus_executable()
-    if not abaqus_exe:
+    ssh_host = os.environ.get("FEM_ABAQUS_SSH_HOST", "").strip()
+    remote_cmd = os.environ.get("FEM_ABAQUS_SSH_CMD", "abaqus").strip() or "abaqus"
+
+    if not abaqus_exe and not ssh_host:
         info = inspect_proprietary_result(p)
         comp = info.get("companionFiles") or []
-        comp_hint = (
-            f" Companion open files found in folder: {', '.join(c['name'] for c in comp[:4])}."
-            if comp
-            else ""
-        )
+        if comp:
+            from ..converters import load_fem_dataset
+
+            cand = Path(comp[0]["path"])
+            ds = load_fem_dataset(cand, include_volume=include_volume)
+            ds.warnings.insert(
+                0,
+                f"Abaqus solver unavailable — loaded companion open file '{cand.name}' instead of '{p.name}'.",
+            )
+            return ds
+
         raise ProprietaryFormatError(
-            f"[SIMULIA Abaqus .odb] Cannot visualize offline without 'abaqus' installed: {info['guidance']}{comp_hint}"
+            f"[SIMULIA Abaqus .odb] Cannot visualize offline without 'abaqus' installed or femWorkbench.abaqusSshHost configured: {info['guidance']}"
         )
 
     with tempfile.TemporaryDirectory(prefix="fwb_odb_") as tmpdir:
@@ -287,13 +394,16 @@ def read_abaqus_odb(path: str | Path, include_volume: bool = True) -> FemDataset
         npz_path = tmp / "odb_extracted.npz"
         script_path.write_text(_ODB_EXTRACT_SCRIPT, encoding="utf-8")
 
-        cmd = [abaqus_exe, "python", str(script_path), str(p), str(npz_path)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        if proc.returncode != 0 or not npz_path.exists():
-            detail = (proc.stderr or proc.stdout or "").strip()
-            raise RuntimeError(
-                f"Abaqus python (.odb) extraction failed (exit {proc.returncode}) using '{abaqus_exe}': {detail}"
-            )
+        if abaqus_exe:
+            cmd = [abaqus_exe, "python", str(script_path), str(p), str(npz_path)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if proc.returncode != 0 or not npz_path.exists():
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(
+                    f"Abaqus python (.odb) extraction failed (exit {proc.returncode}) using '{abaqus_exe}': {detail}"
+                )
+        else:
+            _extract_odb_via_ssh(p, script_path, npz_path, ssh_host, remote_abaqus_cmd=remote_cmd)
 
         with np.load(str(npz_path), allow_pickle=False) as archive:
             pts = np.asarray(archive["points"], dtype=np.float32)

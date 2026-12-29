@@ -451,3 +451,128 @@ def test_v023_full_100pct_coverage_polyhedron_med_pog_poe_abaqus_gk_gmsh_order4(
     assert len(ds_xtemp.timesteps) == 2
     assert ds_xtemp.timesteps[0].num_volume_cells == 2 and ds_xtemp.timesteps[0].num_surface_cells == 10
     assert ds_xtemp.timesteps[1].num_volume_cells == 2 and ds_xtemp.timesteps[1].num_surface_cells == 10
+
+
+def test_v024_abaqus_fil_calculix_frd_and_odb_companion_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fem_workbench_core.converters import load_fem_dataset
+    from fem_workbench_core.readers.fil_frd_reader import read_abaqus_fil, read_calculix_frd
+    from fem_workbench_core.readers.odb_reader import read_abaqus_odb
+
+    # 1. CalculiX .frd
+    frd_file = tmp_path / "cube.frd"
+    frd_file.write_text("\n".join([
+        "    1CUNIT_CUBE",
+        "    2C                  8                                     1",
+        " -1         1 0.00000E+00 0.00000E+00 0.00000E+00",
+        " -1         2 1.00000E+00 0.00000E+00 0.00000E+00",
+        " -1         3 1.00000E+00 1.00000E+00 0.00000E+00",
+        " -1         4 0.00000E+00 1.00000E+00 0.00000E+00",
+        " -1         5 0.00000E+00 0.00000E+00 1.00000E+00",
+        " -1         6 1.00000E+00 0.00000E+00 1.00000E+00",
+        " -1         7 1.00000E+00 1.00000E+00 1.00000E+00",
+        " -1         8 0.00000E+00 1.00000E+00 1.00000E+00",
+        " -3",
+        "    3C                  1                                     1",
+        " -1         1    1    0    0",
+        " -2         1         2         3         4         5         6         7         8",
+        " -3",
+        "  100CL  101 1.00000E+00          8                     0    1           1",
+        " -4  STRESS      6    1",
+        " -5  SXX         1    4    1    1",
+        " -5  SYY         1    4    2    2",
+        " -5  SZZ         1    4    3    3",
+        " -5  SXY         1    4    1    2",
+        " -5  SYZ         1    4    2    3",
+        " -5  SZX         1    4    3    1",
+        " -1         1 1.00000E+02 0.00000E+00 0.00000E+00 0.00000E+00 0.00000E+00 0.00000E+00",
+        " -3",
+        " 9999",
+    ]), encoding="utf-8")
+    ds_frd = read_calculix_frd(frd_file)
+    assert ds_frd.timesteps[0].num_volume_cells == 1
+    assert ds_frd.timesteps[0].num_surface_cells == 6
+    assert "STRESS_VonMises" in ds_frd.timesteps[0].fields
+    assert abs(float(ds_frd.timesteps[0].fields["STRESS_VonMises"].data[0]) - 100.0) < 1e-3
+
+    # 2. Abaqus ASCII .fil
+    def fmt_i(v: int) -> str:
+        s = str(v)
+        return f"I{len(s):2d}{s}"
+
+    def fmt_d(v: float) -> str:
+        return f"D{f'{v:22.15E}'.replace('E', 'D')}"
+
+    def fmt_a(s: str) -> str:
+        return f"A{s:<8s}"
+
+    fil_text = "\n".join([
+        f"*{fmt_i(6)}{fmt_i(1901)}{fmt_i(1)}{fmt_d(0)}{fmt_d(0)}{fmt_d(0)}",
+        f"*{fmt_i(6)}{fmt_i(1901)}{fmt_i(2)}{fmt_d(1)}{fmt_d(0)}{fmt_d(0)}",
+        f"*{fmt_i(6)}{fmt_i(1901)}{fmt_i(3)}{fmt_d(0)}{fmt_d(1)}{fmt_d(0)}",
+        f"*{fmt_i(6)}{fmt_i(1901)}{fmt_i(4)}{fmt_d(0)}{fmt_d(0)}{fmt_d(1)}",
+        f"*{fmt_i(8)}{fmt_i(1900)}{fmt_i(1)}{fmt_a('C3D4')}{fmt_i(1)}{fmt_i(2)}{fmt_i(3)}{fmt_i(4)}",
+        f"*{fmt_i(4)}{fmt_i(2000)}{fmt_d(0.5)}{fmt_d(0.5)}",
+        f"*{fmt_i(6)}{fmt_i(101)}{fmt_i(2)}{fmt_d(0.01)}{fmt_d(0)}{fmt_d(0)}",
+        f"*{fmt_i(3)}{fmt_i(1)}{fmt_i(1)}",
+        f"*{fmt_i(8)}{fmt_i(11)}{fmt_d(100)}{fmt_d(0)}{fmt_d(0)}{fmt_d(0)}{fmt_d(0)}{fmt_d(0)}",
+    ])
+    fil_file = tmp_path / "job_auto.fil"
+    fil_file.write_text(fil_text, encoding="utf-8")
+    ds_fil = load_fem_dataset(fil_file)
+    assert ds_fil.timesteps[0].num_volume_cells == 1
+    assert ds_fil.timesteps[0].num_surface_cells == 4
+    assert "S_VonMises" in ds_fil.timesteps[0].fields
+    assert abs(float(ds_fil.timesteps[0].fields["S_VonMises"].data[0]) - 100.0) < 1e-3
+
+    # 3. Solution 1 automatic fallback when opening .odb without Abaqus/SSH: auto-loads companion .fil
+    odb_file = tmp_path / "job_auto.odb"
+    odb_file.write_bytes(b"fake_odb_without_abaqus")
+    monkeypatch.delenv("FEM_ABAQUS_SSH_HOST", raising=False)
+    monkeypatch.setattr("fem_workbench_core.readers.odb_reader.resolve_abaqus_executable", lambda: None)
+    ds_fallback = read_abaqus_odb(odb_file)
+    assert ds_fallback.format_name == "fil"
+    assert ds_fallback.timesteps[0].num_surface_cells == 4
+    assert any("companion open file" in w.lower() for w in ds_fallback.warnings)
+
+    # 4. 2D 4-component plane-stress .fil must compute S_VonMises without crashing
+    fil_2d = tmp_path / "plane.fil"
+    fil_2d.write_text("\n".join([
+        f"*{fmt_i(5)}{fmt_i(1901)}{fmt_i(1)}{fmt_d(0)}{fmt_d(0)}",
+        f"*{fmt_i(5)}{fmt_i(1901)}{fmt_i(2)}{fmt_d(1)}{fmt_d(0)}",
+        f"*{fmt_i(5)}{fmt_i(1901)}{fmt_i(3)}{fmt_d(1)}{fmt_d(1)}",
+        f"*{fmt_i(5)}{fmt_i(1901)}{fmt_i(4)}{fmt_d(0)}{fmt_d(1)}",
+        f"*{fmt_i(8)}{fmt_i(1900)}{fmt_i(1)}{fmt_a('CPE4')}{fmt_i(1)}{fmt_i(2)}{fmt_i(3)}{fmt_i(4)}",
+        f"*{fmt_i(4)}{fmt_i(2000)}{fmt_d(1.0)}{fmt_d(1.0)}",
+        f"*{fmt_i(3)}{fmt_i(1)}{fmt_i(1)}",
+        f"*{fmt_i(6)}{fmt_i(11)}{fmt_d(100)}{fmt_d(0)}{fmt_d(0)}{fmt_d(0)}",
+    ]), encoding="utf-8")
+    ds_2d = read_abaqus_fil(fil_2d)
+    assert "S_VonMises" in ds_2d.timesteps[0].fields
+    assert abs(float(ds_2d.timesteps[0].fields["S_VonMises"].data[0]) - 100.0) < 1e-3
+
+    # 5. Binary .fil and empty .frd must fast-fail cleanly
+    bin_fil = tmp_path / "binary.fil"
+    bin_fil.write_bytes(b"\x00\x01*AAAA*DDDD\x00")
+    with pytest.raises(ValueError, match="FILE FORMAT, ASCII"):
+        read_abaqus_fil(bin_fil)
+    empty_frd = tmp_path / "empty.frd"
+    empty_frd.write_text("   \n", encoding="utf-8")
+    with pytest.raises(ValueError, match="No valid CalculiX .frd"):
+        read_calculix_frd(empty_frd)
+
+    # 6. SSH host injection rejection & remote_dir safety check in _extract_odb_via_ssh
+    from fem_workbench_core.readers.odb_reader import _extract_odb_via_ssh
+    import subprocess as _sp
+
+    for bad_host in ("-oProxyCommand=id", "user@host;rm -rf /", "host with space", ""):
+        with pytest.raises(ValueError, match="Invalid femWorkbench.abaqusSshHost"):
+            _extract_odb_via_ssh(odb_file, fil_file, tmp_path / "out.npz", bad_host)
+
+    # Mocked SSH returning an unexpected remote_dir must abort before touching scp or rm -rf
+    monkeypatch.setattr(
+        _sp,
+        "run",
+        lambda *a, **kw: _sp.CompletedProcess(a[0], 0, stdout="/home/victim\n", stderr=""),
+    )
+    with pytest.raises(RuntimeError, match="Unexpected remote temp directory"):
+        _extract_odb_via_ssh(odb_file, fil_file, tmp_path / "out.npz", "user@hpc.example.com")

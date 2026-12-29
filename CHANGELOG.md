@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.4] - 2026-12-29
+
+### Added (Dual-Path Abaqus .odb Strategy: Remote SSH Abaqus Bridge + Zero-Python .fil & CalculiX .frd Readers)
+- **Zero-Python Abaqus `.fil` (ASCII Results) & CalculiX `.frd` Results Readers (`src/parsers/filFrdParser.ts`, `python/fem_workbench_core/readers/fil_frd_reader.py`, `converters.py`)**:
+  - Full native Zero-Python TypeScript & Python parity support for Abaqus `*FILE FORMAT, ASCII` `.fil` results (`1901` nodes, `1900` elements via full Abaqus resolver, `2000` increments, `101`/`104`/`201` nodal `U`/`RF`/`NT`, `1`+`11`/`21`/`22` element `S`/`E`/`PE` with auto-derived `S_VonMises`) and CalculiX `.frd` results (`2C` nodes, `3C` elements `1..12`, `100C` multi-step nodal fields + auto-derived `STRESS_VonMises`).
+  - Registered `*.fil` and `*.frd` in `package.json` (`customEditors`, `convertToVtu`), `FemViewerProvider` (Zero-Python first + Compare picker), and `proprietaryHandler.ts`.
+- **Smart 3-Tier `.odb` Fallback Chain (`src/parsers/proprietaryHandler.ts`, `src/editors/femViewerProvider.ts`, `src/backend/pythonBridge.ts`, `python/fem_workbench_core/readers/odb_reader.py`)**:
+  - **Tier 1 (Local Abaqus)**: Automatically uses local `abaqus python` (`femWorkbench.abaqusPath` / PATH).
+  - **Tier 2 (Remote SSH Abaqus Bridge)**: New `femWorkbench.abaqusSshHost` & `femWorkbench.abaqusSshCommand` settings stream `.odb` securely over `ssh`/`scp` (`BatchMode=yes`, `shlex.quote`, guaranteed remote `rm -rf` cleanup) to extract results on a remote Abaqus server when local Abaqus is absent.
+  - **Tier 3 (Automatic Zero-Python Companion Fallback)**: When neither local nor Remote SSH Abaqus is available, automatically detects and loads companion open results in priority order (`.fil` -> `.frd` -> `.vtu` -> `.pvd` -> `.rmed` -> `.xdmf` -> `.inp`) directly in Zero-Python mode!
+
 ## [0.2.3] - 2026-12-29
 
 ### Added (100% Multi-Format FEM & CFD Element Coverage — Polyhedra, Gaskets, Order-4/5)

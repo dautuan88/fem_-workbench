@@ -15,7 +15,7 @@ export async function findCompanionOpenFiles(filePath: string): Promise<Companio
   const dir = path.dirname(filePath);
   const ext = path.extname(filePath);
   const stem = path.basename(filePath, ext).toLowerCase();
-  const openExts = ['.vtu', '.vtp', '.vtk', '.pvd', '.xdmf', '.rmed', '.med', '.inp', '.cdb'];
+  const openExts = ['.fil', '.frd', '.vtu', '.vtp', '.vtk', '.pvd', '.xdmf', '.rmed', '.med', '.inp', '.cdb'];
   const found: CompanionFileInfo[] = [];
   const seen = new Set<string>();
 
@@ -34,7 +34,7 @@ export async function findCompanionOpenFiles(filePath: string): Promise<Companio
 
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
-    entries.sort((a, b) => a.name.localeCompare(b.name));
+    const fuzzy: CompanionFileInfo[] = [];
     for (const ent of entries) {
       if (!ent.isFile() || ent.name.startsWith('._')) continue;
       const full = path.join(dir, ent.name);
@@ -43,10 +43,14 @@ export async function findCompanionOpenFiles(filePath: string): Promise<Companio
       const eStem = path.basename(ent.name, path.extname(ent.name)).toLowerCase();
       if (openExts.includes(eExt) && eStem.includes(stem)) {
         seen.add(full);
-        found.push({ name: ent.name, path: full, ext: eExt });
+        fuzzy.push({ name: ent.name, path: full, ext: eExt });
       }
-      if (found.length >= 6) break;
     }
+    fuzzy.sort((a, b) => {
+      const diff = openExts.indexOf(a.ext) - openExts.indexOf(b.ext);
+      return diff !== 0 ? diff : a.name.localeCompare(b.name);
+    });
+    found.push(...fuzzy);
   } catch {
     // Ignore unreadable directory
   }
@@ -73,15 +77,27 @@ export async function resolveAbaqusExecutable(configuredPath: string): Promise<s
   }
 }
 
+const SAFE_SSH_HOST_RE = /^[A-Za-z0-9._@:+-]+$/;
+
+export function isValidSshHost(host: string): boolean {
+  const trimmed = host.trim();
+  return trimmed.length > 0 && !trimmed.startsWith('-') && SAFE_SSH_HOST_RE.test(trimmed);
+}
+
 export async function buildProprietaryOfflineError(
   filePath: string,
-  configuredAbaqusPath: string
+  configuredAbaqusPath: string,
+  configuredAbaqusSshHost = ''
 ): Promise<{
   canInvokePythonBridge: boolean;
+  useRemoteSsh?: boolean;
+  resolvedSshHost?: string;
+  companionAutoOpen?: CompanionFileInfo;
   errorMessage: string;
 }> {
   const ext = path.extname(filePath).toLowerCase();
   const companions = await findCompanionOpenFiles(filePath);
+  const bestCompanion = companions[0];
   const compStr =
     companions.length > 0
       ? ` Companion readable files in folder: ${companions.map((c) => c.name).join(', ')}.`
@@ -90,13 +106,36 @@ export async function buildProprietaryOfflineError(
   if (ext === '.odb') {
     const abqBin = await resolveAbaqusExecutable(configuredAbaqusPath);
     if (abqBin) {
-      return { canInvokePythonBridge: true, errorMessage: '' };
+      return {
+        canInvokePythonBridge: true,
+        useRemoteSsh: false,
+        companionAutoOpen: bestCompanion,
+        errorMessage: '',
+      };
+    }
+    const rawSshHost = (configuredAbaqusSshHost || process.env.FEM_ABAQUS_SSH_HOST || '').trim();
+    if (rawSshHost) {
+      if (!isValidSshHost(rawSshHost)) {
+        return {
+          canInvokePythonBridge: false,
+          companionAutoOpen: bestCompanion,
+          errorMessage: `Invalid femWorkbench.abaqusSshHost '${rawSshHost}'. Expected a valid SSH host or alias (e.g. 'user@hpc-node') without leading '-' or whitespace.${compStr}`,
+        };
+      }
+      return {
+        canInvokePythonBridge: true,
+        useRemoteSsh: true,
+        resolvedSshHost: rawSshHost,
+        companionAutoOpen: bestCompanion,
+        errorMessage: '',
+      };
     }
     return {
       canInvokePythonBridge: false,
+      companionAutoOpen: bestCompanion,
       errorMessage:
-        `[SIMULIA Abaqus .odb] Proprietary binary result format cannot be decoded without an installed 'abaqus' CLI runtime (` +
-        `femWorkbench.abaqusPath / PATH).${compStr}`,
+        `[SIMULIA Abaqus .odb] Proprietary binary format cannot be decoded without an Abaqus solver. ` +
+        `Configure a remote Abaqus host (femWorkbench.abaqusSshHost) OR export open results (.fil via '*FILE FORMAT, ASCII', CalculiX .frd, or .vtu/.pvd) for Zero-Python viewing.${compStr}`,
     };
   }
 

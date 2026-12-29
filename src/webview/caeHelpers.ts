@@ -280,7 +280,10 @@ export function computeVonMisesFromBuffer(
       resolved = 'full9';
     } else if (numComponents === 6) {
       const upper = componentNames.map((c) => c.trim().toUpperCase());
-      if (upper.length >= 6 && (upper[4].endsWith('XZ') || upper[4].includes('SIXZ'))) {
+      if (
+        upper.length >= 6 &&
+        (upper[4].endsWith('XZ') || upper[4].endsWith('13') || upper[4].includes('SIXZ'))
+      ) {
         resolved = 'code_aster';
       } else if (upper.length >= 6 && (upper[3].endsWith('YZ') || upper[3].includes('SIYZ'))) {
         resolved = 'voigt';

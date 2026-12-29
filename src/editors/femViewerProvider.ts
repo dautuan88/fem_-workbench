@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { encodeFwb1 } from '../parsers/fwbCodec.js';
+import { parseAbaqusFilText, parseCalculixFrdText } from '../parsers/filFrdParser.js';
 import { parseAnsysCdbText, parseAbaqusInpText } from '../parsers/inpCdbParser.js';
 import { parseMedRmedBuffer } from '../parsers/medParser.js';
 import { parseGmshMshBuffer } from '../parsers/mshParser.js';
@@ -586,6 +587,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
           'iges',
           'igs',
           'inp',
+          'fil',
+          'frd',
           'cdb',
           'npz',
         ],
@@ -948,6 +951,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       '.rmed',
       '.msh',
       '.inp',
+      '.fil',
+      '.frd',
       '.cdb',
       '.xdmf',
       '.xmf',
@@ -961,30 +966,38 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     }
 
     if (proprietaryExts.has(ext)) {
-      if (backendMode === 'typescript-only' || operatingMode === 'visualizer-only') {
-        const diag = await buildProprietaryOfflineError(
-          uri.fsPath,
-          cfg.get<string>('abaqusPath', '')
-        );
-        throw new Error(
-          diag.errorMessage ||
-            `[${ext}] Vendor runtime disabled in ${operatingMode === 'visualizer-only' ? 'visualizer-only' : 'typescript-only'} mode.`
-        );
+      const abaqusPathCfg = cfg.get<string>('abaqusPath', '');
+      const abaqusSshHostCfg = cfg.get<string>('abaqusSshHost', '');
+      const diag = await buildProprietaryOfflineError(uri.fsPath, abaqusPathCfg, abaqusSshHostCfg);
+
+      if (diag.canInvokePythonBridge && backendMode !== 'typescript-only' && operatingMode !== 'visualizer-only') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: diag.useRemoteSsh
+            ? `Extracting ${path.basename(uri.fsPath)} via Remote SSH Abaqus (${diag.resolvedSshHost ?? abaqusSshHostCfg})...`
+            : `Running local Abaqus/vendor bridge for ${path.basename(uri.fsPath)}...`,
+          cancellable: true,
+        });
+        const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token);
+        return res.bytes;
       }
-      const diag = await buildProprietaryOfflineError(
-        uri.fsPath,
-        cfg.get<string>('abaqusPath', '')
+
+      // Solution 1 automatic Zero-Python fallback: if Abaqus solver is absent or Python disabled, open companion .fil/.frd/.vtu/.pvd/.rmed/.inp directly
+      if (diag.companionAutoOpen) {
+        const subMsg = `Abaqus solver unavailable — loaded companion open file '${diag.companionAutoOpen.name}' instead of '${path.basename(uri.fsPath)}'.`;
+        await this.postMsg(panel, {
+          type: 'status',
+          message: subMsg,
+          cancellable: true,
+        });
+        void vscode.window.showInformationMessage(`FEM Workbench: ${subMsg}`);
+        return this.buildFwbPayload(vscode.Uri.file(diag.companionAutoOpen.path), panel, token);
+      }
+
+      throw new Error(
+        diag.errorMessage ||
+          `[${ext}] Vendor runtime disabled in ${operatingMode === 'visualizer-only' ? 'visualizer-only' : 'typescript-only'} mode.`
       );
-      if (!diag.canInvokePythonBridge) {
-        throw new Error(diag.errorMessage);
-      }
-      await this.postMsg(panel, {
-        type: 'status',
-        message: `Running vendor bridge for ${path.basename(uri.fsPath)}...`,
-        cancellable: true,
-      });
-      const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token);
-      return res.bytes;
     }
 
     const MAX_ZERO_PYTHON_HARD_MB = 512;
@@ -1030,6 +1043,42 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
           }
         });
         return encodeFwb1(parsed);
+      }
+      if (ext === '.fil') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Reading ${fileName} (Zero-Python Abaqus .fil ASCII results)...`,
+          cancellable: true,
+        });
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        const headLen = Math.min(rawBytes.byteLength, 4096);
+        for (let i = 0; i < headLen; i++) {
+          if (rawBytes[i] === 0) {
+            throw new Error(
+              `Abaqus .fil file '${fileName}' is binary (NUL bytes detected). Add '*FILE FORMAT, ASCII' to your Abaqus .inp deck to export ASCII .fil results for Zero-Python viewing.`
+            );
+          }
+        }
+        const text = new TextDecoder('utf-8').decode(rawBytes);
+        return encodeFwb1(parseAbaqusFilText(text, uri.fsPath));
+      }
+      if (ext === '.frd') {
+        await this.postMsg(panel, {
+          type: 'status',
+          message: `Reading ${fileName} (Zero-Python CalculiX .frd results)...`,
+          cancellable: true,
+        });
+        const rawBytes = await vscode.workspace.fs.readFile(uri);
+        const headLen = Math.min(rawBytes.byteLength, 4096);
+        for (let i = 0; i < headLen; i++) {
+          if (rawBytes[i] === 0) {
+            throw new Error(
+              `CalculiX .frd file '${fileName}' appears to be binary (NUL bytes detected). Export ASCII .frd results (standard CalculiX ccx output) for Zero-Python viewing.`
+            );
+          }
+        }
+        const text = new TextDecoder('utf-8').decode(rawBytes);
+        return encodeFwb1(parseCalculixFrdText(text, uri.fsPath));
       }
       if (ext === '.cdb') {
         await this.postMsg(panel, {

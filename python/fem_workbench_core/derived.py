@@ -6,19 +6,21 @@ from typing import Any, Literal
 
 import numpy as np
 
-TensorOrdering = Literal["auto", "code_aster", "vtk", "voigt", "full9"]
+TensorOrdering = Literal["auto", "code_aster", "vtk", "voigt", "full9", "plane4"]
 
 
 def _detect_ordering(num_components: int, component_names: list[str] | None) -> TensorOrdering:
     if num_components == 9:
         return "full9"
+    if num_components == 4:
+        return "plane4"
     if num_components != 6:
-        raise ValueError(f"Expected 6 or 9 stress tensor components, got {num_components}")
+        raise ValueError(f"Expected 4, 6, or 9 stress tensor components, got {num_components}")
     if not component_names or len(component_names) < 6:
         return "vtk"
     upper = [c.strip().upper() for c in component_names[:6]]
-    # Code_Aster convention: SIXX, SIYY, SIZZ, SIXY, SIXZ, SIYZ (or XX, YY, ZZ, XY, XZ, YZ)
-    if upper[4].endswith("XZ") or "SIXZ" in upper[4]:
+    # Code_Aster / Abaqus convention: SIXX, SIYY, SIZZ, SIXY, SIXZ, SIYZ (or S11, S22, S33, S12, S13, S23)
+    if upper[4].endswith("XZ") or upper[4].endswith("13") or "SIXZ" in upper[4]:
         return "code_aster"
     # Voigt engineering order: XX, YY, ZZ, YZ, XZ, XY
     if upper[3].endswith("YZ") or "SIYZ" in upper[3]:
@@ -39,6 +41,10 @@ def unpack_stress_components(
 
     resolved = _detect_ordering(arr.shape[1], component_names) if ordering == "auto" else ordering
 
+    if resolved == "plane4":
+        # 2D plane stress / plane strain / axisymmetric: [S11, S22, S33, S12]
+        zeros = np.zeros_like(arr[:, 0])
+        return arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3], zeros, zeros
     if resolved == "full9":
         # [XX, XY, XZ, YX, YY, YZ, ZX, ZY, ZZ]
         sxx = arr[:, 0]
