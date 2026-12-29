@@ -44,7 +44,22 @@ def probe_environment() -> dict[str, Any]:
 
     py_bin_dir = Path(sys.executable).parent
     executables = {}
-    for cmd in ("mpirun", "mpiexec", "run_aster", "as_run", "cave", "docker", "gmsh", "paraview", "abaqus"):
+    for cmd in (
+        "mpirun",
+        "mpiexec",
+        "run_aster",
+        "as_run",
+        "cave",
+        "docker",
+        "podman",
+        "apptainer",
+        "singularity",
+        "salome",
+        "Zrun",
+        "gmsh",
+        "paraview",
+        "abaqus",
+    ):
         found = shutil.which(cmd)
         if not found:
             candidates = [f"{cmd}.exe", f"{cmd}.bat", f"{cmd}.cmd"] if sys.platform == "win32" else [cmd]

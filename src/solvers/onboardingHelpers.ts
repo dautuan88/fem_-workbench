@@ -10,7 +10,8 @@ export interface CodeAsterRunnerAvailability {
   available: boolean;
   cmd: string;
   extraArgs: string[];
-  source: 'configured' | 'path' | 'docker' | 'missing' | 'missing-docker-image';
+  source: 'configured' | 'path' | 'singularity' | 'docker' | 'podman' | 'missing' | 'missing-docker-image';
+  singularityImage?: string;
   dockerImage?: string;
   dockerPlatform?: string;
 }
@@ -89,26 +90,6 @@ export async function resolveMpiExecutable(
     if (await existsFn(full)) return full;
   }
   return configured;
-}
-
-export function buildCodeAsterExecutionCommand(
-  avail: CodeAsterRunnerAvailability,
-  exportFileName: string,
-  cwd: string,
-  defaultDockerImage = 'local/code-aster:latest',
-  defaultDockerPlatform = ''
-): { cmd: string; args: string[] } {
-  if (avail.source === 'docker') {
-    const image = avail.dockerImage || defaultDockerImage;
-    const plat = avail.dockerPlatform ?? defaultDockerPlatform;
-    const args = ['run', '--rm'];
-    if (plat) {
-      args.push('--platform', plat);
-    }
-    args.push('-v', `${cwd}:/workspace`, '-w', '/workspace', image, 'run_aster', `/workspace/${exportFileName}`);
-    return { cmd: 'docker', args };
-  }
-  return { cmd: avail.cmd, args: [...avail.extraArgs, exportFileName] };
 }
 
 export interface OperatingStatusSummary {
@@ -383,17 +364,23 @@ export function summarizeOperatingStatus(
   }
 
   const yesNo = (ok: boolean, note?: string) => (ok ? `Ready${note ? ` (${note})` : ''}` : 'Not configured');
+  const asterLabel =
+    asterAvailability?.source === 'singularity'
+      ? `singularity:${path.basename(asterAvailability.singularityImage ?? 'salome_meca.sif')}`
+      : asterAvailability?.source === 'docker' || asterAvailability?.source === 'podman'
+        ? `${asterAvailability.source}:${asterAvailability.dockerImage}`
+        : (asterAvailability?.cmd ?? undefined);
   const tooltipLines = [
     `Mode: ${modeLabel}${operatingMode === 'visualizer-only' ? ' (locked by user setting)' : ''}`,
-    `Pure-TS / WASM Viewer (.vtu/.pvtu/.vtp/.vtk/.pvd/.med/.rmed/.msh/.inp/.cdb/.xdmf): Ready (No Python needed)`,
+    `Pure-TS / WASM Viewer (.vtu/.pvtu/.vtp/.vtk/.pvd/.med/.rmed/.msh/.geof/.ut/.inp/.cdb/.xdmf): Ready (No Python needed)`,
     probe
       ? `Python: ${probe.pythonExecutable} (${probe.pythonVersion})`
       : 'Python: Optional (only needed for meshing scripts, solvers & solid slice)',
     `Python Compute / Script Backend (.geo/.py meshing, solvers, solid slice, .bp/.npz): ${yesNo(pythonCoreReady)}`,
     `Gmsh Mesher (.geo/.py): ${yesNo(gmshReady, probe?.packages?.gmsh?.version ?? undefined)}`,
     `FEniCSx (DOLFINx): ${yesNo(fenicsxReady, probe?.packages?.dolfinx?.version ?? undefined)}`,
-    `Code_Aster: ${yesNo(codeAsterReady, asterAvailability?.source === 'docker' ? `docker:${asterAvailability.dockerImage}` : (asterAvailability?.cmd ?? undefined))}`,
-    'Click to switch mode, link existing Conda/venv/Docker runner, or open setup guide.',
+    `Code_Aster: ${yesNo(codeAsterReady, asterLabel)}`,
+    'Click to switch mode, link Conda/venv/Singularity (.sif)/Docker/Podman runner, or open setup guide.',
   ];
 
   return {
@@ -424,11 +411,11 @@ export function formatSetupGuideMarkdown(
     '',
     '| Capability | Status | Works Without IT / Admin Rights? |',
     '|---|---|---|',
-    '| **Zero-Python 3D Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.med`, `.rmed`, `.msh`, `.inp`, `.cdb`, `.xdmf`, `.comm`/`.export` editors) | ✅ Ready | **Yes — Native on Windows, macOS & Linux (Zero Python)** |',
+    '| **Zero-Python 3D Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.med`, `.rmed`, `.msh`, `.geof`, `.ut`/`.utp`, `.inp`, `.fil`, `.frd`, `.cdb`, `.xdmf`, `.comm`/`.export` editors) | ✅ Ready | **Yes — Native on Windows, macOS & Linux (Zero Python)** |',
     `| **Python Compute & Scripting Backend** (Solid volumetric slicing, \`.bp\`/\`.npz\`, massive meshes, \`.geo\`/\`.py\` meshing & solver runs) | ${badge(status.pythonCoreReady)} | Native on Windows, macOS & Linux via user \`.venv\` |`,
     `| **Gmsh Desktop Studio** (live \`.geo\`, Python \`gmsh\`, \`.step\`, 1D/2D/3D meshing) | ${badge(status.gmshReady)} | Native on Windows, macOS & Linux via pip \`gmsh\` wheel |`,
-    `| **FEniCSx (DOLFINx + MPI)** | ${badge(status.fenicsxReady)} | Native on Linux & macOS; **Windows requires WSL2 / Docker / Remote SSH** |`,
-    `| **Code_Aster** (\`run_aster\` / \`as_run\` / \`cave\`) | ${badge(status.codeAsterReady)} | Native on Linux; **Windows & macOS use Docker / WSL2 / Remote SSH** |`,
+    `| **FEniCSx (DOLFINx + MPI)** (Native/\`.deb\`/Conda, Singularity \`.sif\`, Docker/Podman, Custom Template) | ${badge(status.fenicsxReady)} | Native on Linux & macOS; **Windows requires WSL2 / Docker / Podman / Remote SSH** |`,
+    `| **Code_Aster & Salome-Meca** (Native/\`.deb\`, Singularity/Apptainer \`.sif\`, Docker/Podman, Custom Template) | ${badge(status.codeAsterReady)} | Native & \`.sif\` on Linux; **Docker/Podman/WSL2/SSH on Windows & macOS** |`,
     '',
     '---',
     '',
@@ -436,7 +423,7 @@ export function formatSetupGuideMarkdown(
     '',
     'If your company or university laptop restricts installing FEA solvers:',
     '- Leave or set **`femWorkbench.operatingMode`** to **`visualizer-only`** via **FEM Workbench: Switch Operating Mode**.',
-    '- You still have full hardware-accelerated WebGL postprocessing for all pre-existing readable meshes & results (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, **`.med`/`.rmed`**, **`.msh`**, **`.inp`**, **`.cdb`**, **`.xdmf`**) plus `.comm`/`.export`/`.mess` Code_Aster authoring tools.',
+    '- You still have full hardware-accelerated WebGL postprocessing for all pre-existing readable meshes & results (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, **`.med`/`.rmed`**, **`.msh`**, **`.geof`/`.ut`/`.utp` (Z-set)**, **`.inp`/`.fil`/`.frd`**, **`.cdb`**, **`.xdmf`**) plus `.comm`/`.export`/`.mess` Code_Aster authoring tools.',
     '- Python is **only** needed when generating meshes from CAD/scripts (`.geo`/`.step`/`.py`), running FEniCSx/Code_Aster solvers, or performing volumetric solid slicing.',
     '',
     '## 2. Optional Local Python Backend + Gmsh (`.venv`, No Root Needed)',
@@ -450,22 +437,22 @@ export function formatSetupGuideMarkdown(
     '',
     'Then run **FEM Workbench: Select FEM Python Environment** if VS Code did not pick it up automatically.',
     '',
-    '## 3. FEniCSx (DOLFINx) Installation or Linking',
+    '## 3. FEniCSx (DOLFINx) — Native / `.deb` / Conda / Singularity `.sif` / Docker / Podman',
     '',
-    '- **Existing Conda / Mamba environment**: Click the **FEM status bar item** → **Select Existing Python / Conda Environment** and choose the Python binary containing `dolfinx`.',
-    '- **Official Conda install**:',
-    '  ```bash',
-    '  conda create -n fenicsx-env -c conda-forge fenics-dolfinx mpich h5py',
-    '  ```',
+    '- **Native / Conda / `.deb`**: Select your Python interpreter containing `dolfinx` via **FEM Status Bar → Select Existing Python / Conda Environment** (or install via `conda create -n fenicsx-env -c conda-forge fenics-dolfinx mpich h5py` or Ubuntu `apt install python3-dolfinx`).',
+    '- **Docker / Podman (Serial & MPI)**: When native `dolfinx` is absent, FEM Workbench automatically uses `femWorkbench.fenicsx.dockerImage` (default `dolfinx/dolfinx:stable`) with Docker or rootless Podman.',
+    '- **Singularity / Apptainer (`.sif` on HPC)**: Set `femWorkbench.fenicsx.singularityImage` to your `.sif` path (automatically mounts workspace with `--cleanenv --bind`).',
+    '- **Custom Command Template (HPC `module load` / WSL2)**: Set `femWorkbench.fenicsx.customCommand`, e.g. `module load fenicsx && mpirun -n {ranks} python3 {file}` or `wsl -d Ubuntu -- bash -lc "cd \'{wslDir}\' && mpirun -n {ranks} python3 {file}"`.',
     '- **Official download & Docker docs**: https://fenicsproject.org/download/',
     '',
-    '## 4. Code_Aster Installation, Docker Wrapper, or Remote SSH',
+    '## 4. Code_Aster, Salome-Meca & Z-set — Native / Singularity `.sif` / Docker / Podman / Remote SSH',
     '',
-    '- **Remote SSH (Recommended for Windows/macOS users)**: Install VS Code **Remote - SSH**, connect to your Ubuntu compute server where `run_aster` / `Salome-Meca` / `dolfinx` is installed, and open the study folder remotely. Geometry/solver execution runs on Linux while 3D WebGL renders locally.',
-    '- **Custom Runner / Docker Script**: Point setting **`femWorkbench.codeAster.runner`** to your `run_aster`, `as_run`, `cave`, or container wrapper script (e.g. a local script invoking `docker run --rm ... local/code-aster:latest run_aster "$1"`).',
-    '- **Interactive Quick Start Walkthrough**: Run Command Palette -> **FEM Workbench: Open Quick Start Walkthrough (English)** (`femWorkbench.openWalkthrough`) for step-by-step illustrated examples.',
-    '- **Official Code_Aster / Salome-Meca portal**: https://code-aster.org/',
-    '- **Official Gmsh site**: https://gmsh.info/',
+    '- **Singularity / Apptainer (Official Salome-Meca `.sif`)**: Set `femWorkbench.codeAster.singularityImage` to your `salome_meca.sif` path (or pick it from **Environment Hub → Configure Code_Aster Runner**). Both Code_Aster and Salome Python scripts reuse the same `.sif` automatically. If your EDF wrapper requires `shell --`, set `femWorkbench.codeAster.runner` to a custom template such as `/opt/salome_meca/salome_meca.sif shell -- run_aster {file}`.',
+    '- **Docker / Podman**: Configure `femWorkbench.codeAster.dockerImage` (Linux Docker automatically passes `-u $(id -u):$(id -g)` so generated files are not owned by `root`).',
+    '- **Z-set (ZéBuLoN)**: `.geof` meshes and `.ut`/`.utp` (`.node`/`.ctnod`/`.integ`) multi-timestep results open **100% Zero-Python**; configure `femWorkbench.zset.runner` (`Zrun` or a custom template like `module load zset && Zrun {stem}`) to run Z-set `.inp` decks directly.',
+    '- **Remote SSH (Recommended for Windows/macOS users)**: Install VS Code **Remote - SSH**, connect to your Ubuntu compute server where `run_aster` / `Salome-Meca` / `Zrun` / `dolfinx` is installed, and open the study folder remotely.',
+    '- **Interactive Quick Start Walkthrough**: Run Command Palette -> **FEM Workbench: Open Quick Start Walkthrough (English)** (`femWorkbench.openWalkthrough`).',
+    '- **Official portals**: https://code-aster.org/ · https://gmsh.info/',
     '',
   ].join('\n');
 }

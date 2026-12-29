@@ -65,7 +65,7 @@ export function buildSingularityCommand(
     runtimeKind: 'singularity',
     label: `${engine} (${path.basename(sifPath)})`,
     executable: engine,
-    args: ['exec', '--bind', `${workDir}:/work`, '--pwd', '/work', sifPath, ...innerArgs],
+    args: ['exec', '--cleanenv', '--bind', `${workDir}:/work`, '--pwd', '/work', sifPath, ...innerArgs],
   };
 }
 
@@ -74,10 +74,20 @@ export function buildContainerCommand(
   imageTag: string,
   platform: string | undefined,
   workDir: string,
-  innerArgs: string[]
+  innerArgs: string[],
+  hostOpts?: { platform?: NodeJS.Platform; uid?: number; gid?: number }
 ): ResolvedSolverCommand {
   const hostMount = workDir.replace(/\\/g, '/');
+  const hostPlatform = hostOpts?.platform ?? process.platform;
   const args = ['run', '--rm'];
+  // Avoid root-owned output files on Linux rootful Docker without breaking rootless Podman userns or macOS/Win VM
+  if (engine === 'docker' && hostPlatform === 'linux') {
+    const uid = hostOpts?.uid ?? (typeof process.getuid === 'function' ? process.getuid() : undefined);
+    const gid = hostOpts?.gid ?? (typeof process.getgid === 'function' ? process.getgid() : undefined);
+    if (uid !== undefined && gid !== undefined) {
+      args.push('-u', `${uid}:${gid}`);
+    }
+  }
   if (platform) args.push('--platform', platform);
   args.push('-v', `${hostMount}:/work`, '-w', '/work', imageTag, ...innerArgs);
   return {
@@ -243,10 +253,14 @@ export async function resolveCodeAsterExecution(
         cfg.arch ?? process.arch,
         cfg.dockerPlatform
       );
-      return buildContainerCommand(containerEngine, imageTag, dockerPlatform, cfg.workDir, [
-        'run_aster',
-        cfg.targetFile,
-      ]);
+      return buildContainerCommand(
+        containerEngine,
+        imageTag,
+        dockerPlatform,
+        cfg.workDir,
+        ['run_aster', cfg.targetFile],
+        { platform: cfg.platform }
+      );
     }
   }
 
@@ -314,11 +328,14 @@ export async function resolveSalomeExecution(
         cfg.arch ?? process.arch,
         cfg.dockerPlatform ?? ''
       );
-      return buildContainerCommand(containerEngine, imageTag, dockerPlatform, cfg.workDir, [
-        'salome',
-        '-t',
-        cfg.scriptName,
-      ]);
+      return buildContainerCommand(
+        containerEngine,
+        imageTag,
+        dockerPlatform,
+        cfg.workDir,
+        ['salome', '-t', cfg.scriptName],
+        { platform: cfg.platform }
+      );
     }
   }
 
@@ -337,6 +354,7 @@ export interface FenicsxRuntimeConfig {
   mpiCommand: string;
   workDir: string;
   scriptName: string;
+  platform?: NodeJS.Platform;
 }
 
 /**
@@ -396,7 +414,9 @@ export async function resolveFenicsxExecution(
     const imageTag = cfg.dockerImage.trim();
     const containerEngine = await resolveContainerEngineForRunner(runner, probes);
     if (containerEngine && (await probes.containerImageExists(containerEngine, imageTag))) {
-      return buildContainerCommand(containerEngine, imageTag, undefined, cfg.workDir, innerContainerArgs);
+      return buildContainerCommand(containerEngine, imageTag, undefined, cfg.workDir, innerContainerArgs, {
+        platform: cfg.platform,
+      });
     }
   }
 

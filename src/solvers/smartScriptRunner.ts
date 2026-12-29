@@ -11,8 +11,11 @@ import {
   snapshotFemOutputDir,
 } from './femScriptDetector.js';
 import { FenicsxRunner } from './fenicsxRunner.js';
+import { executeTrackedFemTask } from './femTaskRunner.js';
 import {
   commandExistsOnPath,
+  expandCommandTemplate,
+  isCustomCommandTemplate,
   resolveCodeAsterExecution,
   resolveSalomeExecution,
 } from './solverRuntimeAdapter.js';
@@ -167,24 +170,30 @@ export class SmartScriptRunner {
     }
 
     const zrunBin = cfg.get<string>('zset.runner', 'Zrun').trim() || 'Zrun';
-    if (!(await commandExistsOnPath(zrunBin))) {
+    const scriptDir = path.dirname(uri.fsPath);
+    const fileName = path.basename(uri.fsPath);
+    const stem = path.basename(uri.fsPath, path.extname(uri.fsPath));
+
+    let shellCommandLine: string | undefined;
+    if (isCustomCommandTemplate(zrunBin)) {
+      shellCommandLine = expandCommandTemplate(zrunBin, { file: fileName, stem, dir: scriptDir });
+    } else if (!(await commandExistsOnPath(zrunBin))) {
       void this.promptMissingRunner(
-        `Z-set runner ('${zrunBin}') was not found on PATH. Configure 'femWorkbench.zset.runner' or run on a Remote SSH Linux host with Z-set installed.`,
+        `Z-set runner ('${zrunBin}') was not found on PATH. Configure 'femWorkbench.zset.runner' (executable or template like 'module load zset && Zrun {stem}') or run on a Remote SSH Linux host with Z-set installed.`,
         'femWorkbench.zset.runner'
       );
       return;
     }
 
-    const scriptDir = path.dirname(uri.fsPath);
-    const stem = path.basename(uri.fsPath, path.extname(uri.fsPath));
     await this.executeFemTaskAndAutoOpen({
       targetUri: uri,
       scriptDir,
       label: 'Z-set',
-      taskName: `Z-set (${zrunBin}): ${stem}`,
+      taskName: `Z-set (${shellCommandLine ? 'custom' : path.basename(zrunBin)}): ${stem}`,
       solverId: 'zset',
       executable: zrunBin,
       args: [stem],
+      shellCommandLine,
       failMessage: (code) =>
         `Z-set (${zrunBin}) on '${stem}.inp' exited with code ${code ?? 'unknown'}. Check the terminal output.`,
       emptyResultMessage: `Z-set (${zrunBin}) on '${stem}.inp' completed cleanly (no new .ut/.geof file detected).`,
@@ -204,53 +213,27 @@ export class SmartScriptRunner {
     emptyResultMessage: string;
   }): Promise<void> {
     const beforeSnap = await snapshotFemOutputDir(opts.scriptDir);
-    const shellExec = opts.shellCommandLine
-      ? new vscode.ShellExecution(opts.shellCommandLine, { cwd: opts.scriptDir })
-      : new vscode.ShellExecution(opts.executable, opts.args, { cwd: opts.scriptDir });
-    const taskScope =
-      vscode.workspace.getWorkspaceFolder(opts.targetUri) ??
-      (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
-    const task = new vscode.Task(
-      { type: 'femWorkbench', solver: opts.solverId, script: opts.targetUri.fsPath },
-      taskScope,
-      opts.taskName,
-      'FEM Workbench',
-      shellExec
-    );
-    task.presentationOptions = {
-      reveal: vscode.TaskRevealKind.Always,
-      panel: vscode.TaskPanelKind.Shared,
-      clear: false,
-    };
-
-    // Attach completion listeners BEFORE executeTask; match by `task` identity (never wait for `execution`
-    // assignment) and keep a 1s grace window in onDidEndTask so it never disposes procSub before procSub fires.
-    let execution: vscode.TaskExecution | undefined;
-    let settled = false;
-    let endGraceTimer: ReturnType<typeof setTimeout> | undefined;
-    const isOurExecution = (ex: vscode.TaskExecution): boolean =>
-      ex.task === task || (Boolean(execution) && ex === execution);
-    const cleanup = () => {
-      if (settled) return;
-      settled = true;
-      if (endGraceTimer) {
-        clearTimeout(endGraceTimer);
-        endGraceTimer = undefined;
-      }
-      procSub.dispose();
-      taskSub.dispose();
-    };
-
-    const procSub = vscode.tasks.onDidEndTaskProcess(async (e) => {
-      if (!isOurExecution(e.execution)) return;
-      cleanup();
-
-      if (e.exitCode !== 0) {
-        void vscode.window.showErrorMessage(opts.failMessage(e.exitCode));
-        return;
-      }
-
-      try {
+    await executeTrackedFemTask({
+      definition: { type: 'femWorkbench', solver: opts.solverId, script: opts.targetUri.fsPath },
+      targetUri: opts.targetUri,
+      name: opts.taskName,
+      cwd: opts.scriptDir,
+      executable: opts.executable,
+      args: opts.args,
+      shellCommandLine: opts.shellCommandLine,
+      presentationOptions: {
+        reveal: vscode.TaskRevealKind.Always,
+        panel: vscode.TaskPanelKind.Shared,
+        clear: false,
+      },
+      onStartError: (err) => {
+        void vscode.window.showErrorMessage(`Failed to start ${opts.label} task: ${String(err)}`);
+      },
+      onDidEndProcess: async (exitCode) => {
+        if (exitCode !== 0) {
+          void vscode.window.showErrorMessage(opts.failMessage(exitCode));
+          return;
+        }
         const autoOpen = vscode.workspace.getConfiguration('femWorkbench').get<boolean>('autoOpenResults', true);
         if (!autoOpen) return;
         const afterSnap = await snapshotFemOutputDir(opts.scriptDir);
@@ -263,22 +246,8 @@ export class SmartScriptRunner {
         } else {
           void vscode.window.showInformationMessage(opts.emptyResultMessage);
         }
-      } catch (err: unknown) {
-        void vscode.window.showErrorMessage(`Failed to open generated FEM result: ${String(err)}`);
-      }
+      },
     });
-
-    const taskSub = vscode.tasks.onDidEndTask((e) => {
-      if (!isOurExecution(e.execution) || settled || endGraceTimer) return;
-      endGraceTimer = setTimeout(cleanup, 1000);
-    });
-
-    try {
-      execution = await vscode.tasks.executeTask(task);
-    } catch (err: unknown) {
-      cleanup();
-      void vscode.window.showErrorMessage(`Failed to start ${opts.label} task: ${String(err)}`);
-    }
   }
 
   private async resolveTaskCommand(

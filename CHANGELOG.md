@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.1] - 2026-12-29
+
+### Improved (Kaizen Deep-Audit Polish: Shared Task Runner, Linux Docker UID/GID, Singularity `--cleanenv`, Z-set `c3d13` & Endianness, Docs)
+- **Shared Race-Free Task Runner (`src/solvers/femTaskRunner.ts`)**: Collapsed 3x duplicated `vscode.Task` completion lifecycles across `CodeAsterRunner`, `FenicsxRunner`, and `SmartScriptRunner` into one shared `executeTrackedFemTask()` helper and deleted the obsolete `buildCodeAsterExecutionCommand` wrapper.
+- **Linux Rootful Docker & Singularity/Apptainer Hardening (`src/solvers/solverRuntimeAdapter.ts`)**:
+  - Automatically passes `-u <uid>:<gid>` on Linux Docker runs so generated `.rmed`/`.vtu`/`.mess` files stay owned by the user (skipped on rootless Podman and macOS/Windows Docker Desktop).
+  - Adds `--cleanenv` to Singularity/Apptainer `exec` commands so host Conda/venv `PYTHONHOME`/`LD_LIBRARY_PATH` variables cannot crash `salome_meca*.sif` / `dolfinx.sif`.
+- **Z-set `c3d13` Permutation, Binary Auto-Detection & Custom `Zrun` Templates (`src/parsers/zsetParser.ts`, `src/solvers/smartScriptRunner.ts`)**:
+  - Added `PERM_PYR13` (`[0,2,4,6,12,1,3,5,7,8,9,10,11]`) for 13-node quadratic pyramids (`c3d13`), added automatic `float32`/`float64` & big-endian/little-endian binary detection for `.node`/`.ctnod`/`.integ`, and enabled custom command templates (`{file}`, `{stem}`, `{dir}`, `{wslDir}`) for `femWorkbench.zset.runner`.
+- **Environment Hub, Python Diagnostics & Marketplace Docs (`environmentOnboarding.ts`, `onboardingHelpers.ts`, `cli.py`, `README.md`)**:
+  - Added 1-click **Select Salome-Meca / Code_Aster Singularity (`.sif`) Image** picker in Environment Hub, Status Bar live refresh on any `codeAster.*`/`fenicsx.*` setting change, and `apptainer`/`singularity`/`podman`/`salome`/`Zrun` executable probes in `probe_environment()`.
+  - Updated `README.md` and the built-in Setup Guide to document Z-set, Singularity/Apptainer, Podman, Docker FEniCSx, and Custom Templates.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added (Unified `SolverRuntimeAdapter`: Native/`.deb`/Conda + Singularity/Apptainer `.sif` + Docker/Podman + Custom Templates)

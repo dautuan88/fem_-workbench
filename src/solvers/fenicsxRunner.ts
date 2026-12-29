@@ -5,6 +5,7 @@ import { PythonBridge } from '../backend/pythonBridge.js';
 import { FemViewerProvider } from '../editors/femViewerProvider.js';
 import { FemProjectManifest } from '../types/fem.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
+import { executeTrackedFemTask } from './femTaskRunner.js';
 import { resolveMpiExecutable } from './onboardingHelpers.js';
 import { resolveFenicsxExecution, ResolvedSolverCommand } from './solverRuntimeAdapter.js';
 
@@ -148,64 +149,32 @@ export class FenicsxRunner {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const cwd = path.dirname(scriptUri.fsPath);
     const scriptName = path.basename(scriptUri.fsPath);
-    const exec = resolved.shellCommandLine
-      ? new vscode.ShellExecution(resolved.shellCommandLine, { cwd })
-      : new vscode.ShellExecution(resolved.executable, resolved.args, { cwd });
-
-    const taskScope =
-      vscode.workspace.getWorkspaceFolder(scriptUri) ??
-      (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
-    const task = new vscode.Task(
-      { type: 'femWorkbench', solver: 'fenicsx', script: scriptUri.fsPath },
-      taskScope,
-      useMpi ? `FEniCSx (MPI x${ranks}): ${scriptName}` : `FEniCSx: ${scriptName}`,
-      'FEM Workbench',
-      exec
-    );
-
     const startTime = Date.now();
-    let execution: vscode.TaskExecution | undefined;
-    let settled = false;
-    let endGraceTimer: ReturnType<typeof setTimeout> | undefined;
-    const isOurExecution = (ex: vscode.TaskExecution): boolean =>
-      ex.task === task || (Boolean(execution) && ex === execution);
-    const cleanup = () => {
-      if (settled) return;
-      settled = true;
-      if (endGraceTimer) {
-        clearTimeout(endGraceTimer);
-        endGraceTimer = undefined;
-      }
-      sub.dispose();
-      taskSub.dispose();
-    };
 
-    const sub = vscode.tasks.onDidEndTaskProcess(async (e) => {
-      if (!isOurExecution(e.execution)) return;
-      cleanup();
-      if (e.exitCode !== 0) {
-        vscode.window.showErrorMessage(
-          `FEniCSx simulation '${scriptName}' exited with code ${e.exitCode ?? 'unknown'}.`
-        );
-        return;
-      }
-      vscode.window.showInformationMessage(`FEniCSx simulation '${scriptName}' completed (${resolved.label}).`);
-      if (cfg.get<boolean>('autoOpenResults', true)) {
-        await this.autoOpenGeneratedResults(scriptUri, startTime);
-      }
+    await executeTrackedFemTask({
+      definition: { type: 'femWorkbench', solver: 'fenicsx', script: scriptUri.fsPath },
+      targetUri: scriptUri,
+      name: useMpi ? `FEniCSx (MPI x${ranks}): ${scriptName}` : `FEniCSx: ${scriptName}`,
+      cwd,
+      executable: resolved.executable,
+      args: resolved.args,
+      shellCommandLine: resolved.shellCommandLine,
+      onStartError: (err) => {
+        vscode.window.showErrorMessage(`Failed to start FEniCSx task: ${String(err)}`);
+      },
+      onDidEndProcess: async (exitCode) => {
+        if (exitCode !== 0) {
+          vscode.window.showErrorMessage(
+            `FEniCSx simulation '${scriptName}' exited with code ${exitCode ?? 'unknown'}.`
+          );
+          return;
+        }
+        vscode.window.showInformationMessage(`FEniCSx simulation '${scriptName}' completed (${resolved.label}).`);
+        if (cfg.get<boolean>('autoOpenResults', true)) {
+          await this.autoOpenGeneratedResults(scriptUri, startTime);
+        }
+      },
     });
-
-    const taskSub = vscode.tasks.onDidEndTask((e) => {
-      if (!isOurExecution(e.execution) || settled || endGraceTimer) return;
-      endGraceTimer = setTimeout(cleanup, 1000);
-    });
-
-    try {
-      execution = await vscode.tasks.executeTask(task);
-    } catch (err) {
-      cleanup();
-      vscode.window.showErrorMessage(`Failed to start FEniCSx task: ${String(err)}`);
-    }
   }
 
   private async autoOpenGeneratedResults(scriptUri: vscode.Uri, sinceMs: number): Promise<void> {

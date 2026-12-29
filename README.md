@@ -4,7 +4,7 @@
 
 # FEM Workbench for VS Code
 
-**Multi-solver Finite Element Analysis (FEM) Workbench & interactive 3D VTK/VTU/VTP/PVTU/MED/RMED/XDMF postprocessor directly inside VS Code — built for Code_Aster, FEniCSx (DOLFINx), Gmsh, Abaqus, ANSYS, and Remote SSH workflows.**
+**Multi-solver Finite Element Analysis (FEM) Workbench & interactive 3D VTK/VTU/VTP/PVTU/MED/RMED/XDMF/Z-set postprocessor directly inside VS Code — built for Code_Aster, Salome-Meca, FEniCSx (DOLFINx), Gmsh, Z-set (ZéBuLoN), Abaqus, ANSYS, and Remote SSH workflows.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -117,7 +117,11 @@ At the default setting (`femWorkbench.backendMode = "auto"`), FEM Workbench auto
 - **`.export` Form Editor**: Bi-directional graphical editor for Code_Aster `.export` studies (parameters `P` + file/unit table `F`, file browser, duplicate logical unit & missing-input validation, one-click Run & Validate).
 - **`.comm` Language Support & Study Validator**: 27 clean-room MIT Code_Aster command snippets, hover signatures, **`SignatureHelpProvider`**, **`INCLUDE`/`POURSUITE`** cross-file concept validation, live Python `code_aster.Cata.Commands` catalog extractor (`femWorkbench.extractCodeAsterCatalog`), and `.comm` ↔ `.export` `UNITE` checks.
 - **Study Generator**: Command **FEM Workbench: Generate Simulation Study** generates ready-to-run **Code_Aster** (`.comm` + `.export`) or **FEniCSx** (`.py`) templates for Static Elasticity, Modal Analysis, and Steady Thermal problems + `fem-workbench.json`.
-- **Execution, Live Convergence & Smart Script Runner**: Runs `dolfinx` / `mpirun` and Code_Aster (`run_aster`, `as_run`, `cave`, or built-in **Docker container runner** via `femWorkbench.codeAster.dockerImage`) via VS Code Tasks, opens a **Live `.mess` Newton Convergence Monitor** (`RESI_GLOB_RELA`/`MAXI`), routes `.mess` errors/alarms to **Problems**, and auto-opens generated results (with `ELNO → Node` extrapolation and `ELGA` Gauss Point Clouds for `.rmed`). Opening any `.py` script importing `gmsh`, `salome`, `code_aster`, `dolfinx`, `abaqus`/`odbAccess`, or `ansys.mapdl`/`ansys.dpf` automatically displays a 1-click **CodeLens** (`▶ Run ... & Visualize`) and editor toolbar button that runs the script and auto-opens the newest generated mesh or result file beside the editor.
+- **Execution, Multi-Runtime Adapter & Smart Script Runner**: Runs **Code_Aster**, **Salome / Salome-Meca**, **FEniCSx (DOLFINx Serial & MPI)**, and **Z-set (`Zrun`)** seamlessly across **Native / `.deb` / Conda**, **Singularity / Apptainer `.sif`** (official Salome-Meca & HPC containers with `--cleanenv`), **Docker / Podman** (including `dolfinx/dolfinx:stable` and Linux `-u uid:gid` ownership preservation), and **Custom Command Templates** (`{file}`, `{stem}`, `{dir}`, `{wslDir}`, `{ranks}` for WSL2 / HPC `module load`). Opens a **Live `.mess` Newton Convergence Monitor** (`RESI_GLOB_RELA`/`MAXI`), routes `.mess` errors/alarms to **Problems**, and auto-opens generated results side-by-side. Opening any `.py` script importing `gmsh`, `salome`, `code_aster`, `dolfinx`, `abaqus`/`odbAccess`, `ansys.mapdl`/`ansys.dpf`, or `Muscat`/`BasicTools`/`zset` displays a 1-click **CodeLens** (`▶ Run ... & Visualize`) and editor toolbar button that runs the script and auto-opens the newest generated mesh or result file beside the editor.
+
+### Z-set (ZéBuLoN) Zero-Python Support
+- **`.geof` Meshes & `.ut` / `.utp` Multi-Timestep Results (100% Zero-Python)**: Open Z-set `.geof` meshes (all 1D/2D/3D linear & quadratic elements `c3d4/5/6/8/10/13/15/20`, `c2d3/4/6/8`, `nset`/`elset`/`faset`/`liset`) and `.ut`/`.utp` results (`.node`, `.ctnod`, and Gauss-point `.integ` with auto endianness/precision detection) without installing Z-set or Python. Automatically assembles displacement vector `U`, symmetric 6-component stress/strain tensors (`SIG`, `ETO`, `EIN`), and `SIG_VonMises` — unlocking Principal Stresses (`σ1/σ2/σ3`), Hydrostatic (`σm`), Triaxiality (`η`), and ASME VIII Div.2 Stress Linearization.
+- **Conflict-Free Z-set `.inp` & `Zrun` Runner**: Distinguishes Z-set `.inp` (`****calcul`/`****simulate`/`***mesh`) from Abaqus `.inp` (`*NODE`/`*ELEMENT`), surfaces a 1-click `▶ Run Z-set (Zrun) & Visualize` CodeLens & toolbar button (`femWorkbench.zset.runner` supports executables or custom templates), and auto-opens generated `.ut` results beside the editor.
 
 ### Gmsh Desktop Studio (Python `gmsh` + `.msh` + `.geo`)
 - **Pure-Python `.msh` (v2.2 & v4.1 ASCII/Binary)** + **Live Python `gmsh` Engine**: Open `.msh`, `.geo`, `.step`/`.brep`, or execute Python `gmsh` scripts directly inside VS Code.
@@ -137,12 +141,13 @@ At the default setting (`femWorkbench.backendMode = "auto"`), FEM Workbench auto
 | `.vtp` | Pure TS & Python | Surface polydata meshes & scalar/vector fields |
 | `.vtk` | Pure TS & Python | Legacy ASCII (and binary via Python) PolyData & UnstructuredGrid |
 | `.pvd` | Pure TS & Python | Multi-timestep ParaView collections with animation bar |
-| `.msh`, `.geo`, `.py` (gmsh) | Python (`gmsh` / pure `.msh`) | Gmsh Desktop meshing (`1D/2D/3D`, refine, recombine, order, algorithms), Physical Groups, CAD Curves/Points, Quality (`SICN`, `AspectRatio`), export |
-| `.inp` | Pure Python | Abaqus parts/instances/assemblies, element sets, quality & group isolation |
-| `.cdb`, `.dat` | Pure Python | ANSYS `NBLOCK`/`EBLOCK`/`CMBLOCK`/`ET` mesh & components |
-| `.odb`, `.rst`, `.rth` | Diagnostic Only | Honest vendor-runtime check & export guidance (`abaqus python` / `PyDPF`) |
-| `.med`, `.rmed` | Python (`h5py`) | Code_Aster / Salome-Meca HDF5 meshes, groups (`FAS`), timesteps (`NDT`/`PDT`), `NOEU`, `ELNO`, and `ELGA` Gauss-point fields with explicit averaging warnings |
-| `.xdmf`, `.xmf` | Python (`h5py`) | FEniCSx `XDMFFile` static & temporal collections |
+| `.msh`, `.geo`, `.py` (gmsh) | Zero-Python (`.msh`) & Python (`gmsh`) | Gmsh Desktop meshing (`1D/2D/3D`, refine, recombine, order, algorithms), Physical Groups, CAD Curves/Points, Quality (`SICN`, `AspectRatio`), export |
+| `.geof`, `.ut`, `.utp` | Zero-Python (Pure TS) | Z-set (ZéBuLoN) meshes (`c3d4..c3d20`, `nset`/`elset`/`faset`/`liset`) & multi-timestep `.node`/`.ctnod`/`.integ` results (`U`, `SIG`, `SIG_VonMises`, `σ1/σ2/σ3`, ASME SCL) |
+| `.inp`, `.dat`, `.fil`, `.frd` | Zero-Python (TS) & Python | Abaqus parts/assemblies/sets/`*BOUNDARY`/`*CLOAD` + `.dat`/`.fil`/CalculiX `.frd` results, plus conflict-free Z-set `.inp` sniffing |
+| `.cdb` | Zero-Python (TS) & Python | ANSYS `NBLOCK`/`EBLOCK`/`CMBLOCK`/`ET` mesh & components |
+| `.odb`, `.rst`, `.rth` | 3-Tier Fallback / Diagnostic | Local/Remote-SSH `abaqus python`, companion `.fil`/`.frd` auto-pairing, standalone `odb_to_vtu.py` generator & honest vendor-runtime guidance |
+| `.med`, `.rmed` | Zero-Python (WASM HDF5) & Python (`h5py`) | Code_Aster / Salome-Meca HDF5 meshes, groups (`FAS`), timesteps (`NDT`/`PDT`), `NOEU`, `ELNO`, and `ELGA` Gauss-point fields |
+| `.xdmf`, `.xmf` | Zero-Python (WASM HDF5) & Python (`h5py`) | FEniCSx `XDMFFile` static & temporal collections |
 | `.npz` | Python (`numpy`) | Smart inspector distinguishing self-contained mesh+field archives from DOF-vector-only exports |
 | `.bp` | Python (`adios2` opt.) | ADIOS2 directory inspector and reader when `adios2` is installed |
 

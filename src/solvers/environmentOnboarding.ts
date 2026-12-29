@@ -56,7 +56,8 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
         if (
           e.affectsConfiguration('femWorkbench.operatingMode') ||
           e.affectsConfiguration('femWorkbench.pythonPath') ||
-          e.affectsConfiguration('femWorkbench.codeAster.runner')
+          e.affectsConfiguration('femWorkbench.codeAster') ||
+          e.affectsConfiguration('femWorkbench.fenicsx')
         ) {
           void this.refreshStatusBar(true);
         }
@@ -179,9 +180,9 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
         action: () => this.setupLocalVenvInteractive(),
       },
       {
-        label: '$(beaker) Configure Code_Aster Runner (Native / Docker / Script)',
+        label: '$(beaker) Configure Code_Aster Runner (Native / Singularity .sif / Docker / Podman)',
         description: vscode.workspace.getConfiguration('femWorkbench').get<string>('codeAster.runner', 'auto'),
-        detail: 'Choose auto-detect, built-in Docker container runner, or browse custom executable/script',
+        detail: 'Choose auto-detect, Salome-Meca Singularity (.sif), Docker/Podman container, or custom executable/template',
         action: () => this.configureCodeAsterRunnerInteractive(),
       },
       {
@@ -214,16 +215,22 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
   public async configureCodeAsterRunnerInteractive(): Promise<string | undefined> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest');
+    const sifImage = cfg.get<string>('codeAster.singularityImage', '');
     const picked = await vscode.window.showQuickPick(
       [
         {
-          label: '$(search) Auto-Detect (Native run_aster/as_run/cave -> Docker fallback)',
+          label: '$(search) Auto-Detect (Native run_aster/as_run/cave -> Singularity .sif -> Docker/Podman)',
           description: 'Recommended cross-platform default',
           choice: 'auto',
         },
         {
-          label: `$(vm) Use Built-In Docker Container Runner (${dockerImage})`,
-          description: 'Runs Code_Aster cleanly inside Docker on macOS, Windows, and Linux',
+          label: `$(package) Select Salome-Meca / Code_Aster Singularity (.sif) Image...`,
+          description: sifImage || 'Official Salome-Meca Apptainer/Singularity container (Linux/HPC)',
+          choice: 'singularity',
+        },
+        {
+          label: `$(vm) Use Built-In Docker / Podman Container Runner (${dockerImage})`,
+          description: 'Runs Code_Aster cleanly inside Docker or rootless Podman on macOS, Windows & Linux',
           choice: 'docker',
         },
         {
@@ -242,12 +249,29 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
       vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
         ? vscode.ConfigurationTarget.Workspace
         : vscode.ConfigurationTarget.Global;
+    if (picked.choice === 'singularity') {
+      const sifPicked = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        canSelectFiles: true,
+        canSelectFolders: false,
+        filters: { 'Singularity / Apptainer Image': ['sif', 'simg'] },
+        title: 'Select Salome-Meca / Code_Aster Singularity (.sif) Image',
+      });
+      if (!sifPicked || sifPicked.length === 0) return undefined;
+      await cfg.update('codeAster.singularityImage', sifPicked[0].fsPath, target);
+      await cfg.update('codeAster.runner', 'singularity', target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(
+        `FEM Workbench Code_Aster Singularity image set to '${path.basename(sifPicked[0].fsPath)}'.`
+      );
+      return 'singularity';
+    }
     await cfg.update('codeAster.runner', picked.choice, target);
     if (picked.choice === 'docker') {
       const enteredImg = await vscode.window.showInputBox({
-        prompt: 'Docker image tag for Code_Aster',
+        prompt: 'Docker / Podman image tag for Code_Aster',
         value: dockerImage,
-        validateInput: (v) => (v.trim() ? null : 'Docker image tag cannot be empty'),
+        validateInput: (v) => (v.trim() ? null : 'Container image tag cannot be empty'),
       });
       if (enteredImg && enteredImg.trim() !== dockerImage) {
         await cfg.update('codeAster.dockerImage', enteredImg.trim(), target);

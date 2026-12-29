@@ -11,8 +11,8 @@ import {
 } from '../parsers/exportParser.js';
 import type { PythonBridge } from '../backend/pythonBridge.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
+import { executeTrackedFemTask } from './femTaskRunner.js';
 import {
-  buildCodeAsterExecutionCommand,
   CodeAsterRunnerAvailability,
   resolveDefaultDockerPlatform,
 } from './onboardingHelpers.js';
@@ -63,12 +63,21 @@ export class CodeAsterRunner {
       mode: 'export',
     });
     if (resolved) {
+      if (resolved.runtimeKind === 'singularity') {
+        return {
+          available: true,
+          cmd: resolved.executable,
+          extraArgs: [],
+          source: 'singularity',
+          singularityImage,
+        };
+      }
       if (resolved.runtimeKind === 'docker' || resolved.runtimeKind === 'podman') {
         return {
           available: true,
           cmd: resolved.executable,
           extraArgs: [],
-          source: 'docker',
+          source: resolved.runtimeKind,
           dockerImage,
           dockerPlatform,
         };
@@ -163,114 +172,74 @@ export class CodeAsterRunner {
     });
 
     if (!resolved && this.onboarding) {
-      const fallbackAvail: CodeAsterRunnerAvailability = {
-        available: false,
-        cmd: 'run_aster',
-        extraArgs: [],
-        source: 'missing',
-      };
       await this.onboarding.promptMissingDependency('code_aster', fileName, {
-        onRunAnyway: () => this.executeStudyTask(exportUri, fallbackAvail, null, manifest),
+        onRunAnyway: () => this.executeStudyTask(exportUri, null, manifest),
         onConfiguredRetry: () => this.runStudy(exportUri),
       });
       return;
     }
 
-    const avail: CodeAsterRunnerAvailability = resolved
-      ? {
-          available: true,
-          cmd: resolved.executable || runner,
-          extraArgs: resolved.executable === 'cave' ? ['run'] : [],
-          source: resolved.runtimeKind === 'docker' || resolved.runtimeKind === 'podman' ? 'docker' : 'path',
-          dockerImage,
-          dockerPlatform,
-        }
-      : { available: false, cmd: 'run_aster', extraArgs: [], source: 'missing' };
-
-    await this.executeStudyTask(exportUri, avail, resolved, manifest);
+    await this.executeStudyTask(exportUri, resolved, manifest);
   }
 
   private async executeStudyTask(
     exportUri: vscode.Uri,
-    avail: CodeAsterRunnerAvailability,
     resolved: ResolvedSolverCommand | null,
     manifest: ReturnType<typeof parseCodeAsterExport>
   ): Promise<void> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const cwd = path.dirname(exportUri.fsPath);
     const fileName = path.basename(exportUri.fsPath);
-    const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest').trim() || 'local/code-aster:latest';
-    const dockerPlatform = resolveDefaultDockerPlatform(
-      process.platform,
-      process.arch,
-      cfg.get<string>('codeAster.dockerPlatform', '')
-    );
-
-    let exec: vscode.ShellExecution;
-    if (resolved?.shellCommandLine) {
-      exec = new vscode.ShellExecution(resolved.shellCommandLine, { cwd });
-    } else if (resolved) {
-      exec = new vscode.ShellExecution(resolved.executable, resolved.args, { cwd });
-    } else {
-      const execSpec = buildCodeAsterExecutionCommand(avail, fileName, cwd, dockerImage, dockerPlatform);
-      exec = new vscode.ShellExecution(execSpec.cmd, execSpec.args, { cwd });
-    }
-    const taskScope =
-      vscode.workspace.getWorkspaceFolder(exportUri) ??
-      (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
-    const task = new vscode.Task(
-      { type: 'femWorkbench', solver: 'code_aster', exportFile: exportUri.fsPath },
-      taskScope,
-      `Code_Aster: ${fileName}`,
-      'FEM Workbench',
-      exec
-    );
 
     const messEntry = manifest.files.find((f) => f.type.toLowerCase() === 'mess');
     const messPath = messEntry ? path.resolve(cwd, messEntry.path) : null;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
-    let execution: vscode.TaskExecution | undefined;
-    let settled = false;
-    let endGraceTimer: ReturnType<typeof setTimeout> | undefined;
-    const isOurExecution = (ex: vscode.TaskExecution): boolean =>
-      ex.task === task || (Boolean(execution) && ex === execution);
-    const cleanup = () => {
-      if (settled) return;
-      settled = true;
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = undefined;
-      }
-      if (endGraceTimer) {
-        clearTimeout(endGraceTimer);
-        endGraceTimer = undefined;
-      }
-      sub.dispose();
-      taskSub.dispose();
-    };
 
-    const sub = vscode.tasks.onDidEndTaskProcess(async (e) => {
-      if (!isOurExecution(e.execution)) return;
-      cleanup();
-
-      try {
-        // Publish diagnostics and final convergence state from declared .mess log file
+    await executeTrackedFemTask({
+      definition: { type: 'femWorkbench', solver: 'code_aster', exportFile: exportUri.fsPath },
+      targetUri: exportUri,
+      name: `Code_Aster: ${fileName}`,
+      cwd,
+      executable: resolved?.executable || 'run_aster',
+      args: resolved ? resolved.args : [fileName],
+      shellCommandLine: resolved?.shellCommandLine,
+      onDidStart: () => {
+        if (!messPath) return;
+        const panel = this.getOrCreateConvergencePanel(messPath, fileName);
+        pollTimer = setInterval(() => {
+          void this.refreshConvergencePanel(panel, messPath);
+        }, 1200);
+        panel.onDidDispose(() => {
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = undefined;
+          }
+        });
+      },
+      onCleanup: () => {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = undefined;
+        }
+      },
+      onStartError: (err) => {
+        vscode.window.showErrorMessage(`Failed to start Code_Aster task: ${String(err)}`);
+      },
+      onDidEndProcess: async (exitCode) => {
         if (messPath) {
           await this.publishMessDiagnostics(messPath);
           await this.openMessConvergenceMonitor(vscode.Uri.file(messPath), fileName);
         }
-
-        if (e.exitCode !== 0) {
+        if (exitCode !== 0) {
           vscode.window.showErrorMessage(
-            `Code_Aster study '${fileName}' exited with code ${e.exitCode ?? 'unknown'}. Check terminal & Problems panel.`
+            `Code_Aster study '${fileName}' exited with code ${exitCode ?? 'unknown'}. Check terminal & Problems panel.`
           );
           return;
         }
-
         vscode.window.showInformationMessage(`Code_Aster study '${fileName}' finished.`);
         if (cfg.get<boolean>('autoOpenResults', true)) {
-          const rmedEntry = manifest.files.find((f) =>
-            ['rmed', 'med'].includes(f.type.toLowerCase()) && f.direction.toUpperCase().includes('R')
+          const rmedEntry = manifest.files.find(
+            (f) => ['rmed', 'med'].includes(f.type.toLowerCase()) && f.direction.toUpperCase().includes('R')
           );
           if (rmedEntry) {
             const outUri = vscode.Uri.file(path.resolve(cwd, rmedEntry.path));
@@ -282,36 +251,8 @@ export class CodeAsterRunner {
             }
           }
         }
-      } catch (err) {
-        vscode.window.showErrorMessage(`Code_Aster post-run handler error: ${String(err)}`);
-      }
+      },
     });
-
-    const taskSub = vscode.tasks.onDidEndTask((e) => {
-      if (!isOurExecution(e.execution) || settled || endGraceTimer) return;
-      endGraceTimer = setTimeout(cleanup, 1000);
-    });
-
-    try {
-      execution = await vscode.tasks.executeTask(task);
-    } catch (err) {
-      cleanup();
-      vscode.window.showErrorMessage(`Failed to start Code_Aster task: ${String(err)}`);
-      return;
-    }
-
-    if (messPath && !settled) {
-      const panel = this.getOrCreateConvergencePanel(messPath, fileName);
-      pollTimer = setInterval(() => {
-        void this.refreshConvergencePanel(panel, messPath);
-      }, 1200);
-      panel.onDidDispose(() => {
-        if (pollTimer) {
-          clearInterval(pollTimer);
-          pollTimer = undefined;
-        }
-      });
-    }
   }
 
   private convergencePanels = new Map<string, vscode.WebviewPanel>();

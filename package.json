@@ -1,8 +1,8 @@
 {
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
-  "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.5.0",
+  "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome-Meca, FEniCSx, Gmsh & Z-set (Native, Singularity .sif, Docker, Podman).",
+  "version": "0.5.1",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -545,7 +545,7 @@
             "visualizer-only"
           ],
           "default": "auto",
-          "description": "auto: Zero-Python reading FIRST for all pre-existing meshes & results (.vtu/.pvtu/.vtp/.vtk/.pvd/.med/.rmed/.msh/.inp/.cdb/.xdmf), using Python only when generating meshes from scripts or running solver calculations; visualizer-only: suppress solver prompts completely."
+          "description": "auto: Zero-Python reading FIRST for all pre-existing meshes & results (.vtu/.pvtu/.vtp/.vtk/.pvd/.med/.rmed/.msh/.geof/.ut/.inp/.cdb/.xdmf), using Python only when generating meshes from scripts or running solver calculations; visualizer-only: suppress solver prompts completely."
         },
         "femWorkbench.pythonPath": {
           "type": "string",

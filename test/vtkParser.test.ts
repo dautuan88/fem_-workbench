@@ -35,6 +35,7 @@ import {
   snapshotFemOutputDir,
 } from '../src/solvers/femScriptDetector.js';
 import {
+  buildContainerCommand,
   expandCommandTemplate,
   resolveCodeAsterExecution,
   resolveFenicsxExecution,
@@ -82,7 +83,6 @@ import {
 } from '../src/webview/caeHelpers.js';
 import {
   buildCodeAsterCantileverGeo,
-  buildCodeAsterExecutionCommand,
   detectMissingCapabilityKind,
   formatSetupGuideMarkdown,
   getCondaEnvPythonPath,
@@ -735,40 +735,61 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
     'mpirun'
   );
 
-  const dockerExec = buildCodeAsterExecutionCommand(
+  const dockerExec = await resolveCodeAsterExecution(
     {
-      available: true,
-      cmd: 'docker',
-      extraArgs: [],
-      source: 'docker',
+      runner: 'docker',
+      singularityImage: '',
       dockerImage: 'local/code-aster:latest',
       dockerPlatform: 'linux/amd64',
+      workDir: '/tmp/study',
+      targetFile: 'demo.export',
+      mode: 'export',
+      platform: 'darwin',
+      arch: 'arm64',
     },
-    'demo.export',
-    '/tmp/study'
+    {
+      commandExists: async (c) => c === 'docker',
+      fileExists: async () => false,
+      detectSingularityEngine: async () => null,
+      detectContainerEngine: async () => 'docker',
+      containerImageExists: async () => true,
+    }
   );
-  assert.equal(dockerExec.cmd, 'docker');
-  assert.deepEqual(dockerExec.args, [
+  assert.equal(dockerExec?.executable, 'docker');
+  assert.deepEqual(dockerExec?.args, [
     'run',
     '--rm',
     '--platform',
     'linux/amd64',
     '-v',
-    '/tmp/study:/workspace',
+    '/tmp/study:/work',
     '-w',
-    '/workspace',
+    '/work',
     'local/code-aster:latest',
     'run_aster',
-    '/workspace/demo.export',
+    'demo.export',
   ]);
 
-  const caveExec = buildCodeAsterExecutionCommand(
-    { available: true, cmd: 'cave', extraArgs: ['run'], source: 'path' },
-    'study.export',
-    '/tmp/study'
+  const caveExec = await resolveCodeAsterExecution(
+    {
+      runner: 'auto',
+      singularityImage: '',
+      dockerImage: '',
+      dockerPlatform: '',
+      workDir: '/tmp/study',
+      targetFile: 'study.export',
+      mode: 'export',
+    },
+    {
+      commandExists: async (c) => c === 'cave',
+      fileExists: async () => false,
+      detectSingularityEngine: async () => null,
+      detectContainerEngine: async () => null,
+      containerImageExists: async () => false,
+    }
   );
-  assert.equal(caveExec.cmd, 'cave');
-  assert.deepEqual(caveExec.args, ['run', 'study.export']);
+  assert.equal(caveExec?.executable, 'cave');
+  assert.deepEqual(caveExec?.args, ['run', 'study.export']);
 });
 
 test('P0 scaling: binary VTU with 150,000 hexes parses without stack overflow, compacts vertices, and min-heap Top-K is exact', () => {
@@ -2685,6 +2706,7 @@ test('v0.5.0 SolverRuntimeAdapter: Native/.deb, Singularity/Apptainer .sif, Dock
   assert.equal(caSing?.executable, 'apptainer');
   assert.deepEqual(caSing?.args, [
     'exec',
+    '--cleanenv',
     '--bind',
     '/work/study:/work',
     '--pwd',
@@ -2693,6 +2715,67 @@ test('v0.5.0 SolverRuntimeAdapter: Native/.deb, Singularity/Apptainer .sif, Dock
     'run_aster',
     'pipe.export',
   ]);
+
+  // Linux Docker adds -u uid:gid; Podman and macOS Docker do NOT
+  const linuxDocker = buildContainerCommand('docker', 'dolfinx/dolfinx:stable', undefined, '/work/fx', ['python3', 'a.py'], {
+    platform: 'linux',
+    uid: 1000,
+    gid: 1000,
+  });
+  assert.ok(linuxDocker.args.includes('-u') && linuxDocker.args.includes('1000:1000'));
+  const linuxPodman = buildContainerCommand('podman', 'dolfinx/dolfinx:stable', undefined, '/work/fx', ['python3', 'a.py'], {
+    platform: 'linux',
+    uid: 1000,
+    gid: 1000,
+  });
+  assert.ok(!linuxPodman.args.includes('-u'));
+  const macDocker = buildContainerCommand('docker', 'dolfinx/dolfinx:stable', undefined, '/work/fx', ['python3', 'a.py'], {
+    platform: 'darwin',
+    uid: 501,
+    gid: 20,
+  });
+  assert.ok(!macDocker.args.includes('-u'));
+
+  // Z-set c3d13 quadratic pyramid permutation (apex index 12 -> VTK index 4) & LE float64 auto-detection
+  const pyr13Geof = [
+    '***geometry',
+    '**node 13 3',
+    '1 0 0 0',
+    '2 0.5 0 0',
+    '3 1 0 0',
+    '4 1 0.5 0',
+    '5 1 1 0',
+    '6 0.5 1 0',
+    '7 0 1 0',
+    '8 0 0.5 0',
+    '9 0.25 0.25 0.5',
+    '10 0.75 0.25 0.5',
+    '11 0.75 0.75 0.5',
+    '12 0.25 0.75 0.5',
+    '13 0.5 0.5 1',
+    '**element 1',
+    '1 c3d13 1 2 3 4 5 6 7 8 9 10 11 12 13',
+    '***return',
+  ].join('\n');
+  const pyrParsed = parseZsetGeofText(pyr13Geof, 'pyr13.geof');
+  assert.equal(pyrParsed.timesteps[0].numVolumeCells, 1);
+  assert.equal(pyrParsed.timesteps[0].numSurfaceCells, 5);
+  assert.equal(pyrParsed.timesteps[0].cellTypesSummary.VTK_QUADRATIC_PYRAMID, 1);
+
+  // Z-set little-endian float64 .node auto-detection
+  const leNodeBuf = new ArrayBuffer(13 * 8);
+  const leView = new DataView(leNodeBuf);
+  for (let n = 0; n < 13; n++) leView.setFloat64(n * 8, (n + 1) * 0.25, true);
+  const leUtText = '**meshfile pyr13.geof\n**node U1\n**integ\n**element\n1 1 1 1 1.0\n';
+  const leUtParsed = await parseZsetUtDataset(
+    leUtText,
+    '/virtual/pyr13.ut',
+    async (p) => (p.endsWith('.node') ? new Uint8Array(leNodeBuf) : null),
+    async (p) => (p.endsWith('.geof') ? pyr13Geof : null)
+  );
+  const u1Le = leUtParsed.timesteps[0].fields.find((f) => f.name === 'U1');
+  assert.ok(u1Le && Math.abs(u1Le.data[0] - 0.25) < 1e-5);
+  assert.ok((leUtParsed.warnings ?? []).some((w) => /little-endian/i.test(w)));
 
   const caPodman = await resolveCodeAsterExecution(
     {

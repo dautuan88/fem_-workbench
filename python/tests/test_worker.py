@@ -108,6 +108,8 @@ def test_python_version_floor_probe_and_utf8_worker_roundtrip(tmp_path: Path) ->
     env_info = cli.probe_environment()
     assert env_info["pythonVersionOk"] is True
     assert env_info["minPythonVersion"] == "3.10"
+    for exe_key in ("apptainer", "singularity", "podman", "salome", "Zrun"):
+        assert exe_key in env_info["executables"]
 
     utf8_vtu = tmp_path / "mô_hình_ống_thép.vtu"
     utf8_vtu.write_text(

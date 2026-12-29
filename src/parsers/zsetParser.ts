@@ -26,6 +26,7 @@ const PERM_BAR3 = [0, 2, 1];
 const PERM_TRI6 = [0, 2, 4, 1, 3, 5];
 const PERM_QUAD8 = [0, 2, 4, 6, 1, 3, 5, 7];
 const PERM_TET10 = [2, 0, 1, 9, 5, 3, 4, 8, 6, 7];
+const PERM_PYR13 = [0, 2, 4, 6, 12, 1, 3, 5, 7, 8, 9, 10, 11];
 const PERM_WEDGE15 = [0, 2, 4, 9, 11, 13, 1, 3, 5, 10, 12, 14, 6, 7, 8];
 const PERM_HEX20 = [0, 2, 4, 6, 12, 14, 16, 18, 1, 3, 5, 7, 13, 15, 17, 19, 8, 9, 10, 11];
 
@@ -80,7 +81,7 @@ const ZSET_ELEMENT_SPECS: Record<string, ZsetElementSpec> = {
   c3d10: { vtkType: 24, numNodes: 10, perm: PERM_TET10, ngp: 4 },
   c3d10r: { vtkType: 24, numNodes: 10, perm: PERM_TET10, ngp: 4 },
   c3d10_4: { vtkType: 24, numNodes: 10, perm: PERM_TET10, ngp: 4 },
-  c3d13: { vtkType: 27, numNodes: 13, ngp: 5 },
+  c3d13: { vtkType: 27, numNodes: 13, perm: PERM_PYR13, ngp: 5 },
   c3d15: { vtkType: 26, numNodes: 15, perm: PERM_WEDGE15, ngp: 6 },
   c3d15r: { vtkType: 26, numNodes: 15, perm: PERM_WEDGE15, ngp: 6 },
   c3d20: { vtkType: 25, numNodes: 20, perm: PERM_HEX20, ngp: 27 },
@@ -577,13 +578,46 @@ export function parseZsetUtHeader(utText: string): ZsetUtHeader {
   return { meshFile, nodeVars, integVars, elementVars, times };
 }
 
-function readBigEndianFloat32Slice(bytes: Uint8Array, floatOffset: number, count: number): Float32Array {
+interface ZsetBinaryLayout {
+  bytesPerValue: 4 | 8;
+  littleEndian: boolean;
+}
+
+function detectZsetBinaryLayout(bytes: Uint8Array, expectedValues: number): ZsetBinaryLayout {
+  const bytesPerValue: 4 | 8 = expectedValues > 0 && bytes.byteLength === expectedValues * 8 ? 8 : 4;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sampleCount = Math.min(256, Math.floor(bytes.byteLength / bytesPerValue));
+  let beBad = 0;
+  let leBad = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const off = i * bytesPerValue;
+    const beVal = bytesPerValue === 8 ? view.getFloat64(off, false) : view.getFloat32(off, false);
+    const leVal = bytesPerValue === 8 ? view.getFloat64(off, true) : view.getFloat32(off, true);
+    if (!Number.isFinite(beVal) || (beVal !== 0 && (Math.abs(beVal) > 1e25 || Math.abs(beVal) < 1e-25))) {
+      beBad++;
+    }
+    if (!Number.isFinite(leVal) || (leVal !== 0 && (Math.abs(leVal) > 1e25 || Math.abs(leVal) < 1e-25))) {
+      leBad++;
+    }
+  }
+  const littleEndian = sampleCount > 0 && beBad > sampleCount * 0.2 && leBad < beBad * 0.25;
+  return { bytesPerValue, littleEndian };
+}
+
+function readZsetFloatSlice(
+  bytes: Uint8Array,
+  valueOffset: number,
+  count: number,
+  layout: ZsetBinaryLayout
+): Float32Array {
   const out = new Float32Array(count);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const maxFloats = Math.floor(bytes.byteLength / 4);
-  const safeCount = Math.min(count, Math.max(0, maxFloats - floatOffset));
+  const step = layout.bytesPerValue;
+  const maxVals = Math.floor(bytes.byteLength / step);
+  const safeCount = Math.min(count, Math.max(0, maxVals - valueOffset));
   for (let k = 0; k < safeCount; k++) {
-    out[k] = view.getFloat32((floatOffset + k) * 4, false);
+    const byteOff = (valueOffset + k) * step;
+    out[k] = step === 8 ? view.getFloat64(byteOff, layout.littleEndian) : view.getFloat32(byteOff, layout.littleEndian);
   }
   return out;
 }
@@ -705,6 +739,18 @@ export async function parseZsetUtDataset(
 
   const totalIpPerStep = geof.ipPerElement.reduce((acc, v) => acc + Math.max(0, v), 0);
   const numSteps = Math.max(1, header.times.length);
+  const nodeLayout = nodeBytes
+    ? detectZsetBinaryLayout(nodeBytes, numSteps * header.nodeVars.length * geof.nbNodes)
+    : null;
+  const ctnodLayout = ctnodBytes
+    ? detectZsetBinaryLayout(ctnodBytes, numSteps * header.integVars.length * geof.nbNodes)
+    : null;
+  const integLayout = integBytes
+    ? detectZsetBinaryLayout(integBytes, numSteps * totalIpPerStep * header.integVars.length)
+    : null;
+  if (nodeLayout?.littleEndian || ctnodLayout?.littleEndian || integLayout?.littleEndian) {
+    warnings.push('Z-set: auto-detected little-endian binary result layout (instead of classic big-endian XDR).');
+  }
   const timesteps: ParsedTimestepInput[] = [];
 
   for (let tIdx = 0; tIdx < numSteps; tIdx++) {
@@ -715,12 +761,12 @@ export async function parseZsetUtDataset(
     const cellScalarMap = new Map<string, Float32Array>();
 
     // 1. Nodal fields (.node)
-    if (nodeBytes && header.nodeVars.length > 0 && geof.nbNodes > 0) {
+    if (nodeBytes && nodeLayout && header.nodeVars.length > 0 && geof.nbNodes > 0) {
       const nVars = header.nodeVars.length;
       const stepBase = tIdx * nVars * geof.nbNodes;
       for (let v = 0; v < nVars; v++) {
         const name = header.nodeVars[v];
-        const arr = readBigEndianFloat32Slice(nodeBytes, stepBase + v * geof.nbNodes, geof.nbNodes);
+        const arr = readZsetFloatSlice(nodeBytes, stepBase + v * geof.nbNodes, geof.nbNodes, nodeLayout);
         pointScalarMap.set(name.toLowerCase(), arr);
         rawPointFields.push({
           name,
@@ -734,12 +780,12 @@ export async function parseZsetUtDataset(
     }
 
     // 2. Nodal-extrapolated integration fields (.ctnod, preferred when present)
-    if (ctnodBytes && header.integVars.length > 0 && geof.nbNodes > 0) {
+    if (ctnodBytes && ctnodLayout && header.integVars.length > 0 && geof.nbNodes > 0) {
       const nVars = header.integVars.length;
       const stepBase = tIdx * nVars * geof.nbNodes;
       for (let v = 0; v < nVars; v++) {
         const name = header.integVars[v];
-        const arr = readBigEndianFloat32Slice(ctnodBytes, stepBase + v * geof.nbNodes, geof.nbNodes);
+        const arr = readZsetFloatSlice(ctnodBytes, stepBase + v * geof.nbNodes, geof.nbNodes, ctnodLayout);
         pointScalarMap.set(name.toLowerCase(), arr);
         rawPointFields.push({
           name,
@@ -750,12 +796,13 @@ export async function parseZsetUtDataset(
           data: arr,
         });
       }
-    } else if (integBytes && header.integVars.length > 0 && geof.nbElements > 0 && totalIpPerStep > 0) {
+    } else if (integBytes && integLayout && header.integVars.length > 0 && geof.nbElements > 0 && totalIpPerStep > 0) {
       // 3. Raw Gauss-point integration fields (.integ) -> average per element and map to surface cells
       const nVars = header.integVars.length;
       const stepFloatBase = tIdx * totalIpPerStep * nVars;
       const view = new DataView(integBytes.buffer, integBytes.byteOffset, integBytes.byteLength);
-      const maxFloats = Math.floor(integBytes.byteLength / 4);
+      const stepBytes = integLayout.bytesPerValue;
+      const maxVals = Math.floor(integBytes.byteLength / stepBytes);
       const elemAvgs: Float32Array[] = Array.from({ length: nVars }, () => new Float32Array(geof.nbElements));
 
       let cursor = stepFloatBase;
@@ -765,7 +812,13 @@ export async function parseZsetUtDataset(
           let sum = 0;
           for (let gp = 0; gp < nip; gp++) {
             const pos = cursor + gp;
-            if (pos < maxFloats) sum += view.getFloat32(pos * 4, false);
+            if (pos < maxVals) {
+              const byteOff = pos * stepBytes;
+              sum +=
+                stepBytes === 8
+                  ? view.getFloat64(byteOff, integLayout.littleEndian)
+                  : view.getFloat32(byteOff, integLayout.littleEndian);
+            }
           }
           elemAvgs[v][el] = nip > 0 ? sum / nip : 0;
           cursor += nip;
