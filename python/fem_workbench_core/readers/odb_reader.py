@@ -42,7 +42,25 @@ _RE2 = re.compile(r"^(?:CPS|CPEG|CPE|CAX|CGAX|DC2D|DCAX|AC2D|COH2D|COHAX|CINPE|C
 _RE13 = re.compile(r"^(?:B22|B32|PIPE22|PIPE32|T2D3|T3D3|DC1D3|SAX2|SAXA2|ELBOW32)[A-Z0-9]*$")
 _RE12 = re.compile(r"^(?:B21|B23|B31|B33|PIPE21|PIPE31|T2D2|T3D2|DC1D2|SAX1|SAXA1|ELBOW31)[A-Z0-9]*$")
 
-def resolve_abq_vtype(etype):
+def _infer_uel_vtype(num_nodes, is_2d=False):
+    n = int(num_nodes)
+    if n == 1:
+        return 1
+    if n == 2:
+        return 3
+    if n == 3:
+        return 5
+    if n == 4:
+        return 9 if is_2d else 10
+    if n == 5:
+        return 14
+    if n == 6:
+        return 22 if is_2d else 13
+    if n == 8:
+        return 23 if is_2d else 12
+    return {9: 28, 10: 24, 13: 27, 15: 26, 18: 32, 20: 25, 27: 29}.get(n, 7 if n >= 3 else 3)
+
+def resolve_abq_vtype(etype, num_nodes=0, is_2d=False):
     t = str(etype).strip().upper()
     if t in ABAQUS_EXACT_MAP:
         return ABAQUS_EXACT_MAP[t]
@@ -56,6 +74,8 @@ def resolve_abq_vtype(etype):
         return 21
     if _RE12.match(t):
         return 3
+    if (re.match(r"^U\d+$", t) or t == "UEL") and num_nodes > 0:
+        return _infer_uel_vtype(num_nodes, is_2d=is_2d)
     return None
 
 def main():
@@ -73,14 +93,18 @@ def main():
 
         for inst_name, inst in ra.instances.items():
             iu = str(inst_name).upper()
+            inst_is_2d = True
             for node in inst.nodes:
                 gidx = len(coords)
                 c = node.coordinates
-                coords.append([float(c[0]), float(c[1]), float(c[2]) if len(c) > 2 else 0.0])
+                z_val = float(c[2]) if len(c) > 2 else 0.0
+                if abs(z_val) > 1e-9:
+                    inst_is_2d = False
+                coords.append([float(c[0]), float(c[1]), z_val])
                 node_map[(iu, int(node.label))] = gidx
             for el in inst.elements:
                 etype = str(el.type).upper()
-                vtype = resolve_abq_vtype(etype)
+                vtype = resolve_abq_vtype(etype, len(el.connectivity), is_2d=inst_is_2d)
                 if vtype is None:
                     continue
                 nids = [node_map.get((iu, int(nl))) for nl in el.connectivity]

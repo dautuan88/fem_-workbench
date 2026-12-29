@@ -67,6 +67,66 @@ def resolve_abaqus_element_type(raw_type: str) -> tuple[int, int] | None:
         return 3, 2
     return None
 
+def _normalize_collapsed_abaqus_cell(vtype: int, nids: list[int]) -> tuple[int, list[int]]:
+    """Deduplicate degenerate/collapsed Abaqus linear hex/wedge/quad and crack-tip quadratic quad cells."""
+    if vtype == 23 and len(nids) >= 4:
+        corners: list[int] = []
+        for nid in nids[:4]:
+            if nid not in corners:
+                corners.append(nid)
+        if len(corners) == 3:
+            return 5, corners
+        return vtype, nids
+    if vtype not in (12, 13, 9):
+        return vtype, nids
+    unique: list[int] = []
+    for nid in nids:
+        if nid not in unique:
+            unique.append(nid)
+    if len(unique) == len(nids):
+        return vtype, nids
+    if vtype == 12:
+        if len(unique) == 4:
+            return 10, unique
+        if len(unique) == 5:
+            return 14, unique
+        if len(unique) == 6:
+            return 13, unique
+    elif vtype == 13:
+        if len(unique) == 4:
+            return 10, unique
+        if len(unique) == 5:
+            return 14, unique
+    elif vtype == 9 and len(unique) == 3:
+        return 5, unique
+    return vtype, nids
+
+
+def _infer_user_element_vtk_type(num_nodes: int, coords_dim: int) -> int:
+    is_2d = coords_dim == 2
+    mapping = {
+        1: 1,
+        2: 3,
+        3: 5,
+        4: 9 if is_2d else 10,
+        5: 14,
+        6: 22 if is_2d else 13,
+        8: 23 if is_2d else 12,
+        9: 28,
+        10: 24,
+        13: 27,
+        15: 26,
+        18: 32,
+        20: 25,
+        27: 29,
+    }
+    return mapping.get(num_nodes, 7 if num_nodes >= 3 else 3)
+
+
+def _parse_abaqus_float(token: str) -> float:
+    return float(re.sub(r"[dD](?=[+-]?\d)", "e", token.strip()))
+
+
 # Standard Abaqus element local face corner-node indices -> canonical sorted key lookup
 _ABAQUS_FACE_NODES: dict[int, dict[str, tuple[int, ...]]] = {
     # Hexahedron (C3D8 / C3D20)
@@ -258,6 +318,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
     unsupported_kws: set[str] = set()
     in_assembly = False
     active_instance: dict[str, Any] | None = None
+    user_elements: dict[str, tuple[int, int]] = {}
 
     i = 0
     n_lines = len(lines)
@@ -269,7 +330,32 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
         if not raw_line.startswith("*"):
             continue
 
+        # Join Abaqus multi-line keyword continuations (lines ending with ',')
+        while raw_line.endswith(",") and i < n_lines:
+            next_trim = lines[i].strip()
+            if not next_trim or next_trim.startswith("**"):
+                i += 1
+                continue
+            if next_trim.startswith("*"):
+                break
+            raw_line = raw_line + " " + next_trim
+            i += 1
+
         kw, params = _parse_keyword_line(raw_line)
+
+        if kw == "USER ELEMENT":
+            utype = params.get("TYPE", "").strip().upper()
+            try:
+                unodes = int(params.get("NODES", "0"))
+            except ValueError:
+                unodes = 0
+            try:
+                ucoords = int(params.get("COORDINATES", "3")) or 3
+            except ValueError:
+                ucoords = 3
+            if utype and unodes > 0:
+                user_elements[utype] = (unodes, ucoords)
+            continue
 
         if kw == "PART":
             current_part_name = params.get("NAME", "PART_1")
@@ -296,7 +382,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                 i += 1
                 if not dl or dl.startswith("**"):
                     continue
-                trans_lines.append([float(x) for x in dl.split(",") if x.strip()])
+                trans_lines.append([_parse_abaqus_float(x) for x in dl.split(",") if x.strip()])
             translation = (
                 (trans_lines[0][0], trans_lines[0][1], trans_lines[0][2])
                 if len(trans_lines) >= 1 and len(trans_lines[0]) >= 3
@@ -327,7 +413,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                 i += 1
                 if not dl or dl.startswith("**"):
                     continue
-                vals = [float(x) for x in dl.split(",") if x.strip()]
+                vals = [_parse_abaqus_float(x) for x in dl.split(",") if x.strip()]
                 if len(vals) >= 3:
                     nid = int(vals[0])
                     xyz = [vals[1], vals[2], vals[3] if len(vals) >= 4 else 0.0]
@@ -337,16 +423,45 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
             continue
 
         if kw == "ELEMENT":
-            abq_type = params.get("TYPE", "C3D4").upper()
+            abq_type = params.get("TYPE", "C3D4").strip().upper()
             resolved_elem = resolve_abaqus_element_type(abq_type)
+            elset_name = params.get("ELSET", "")
+            target = parts[current_part_name]
+
+            if resolved_elem is None and (re.match(r"^U\d+$", abq_type) or abq_type == "UEL" or abq_type in user_elements):
+                if abq_type in user_elements:
+                    unodes, ucoords = user_elements[abq_type]
+                    resolved_elem = (_infer_user_element_vtk_type(unodes, ucoords), unodes)
+                else:
+                    probe_idx = i
+                    probe_ints: list[int] = []
+                    while probe_idx < n_lines and not lines[probe_idx].strip().startswith("*"):
+                        pl = lines[probe_idx].strip()
+                        probe_idx += 1
+                        if not pl or pl.startswith("**"):
+                            continue
+                        for tok in pl.rstrip(",").split(","):
+                            tok = tok.strip()
+                            if tok:
+                                try:
+                                    probe_ints.append(int(tok))
+                                except ValueError:
+                                    pass
+                        if not pl.endswith(",") and len(probe_ints) >= 2:
+                            break
+                    if len(probe_ints) >= 2:
+                        inferred_n = len(probe_ints) - 1
+                        is_planar_2d = bool(target["nodes"]) and all(
+                            abs(xyz[2]) <= 1e-9 for xyz in target["nodes"].values()
+                        )
+                        resolved_elem = (_infer_user_element_vtk_type(inferred_n, 2 if is_planar_2d else 3), inferred_n)
+
             if resolved_elem is None:
                 warnings.append(f"Unsupported Abaqus element TYPE={abq_type}; skipped.")
                 while i < n_lines and not lines[i].strip().startswith("*"):
                     i += 1
                 continue
             vtype, expected_n = resolved_elem
-            elset_name = params.get("ELSET", "")
-            target = parts[current_part_name]
 
             buf_ints: list[int] = []
             while i < n_lines and not lines[i].strip().startswith("*"):
@@ -354,13 +469,21 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                 i += 1
                 if not dl or dl.startswith("**"):
                     continue
-                vals = [int(x) for x in dl.rstrip(",").split(",") if x.strip()]
+                vals = []
+                for x in dl.rstrip(",").split(","):
+                    x = x.strip()
+                    if x:
+                        try:
+                            vals.append(int(x))
+                        except ValueError:
+                            pass
                 buf_ints.extend(vals)
-                if len(buf_ints) >= 1 + expected_n:
+                while len(buf_ints) >= 1 + expected_n:
                     eid = buf_ints[0]
-                    nids = buf_ints[1 : 1 + expected_n]
+                    raw_nids = buf_ints[1 : 1 + expected_n]
                     buf_ints = buf_ints[1 + expected_n :]
-                    target["elements"].append((eid, vtype, nids, elset_name))
+                    norm_type, norm_nids = _normalize_collapsed_abaqus_cell(vtype, raw_nids)
+                    target["elements"].append((eid, norm_type, norm_nids, elset_name))
                     if elset_name:
                         target["elsets"].setdefault(elset_name, set()).add(eid)
             continue
@@ -421,7 +544,7 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                 i += 1
                 if not dl or dl.startswith("**"):
                     continue
-                vals = [float(x) for x in dl.split(",") if x.strip()]
+                vals = [_parse_abaqus_float(x) for x in dl.split(",") if x.strip()]
                 if len(vals) >= 2:
                     materials[-1]["E"] = vals[0]
                     materials[-1]["nu"] = vals[1]
@@ -446,8 +569,8 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
                 toks = [x.strip() for x in dl.split(",") if x.strip()]
                 if len(toks) >= 3:
                     try:
-                        dof = int(float(toks[1]))
-                        mag = float(toks[2])
+                        dof = int(_parse_abaqus_float(toks[1]))
+                        mag = _parse_abaqus_float(toks[2])
                         raw_cloads.append((toks[0], dof, mag))
                     except ValueError as exc:
                         warnings.append(f"Skipped parametric/non-numeric *CLOAD line '{dl}': {exc}")

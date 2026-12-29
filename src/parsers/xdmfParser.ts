@@ -89,27 +89,61 @@ function firstChild(node: XmlNode, tag: string): XmlNode | null {
   return node.children.find((c) => c.tag.toLowerCase() === low) ?? null;
 }
 
-function flattenNumeric(raw: unknown): { values: number[]; isInt: boolean } {
-  if (!raw) return { values: [], isInt: false };
+type XdmfTypedArray = Float32Array | Int32Array;
+
+function toTypedNumeric(raw: unknown, preferInt: boolean): { values: XdmfTypedArray; isInt: boolean } {
+  if (!raw) return { values: preferInt ? new Int32Array(0) : new Float32Array(0), isInt: preferInt };
   if (ArrayBuffer.isView(raw)) {
     const isInt = !(raw instanceof Float32Array || raw instanceof Float64Array);
+    if (preferInt) {
+      if (raw instanceof Int32Array) return { values: raw, isInt: true };
+      const src = raw as unknown as ArrayLike<number | bigint>;
+      const out = new Int32Array(src.length);
+      for (let i = 0; i < src.length; i++) out[i] = Number(src[i]) | 0;
+      return { values: out, isInt };
+    }
+    if (raw instanceof Float32Array) return { values: raw, isInt: false };
     const src = raw as unknown as ArrayLike<number | bigint>;
-    const values = new Array<number>(src.length);
-    for (let i = 0; i < src.length; i++) values[i] = Number(src[i]);
-    return { values, isInt };
+    const out = new Float32Array(src.length);
+    for (let i = 0; i < src.length; i++) out[i] = Number(src[i]);
+    return { values: out, isInt };
   }
   if (Array.isArray(raw)) {
-    const values: number[] = [];
+    const flat: number[] = [];
     const walk = (arr: unknown[]): void => {
       for (const item of arr) {
         if (Array.isArray(item)) walk(item);
-        else values.push(Number(item));
+        else flat.push(Number(item));
       }
     };
     walk(raw);
-    return { values, isInt: false };
+    return {
+      values: preferInt ? Int32Array.from(flat) : Float32Array.from(flat),
+      isInt: preferInt,
+    };
   }
-  return { values: [], isInt: false };
+  return { values: preferInt ? new Int32Array(0) : new Float32Array(0), isInt: preferInt };
+}
+
+function parseXmlNumericTokens(txt: string, asInt: boolean): XdmfTypedArray {
+  const tokens = txt.trim().split(/\s+/);
+  if (tokens.length === 1 && tokens[0] === '') {
+    return asInt ? new Int32Array(0) : new Float32Array(0);
+  }
+  if (asInt) {
+    const out = new Int32Array(tokens.length);
+    let n = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i]) out[n++] = parseInt(tokens[i], 10) | 0;
+    }
+    return n === out.length ? out : out.subarray(0, n);
+  }
+  const out = new Float32Array(tokens.length);
+  let n = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i]) out[n++] = parseFloat(tokens[i]);
+  }
+  return n === out.length ? out : out.subarray(0, n);
 }
 
 function collectReferencedH5Paths(node: XmlNode, out: Set<string>): void {
@@ -128,8 +162,9 @@ function collectReferencedH5Paths(node: XmlNode, out: Set<string>): void {
 
 function loadDataItem(
   elem: XmlNode,
-  h5Files: Map<string, H5File>
-): { values: number[]; shape: number[]; isInt: boolean } {
+  h5Files: Map<string, H5File>,
+  preferInt = false
+): { values: XdmfTypedArray; shape: number[]; isInt: boolean } {
   const fmt = (elem.attrs.Format ?? 'XML').toUpperCase();
   const dimsStr = (elem.attrs.Dimensions ?? '').trim();
   const dims = dimsStr ? dimsStr.split(/\s+/).map((x) => parseInt(x, 10)).filter(Number.isFinite) : [];
@@ -146,18 +181,15 @@ function loadDataItem(
     if (!ds || ds.type !== 'Dataset') {
       throw new Error(`Missing HDF5 dataset '${h5Path}' in '${relH5}'`);
     }
-    const flat = flattenNumeric(ds.value);
+    const typed = toTypedNumeric(ds.value, preferInt);
     const shape = ds.shape ?? dims;
-    return { values: flat.values, shape, isInt: flat.isInt };
+    return { values: typed.values, shape, isInt: typed.isInt };
   }
 
   if (fmt === 'XML') {
     const numType = (elem.attrs.NumberType ?? 'Float').toLowerCase();
-    const isInt = numType.includes('int');
-    const values = txt
-      .split(/\s+/)
-      .filter(Boolean)
-      .map((s) => (isInt ? parseInt(s, 10) : parseFloat(s)));
+    const isInt = preferInt || numType.includes('int');
+    const values = parseXmlNumericTokens(txt, isInt);
     return { values, shape: dims, isInt };
   }
 
@@ -215,35 +247,51 @@ export async function parseXdmfBuffer(
         const tDi = firstChild(topoEl, 'DataItem');
         if (!gDi || !tDi) throw new Error('XDMF Grid missing Geometry/Topology DataItem');
 
-        const ptsLoaded = loadDataItem(gDi, h5Files);
+        const ptsLoaded = loadDataItem(gDi, h5Files, false);
         const gtype = (geomEl.attrs.GeometryType ?? 'XYZ').toUpperCase();
         const rawCols =
           ptsLoaded.shape.length >= 2 ? ptsLoaded.shape[1] : gtype === 'XY' ? 2 : 3;
         const nPts = Math.floor(ptsLoaded.values.length / rawCols);
-        const pts = new Float32Array(nPts * 3);
-        for (let p = 0; p < nPts; p++) {
-          pts[p * 3] = ptsLoaded.values[p * rawCols];
-          pts[p * 3 + 1] = ptsLoaded.values[p * rawCols + 1];
-          pts[p * 3 + 2] = rawCols >= 3 ? ptsLoaded.values[p * rawCols + 2] : 0;
+        let pts: Float32Array;
+        if (rawCols === 3 && ptsLoaded.values instanceof Float32Array && ptsLoaded.values.length === nPts * 3) {
+          pts = ptsLoaded.values;
+        } else {
+          pts = new Float32Array(nPts * 3);
+          for (let p = 0; p < nPts; p++) {
+            pts[p * 3] = ptsLoaded.values[p * rawCols];
+            pts[p * 3 + 1] = ptsLoaded.values[p * rawCols + 1];
+            pts[p * 3 + 2] = rawCols >= 3 ? ptsLoaded.values[p * rawCols + 2] : 0;
+          }
         }
 
-        const topoLoaded = loadDataItem(tDi, h5Files);
+        const topoLoaded = loadDataItem(tDi, h5Files, true);
+        const flatTopo = topoLoaded.values;
         const ttype = (topoEl.attrs.TopologyType ?? '').trim().toLowerCase();
-        const cellNodes: number[][] = [];
-        const cellTypes: number[] = [];
+        let conn: Int32Array;
+        let offsets: Int32Array;
+        let types: Int32Array;
+        let numCells = 0;
+
         if (ttype === 'mixed') {
+          const flatConnTmp: number[] = [];
+          const offsetsTmp: number[] = [];
+          const typesTmp: number[] = [];
           let k = 0;
-          const flat = topoLoaded.values;
-          while (k < flat.length) {
-            const code = Math.trunc(flat[k++]);
+          while (k < flatTopo.length) {
+            const code = flatTopo[k++] | 0;
             const mspec = XDMF_MIXED_TO_VTK[code];
             if (!mspec) throw new Error(`Unsupported XDMF mixed topology cell code ${code} in zero-Python reader.`);
             const [vt, nn] = mspec;
-            const nodes: number[] = [];
-            for (let j = 0; j < nn && k < flat.length; j++, k++) nodes.push(Math.trunc(flat[k]));
-            cellTypes.push(vt);
-            cellNodes.push(nodes);
+            for (let j = 0; j < nn && k < flatTopo.length; j++, k++) {
+              flatConnTmp.push(flatTopo[k] | 0);
+            }
+            offsetsTmp.push(flatConnTmp.length);
+            typesTmp.push(vt);
           }
+          conn = Int32Array.from(flatConnTmp);
+          offsets = Int32Array.from(offsetsTmp);
+          types = Int32Array.from(typesTmp);
+          numCells = types.length;
         } else {
           const spec = XDMF_TO_VTK[ttype];
           if (!spec) {
@@ -252,28 +300,21 @@ export async function parseXdmfBuffer(
             );
           }
           const [vt, nn] = spec;
-          const rows = Math.floor(topoLoaded.values.length / nn);
-          for (let r = 0; r < rows; r++) {
-            const nodes: number[] = [];
-            for (let j = 0; j < nn; j++) nodes.push(Math.trunc(topoLoaded.values[r * nn + j]));
-            cellTypes.push(vt);
-            cellNodes.push(nodes);
+          numCells = Math.floor(flatTopo.length / nn);
+          const totalConn = numCells * nn;
+          if (flatTopo instanceof Int32Array && flatTopo.length === totalConn) {
+            conn = flatTopo;
+          } else {
+            conn = new Int32Array(totalConn);
+            for (let idx = 0; idx < totalConn; idx++) conn[idx] = flatTopo[idx] | 0;
           }
+          offsets = new Int32Array(numCells);
+          types = new Int32Array(numCells);
+          types.fill(vt);
+          for (let ci = 0; ci < numCells; ci++) offsets[ci] = (ci + 1) * nn;
         }
-
-        let totalConn = 0;
-        for (const c of cellNodes) totalConn += c.length;
-        const conn = new Int32Array(totalConn);
-        const offsets = new Int32Array(cellNodes.length);
-        const types = new Int32Array(cellNodes.length);
-        let cur = 0;
-        for (let ci = 0; ci < cellNodes.length; ci++) {
-          for (const nid of cellNodes[ci]) conn[cur++] = nid;
-          offsets[ci] = cur;
-          types[ci] = cellTypes[ci];
-        }
-        const surf = extractSurfaceAndWireframeFlat(conn, offsets, types, cellNodes.length);
-        cachedGeom = { pts, conn, offsets, types, numCells: cellNodes.length, surf };
+        const surf = extractSurfaceAndWireframeFlat(conn, offsets, types, numCells);
+        cachedGeom = { pts, conn, offsets, types, numCells, surf };
       } else if (!cachedGeom) {
         throw new Error('XDMF Grid missing Geometry/Topology');
       }
@@ -290,7 +331,7 @@ export async function parseXdmfBuffer(
         const assoc = center === 'cell' ? 'cell' : 'point';
         const di = firstChild(attr, 'DataItem');
         if (!di) continue;
-        const loaded = loadDataItem(di, h5Files);
+        const loaded = loadDataItem(di, h5Files, false);
         const expectedTuples = assoc === 'cell' ? geom.numCells : numPts;
         const nComp =
           loaded.shape.length >= 2
@@ -305,7 +346,8 @@ export async function parseXdmfBuffer(
           rawCellTags.push({ name, values: loaded.values, numComponents: nComp, isIntegerDtype: loaded.isInt });
         }
 
-        let arr = Float32Array.from(loaded.values);
+        let arr: Float32Array =
+          loaded.values instanceof Float32Array ? loaded.values : Float32Array.from(loaded.values);
         if (assoc === 'cell' && geom.surf.surfaceToCell.length > 0 && Math.floor(arr.length / nComp) === geom.numCells) {
           const mapped = new Float32Array(geom.surf.surfaceToCell.length * nComp);
           for (let s = 0; s < geom.surf.surfaceToCell.length; s++) {

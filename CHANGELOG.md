@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.2] - 2026-12-29
+
+### Fixed & Improved (Kaizen Deep Hardening — Zero-Copy XDMF, Large-File Guard, Collapsed Abaqus Cells)
+- **Zero-Copy Typed-Array XDMF Streaming (`src/parsers/xdmfParser.ts`)**: Replaced boxed JS `number[]` and per-cell `number[][]` allocations with direct `Float32Array` / `Int32Array` typed-array pipelines and flat connectivity construction, eliminating V8 heap bloat on large FEniCSx XDMF+HDF5 meshes.
+- **Large-File Memory Safety Guard for Zero-Python Extended Formats (`src/editors/femViewerProvider.ts`)**: Fixed early-return bypass so `.med`/`.rmed`/`.msh`/`.inp`/`.cdb`/`.xdmf` files exceeding `maxDirectFileSizeMB` (`64 MB`) cleanly offload to the Python backend when `backendMode === 'auto'` (with graceful fallback to Zero-Python when Python is unavailable and an explicit `512 MB` WASM/in-memory OOM safety guard).
+- **Abaqus User Elements (`*USER ELEMENT`, `TYPE =U1`..`U*`, `UEL`), Multi-Line Keyword Continuations, Fortran `D` Exponents, and Collapsed Elements (`src/parsers/inpCdbParser.ts`, `python/fem_workbench_core/readers/inp_reader.py`, `odb_reader.py`)**:
+  - Added full `*USER ELEMENT` declaration parsing (`NODES`, `TYPE`, `COORDINATES`) and automatic data-line node-count inference for undeclared `U*`/`UEL` user elements (including `.odb` connectivity-length fallback).
+  - Added Abaqus multi-line keyword continuation joining (e.g., `*ELEMENT,\n TYPE = CPE8R`), Fortran `D`/`d` scientific notation parsing (`1.0D+00`), and `normalizeCollapsedAbaqusCell` / `_normalize_collapsed_abaqus_cell` deduplication for collapsed linear `C3D8`/`C3D6`/`S4` and quarter-point crack-tip `CPE8R`/`S8R` elements; switched `inp_reader.py` `*ELEMENT` drain from `if` to `while`.
+
 ## [0.2.1] - 2026-12-29
 
 ### Fixed & Added (Complete Multi-Format FEM Element Coverage Parity — Field REX)

@@ -13,6 +13,7 @@ import {
 } from '../src/parsers/exportParser.js';
 import { decodeFwb1, decodeFwbAny, encodeFwb1 } from '../src/parsers/fwbCodec.js';
 import {
+  normalizeCollapsedAbaqusCell,
   parseAbaqusInpText,
   parseAnsysCdbText,
   resolveAbaqusElementType,
@@ -1648,4 +1649,86 @@ test('v0.2.1 element coverage matrix: Abaqus, ANSYS, VTK higher-order/strip, Gms
   const xdmfMixedTotal = Object.values(xdmfMixedParsed.timesteps[0].cellTypesSummary).reduce((a, b) => a + b, 0);
   assert.equal(xdmfMixedTotal, 6);
   assert.equal(xdmfMixedParsed.timesteps[0].numVolumeCells, 5);
+});
+
+test('v0.2.2 Kaizen: Abaqus collapsed cells (C3D8->wedge/pyr/tet, S4->tri) and zero-copy XDMF typed arrays', async () => {
+  assert.deepEqual(normalizeCollapsedAbaqusCell(12, [1, 2, 3, 3, 5, 6, 7, 7]), [13, [1, 2, 3, 5, 6, 7]]);
+  assert.deepEqual(normalizeCollapsedAbaqusCell(12, [1, 2, 3, 4, 5, 5, 5, 5]), [14, [1, 2, 3, 4, 5]]);
+  assert.deepEqual(normalizeCollapsedAbaqusCell(12, [1, 2, 3, 3, 5, 5, 5, 5]), [10, [1, 2, 3, 5]]);
+  assert.deepEqual(normalizeCollapsedAbaqusCell(9, [1, 2, 3, 3]), [5, [1, 2, 3]]);
+
+  const collapsedDeck = [
+    '*NODE',
+    '1, 0.0, 0.0, 0.0',
+    '2, 1.0, 0.0, 0.0',
+    '3, 0.0, 1.0, 0.0',
+    '4, 1.0, 1.0, 0.0',
+    '5, 0.0, 0.0, 1.0',
+    '6, 1.0, 0.0, 1.0',
+    '7, 0.0, 1.0, 1.0',
+    '*ELEMENT, TYPE=C3D8R, ELSET=E_WEDGE',
+    '1, 1, 2, 3, 3, 5, 6, 7, 7',
+    '*ELEMENT, TYPE=C3D8, ELSET=E_PYR',
+    '2, 1, 2, 4, 3, 5, 5, 5, 5',
+    '*ELEMENT, TYPE=S4R, ELSET=E_TRI',
+    '3, 5, 6, 7, 7',
+  ].join('\n');
+  const parsed = await parseAbaqusInpText(collapsedDeck, 'collapsed.inp');
+  assert.equal(parsed.timesteps[0].cellTypesSummary.VTK_WEDGE, 1);
+  assert.equal(parsed.timesteps[0].cellTypesSummary.VTK_PYRAMID, 1);
+  assert.equal(parsed.timesteps[0].cellTypesSummary.VTK_TRIANGLE, 1);
+  assert.equal(parsed.timesteps[0].cellTypesSummary.VTK_HEXAHEDRON, undefined);
+  assert.equal(parsed.timesteps[0].cellTypesSummary.VTK_QUAD, undefined);
+
+  // Zero-copy typed-array XDMF verification on 2D XY + scalar Attribute
+  const xdmf2d = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="G2D" GridType="Uniform"><Topology TopologyType="Triangle" NumberOfElements="2"><DataItem Format="XML" NumberType="Int" Dimensions="2 3">0 1 2 1 3 2</DataItem></Topology><Geometry GeometryType="XY"><DataItem Format="XML" NumberType="Float" Dimensions="4 2">0 0 1 0 0 1 1 1</DataItem></Geometry><Attribute Name="Temp" AttributeType="Scalar" Center="Node"><DataItem Format="XML" Dimensions="4">10 20 30 40</DataItem></Attribute></Grid></Domain></Xdmf>`;
+  const xParsed = await parseXdmfBuffer(Buffer.from(xdmf2d, 'utf8'), 'g2d.xdmf', async () => new Uint8Array(0));
+  assert.equal(xParsed.timesteps[0].numSurfaceCells, 2);
+  assert.ok(xParsed.timesteps[0].points instanceof Float32Array);
+  assert.equal(xParsed.timesteps[0].fields.find((f) => f.name === 'Temp')?.data.length, 4);
+
+  // Field REX (v0.2.2): Abaqus TYPE =U1 (*USER ELEMENT & undeclared U2), multi-line *ELEMENT,\n TYPE = CPE8R, Fortran D exponents, and collapsed crack-tip CPE8R
+  const rexDeck = [
+    '*USER ELEMENT, NODES=8, TYPE=U1, COORDINATES=2',
+    '1, 2',
+    '*NODE',
+    '1, 0.0D+00, 0.0D+00',
+    '2, 2.0D+00, 0.0D+00',
+    '3, 2.0D+00, 2.0D+00',
+    '4, 0.0D+00, 2.0D+00',
+    '5, 1.0D+00, 0.0D+00',
+    '6, 2.0D+00, 1.0D+00',
+    '7, 1.0D+00, 2.0D+00',
+    '8, 0.0D+00, 1.0D+00',
+    '9, 4.0D+00, 0.0D+00',
+    '10, 4.0D+00, 2.0D+00',
+    '11, 3.0D+00, 0.0D+00',
+    '12, 4.0D+00, 1.0D+00',
+    '13, 3.0D+00, 2.0D+00',
+    '*ELEMENT, TYPE =U1, ELSET=E_USER1',
+    '1, 1, 2, 3, 4, 5, 6, 7, 8',
+    '*ELEMENT, TYPE = U2, ELSET=E_USER2',
+    '2, 2, 9, 10, 3',
+    '*ELEMENT,',
+    ' TYPE = CPE8R, ELSET=E_CPE8R',
+    '3, 2, 9, 10, 3, 11, 12, 13, 6',
+    '4, 1, 2, 3, 1, 5, 6, 7, 1',
+    '*MATERIAL, NAME=STEEL',
+    '*ELASTIC',
+    '2.1D+05, 3.0D-01',
+    '*CLOAD',
+    '2, 1, 1.0D+03',
+  ].join('\n');
+  const rexParsed = await parseAbaqusInpText(rexDeck, 'rex_u1_cpe8r.inp');
+  const rexTotal = Object.values(rexParsed.timesteps[0].cellTypesSummary).reduce((a, b) => a + b, 0);
+  assert.equal(rexTotal, 4);
+  assert.equal(rexParsed.timesteps[0].cellTypesSummary.VTK_QUADRATIC_QUAD, 2); // U1 (8-node 2D) + CPE8R
+  assert.equal(rexParsed.timesteps[0].cellTypesSummary.VTK_QUAD, 1); // undeclared 4-node 2D U2
+  assert.equal(rexParsed.timesteps[0].cellTypesSummary.VTK_TRIANGLE, 1); // collapsed crack-tip CPE8R
+  const rexLoads = (rexParsed.metadata?.loadMarkers as Array<{ vector: number[] }>) ?? [];
+  assert.equal(rexLoads.length, 1);
+  assert.equal(rexLoads[0].vector[0], 1000);
+  const rexMats = (rexParsed.metadata?.materials as Array<{ E: number; nu: number }>) ?? [];
+  assert.equal(rexMats[0]?.E, 210000);
+  assert.ok((rexParsed.warnings ?? []).every((w) => !/unsupported|skipped/i.test(w)));
 });

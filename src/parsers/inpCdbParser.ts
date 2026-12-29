@@ -60,6 +60,60 @@ export function resolveAbaqusElementType(rawType: string): [number, number] | nu
   return null;
 }
 
+export function normalizeCollapsedAbaqusCell(vtype: number, nids: number[]): [number, number[]] {
+  if (vtype === 23 && nids.length >= 4) {
+    const corners: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      if (!corners.includes(nids[i])) corners.push(nids[i]);
+    }
+    if (corners.length === 3) return [5, corners];
+    return [vtype, nids];
+  }
+  if (vtype !== 12 && vtype !== 13 && vtype !== 9) return [vtype, nids];
+  const unique: number[] = [];
+  for (let i = 0; i < nids.length; i++) {
+    const id = nids[i];
+    if (!unique.includes(id)) unique.push(id);
+  }
+  if (unique.length === nids.length) return [vtype, nids];
+  if (vtype === 12) {
+    if (unique.length === 4) return [10, unique];
+    if (unique.length === 5) return [14, unique];
+    if (unique.length === 6) return [13, unique];
+  } else if (vtype === 13) {
+    if (unique.length === 4) return [10, unique];
+    if (unique.length === 5) return [14, unique];
+  } else if (vtype === 9 && unique.length === 3) {
+    return [5, unique];
+  }
+  return [vtype, nids];
+}
+
+function inferUserElementVtkType(numNodes: number, coordsDim: number): number {
+  const is2d = coordsDim === 2;
+  switch (numNodes) {
+    case 1: return 1;
+    case 2: return 3;
+    case 3: return 5;
+    case 4: return is2d ? 9 : 10;
+    case 5: return 14;
+    case 6: return is2d ? 22 : 13;
+    case 8: return is2d ? 23 : 12;
+    case 9: return 28;
+    case 10: return 24;
+    case 13: return 27;
+    case 15: return 26;
+    case 18: return 32;
+    case 20: return 25;
+    case 27: return 29;
+    default: return numNodes >= 3 ? 7 : 3;
+  }
+}
+
+function parseAbaqusFloat(s: string): number {
+  return Number(s.replace(/[dD](?=[+-]?\d)/g, 'e'));
+}
+
 const ABAQUS_FACE_NODES: Record<number, Record<string, number[]>> = {
   12: { S1: [0, 1, 2, 3], S2: [4, 5, 6, 7], S3: [0, 1, 5, 4], S4: [1, 2, 6, 5], S5: [2, 3, 7, 6], S6: [3, 0, 4, 7] },
   13: { S1: [0, 1, 2], S2: [3, 4, 5], S3: [0, 1, 4, 3], S4: [1, 2, 5, 4], S5: [2, 0, 3, 5] },
@@ -222,17 +276,37 @@ export async function parseAbaqusInpText(
   const rawBoundaries: Array<[string, string]> = [];
   const rawCloads: Array<[string, number, number]> = [];
   const unsupportedKws = new Set<string>();
+  const userElements = new Map<string, { nodes: number; coords: number }>();
 
   let i = 0;
   const nLines = lines.length;
   while (i < nLines) {
-    const rawLine = lines[i].trim();
+    let rawLine = lines[i].trim();
     i++;
     if (!rawLine || rawLine.startsWith('**') || !rawLine.startsWith('*')) continue;
 
+    // Join Abaqus multi-line keyword continuations (lines ending with ',')
+    while (rawLine.endsWith(',') && i < nLines) {
+      const nextTrim = lines[i].trim();
+      if (!nextTrim || nextTrim.startsWith('**')) {
+        i++;
+        continue;
+      }
+      if (nextTrim.startsWith('*')) break;
+      rawLine += ' ' + nextTrim;
+      i++;
+    }
+
     const [kw, params] = parseKeywordLine(rawLine);
 
-    if (kw === 'PART') {
+    if (kw === 'USER ELEMENT') {
+      const uType = (params.TYPE ?? '').trim().toUpperCase();
+      const uNodes = parseInt(params.NODES ?? '0', 10);
+      const uCoords = parseInt(params.COORDINATES ?? '3', 10) || 3;
+      if (uType && Number.isFinite(uNodes) && uNodes > 0) {
+        userElements.set(uType, { nodes: uNodes, coords: uCoords });
+      }
+    } else if (kw === 'PART') {
       currentPartName = params.NAME ?? 'PART_1';
       if (!parts.has(currentPartName)) parts.set(currentPartName, makeBucket());
     } else if (kw === 'END PART') {
@@ -255,7 +329,7 @@ export async function parseAbaqusInpText(
             .split(',')
             .map((x) => x.trim())
             .filter(Boolean)
-            .map(Number)
+            .map(parseAbaqusFloat)
         );
       }
       const trans: [number, number, number] =
@@ -275,10 +349,11 @@ export async function parseAbaqusInpText(
           .split(',')
           .map((x) => x.trim())
           .filter(Boolean)
-          .map(Number);
-        if (vals.length >= 3) {
+          .map(parseAbaqusFloat);
+        if (vals.length >= 3 && Number.isFinite(vals[0]) && Number.isFinite(vals[1]) && Number.isFinite(vals[2])) {
           const nid = Math.trunc(vals[0]);
-          target.nodes.set(nid, [vals[1], vals[2], vals.length >= 4 ? vals[3] : 0]);
+          const zVal = vals.length >= 4 && Number.isFinite(vals[3]) ? vals[3] : 0;
+          target.nodes.set(nid, [vals[1], vals[2], zVal]);
           if (nsetName) {
             let ns = target.nsets.get(nsetName);
             if (!ns) {
@@ -290,16 +365,54 @@ export async function parseAbaqusInpText(
         }
       }
     } else if (kw === 'ELEMENT') {
-      const abqType = (params.TYPE ?? 'C3D4').toUpperCase();
-      const resolvedElem = resolveAbaqusElementType(abqType);
+      const abqType = (params.TYPE ?? 'C3D4').trim().toUpperCase();
+      let resolvedElem = resolveAbaqusElementType(abqType);
+      const elsetName = params.ELSET ?? '';
+      const target = parts.get(currentPartName)!;
+
+      // Support Abaqus *USER ELEMENT (U1, U2, ..., UEL) via declaration or inferred data-line node count
+      if (!resolvedElem && (/^U\d+$/.test(abqType) || abqType === 'UEL' || userElements.has(abqType))) {
+        const decl = userElements.get(abqType);
+        if (decl) {
+          resolvedElem = [inferUserElementVtkType(decl.nodes, decl.coords), decl.nodes];
+        } else {
+          // Infer node count from first element record (handling comma-continuation lines)
+          let probeIdx = i;
+          const probeInts: number[] = [];
+          while (probeIdx < nLines && !lines[probeIdx].trim().startsWith('*')) {
+            const pl = lines[probeIdx].trim();
+            probeIdx++;
+            if (!pl || pl.startsWith('**')) continue;
+            const pvals = pl
+              .replace(/,+$/, '')
+              .split(',')
+              .map((x) => x.trim())
+              .filter(Boolean)
+              .map((x) => parseInt(x, 10))
+              .filter(Number.isFinite);
+            probeInts.push(...pvals);
+            if (!pl.endsWith(',') && probeInts.length >= 2) break;
+          }
+          if (probeInts.length >= 2) {
+            const inferredN = probeInts.length - 1;
+            let isPlanar2d = target.nodes.size > 0;
+            for (const [, xyz] of target.nodes) {
+              if (Math.abs(xyz[2]) > 1e-9) {
+                isPlanar2d = false;
+                break;
+              }
+            }
+            resolvedElem = [inferUserElementVtkType(inferredN, isPlanar2d ? 2 : 3), inferredN];
+          }
+        }
+      }
+
       if (!resolvedElem) {
         warnings.push(`Unsupported Abaqus element TYPE=${abqType}; skipped.`);
         while (i < nLines && !lines[i].trim().startsWith('*')) i++;
         continue;
       }
       const [vtype, expN] = resolvedElem;
-      const elsetName = params.ELSET ?? '';
-      const target = parts.get(currentPartName)!;
       let bufInts: number[] = [];
       while (i < nLines && !lines[i].trim().startsWith('*')) {
         const dl = lines[i].trim();
@@ -310,13 +423,15 @@ export async function parseAbaqusInpText(
           .split(',')
           .map((x) => x.trim())
           .filter(Boolean)
-          .map((x) => parseInt(x, 10));
+          .map((x) => parseInt(x, 10))
+          .filter(Number.isFinite);
         bufInts.push(...vals);
         while (bufInts.length >= 1 + expN) {
           const eid = bufInts[0];
-          const nids = bufInts.slice(1, 1 + expN);
+          const rawNids = bufInts.slice(1, 1 + expN);
           bufInts = bufInts.slice(1 + expN);
-          target.elements.push([eid, vtype, nids, elsetName]);
+          const [normType, normNids] = normalizeCollapsedAbaqusCell(vtype, rawNids);
+          target.elements.push([eid, normType, normNids, elsetName]);
           if (elsetName) {
             let es = target.elsets.get(elsetName);
             if (!es) {
@@ -392,7 +507,7 @@ export async function parseAbaqusInpText(
           .split(',')
           .map((x) => x.trim())
           .filter(Boolean)
-          .map(Number);
+          .map(parseAbaqusFloat);
         if (vals.length >= 2) {
           materials[materials.length - 1].E = vals[0];
           materials[materials.length - 1].nu = vals[1];
@@ -421,8 +536,8 @@ export async function parseAbaqusInpText(
           .map((x) => x.trim())
           .filter(Boolean);
         if (toks.length >= 3) {
-          const dof = Math.trunc(Number(toks[1]));
-          const mag = Number(toks[2]);
+          const dof = Math.trunc(parseAbaqusFloat(toks[1]));
+          const mag = parseAbaqusFloat(toks[2]);
           if (Number.isFinite(dof) && Number.isFinite(mag)) {
             rawCloads.push([toks[0], dof, mag]);
           } else {

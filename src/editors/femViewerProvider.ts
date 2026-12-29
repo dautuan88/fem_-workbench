@@ -987,8 +987,14 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       return res.bytes;
     }
 
+    const MAX_ZERO_PYTHON_HARD_MB = 512;
     const runZeroPythonExtended = async (): Promise<Uint8Array> => {
       const fileName = path.basename(uri.fsPath);
+      if (fileSizeMB > MAX_ZERO_PYTHON_HARD_MB) {
+        throw new Error(
+          `File '${fileName}' (${fileSizeMB.toFixed(0)} MB) exceeds the ${MAX_ZERO_PYTHON_HARD_MB} MB Zero-Python in-memory safety limit. Select a Python environment (femWorkbench.selectPythonEnvironment) or set femWorkbench.backendMode to 'python-preferred' to stream large decks safely.`
+        );
+      }
       if (ext === '.med' || ext === '.rmed') {
         await this.postMsg(panel, {
           type: 'status',
@@ -1043,23 +1049,39 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       });
       const xdmfBytes = await vscode.workspace.fs.readFile(uri);
       const baseDir = vscode.Uri.file(path.dirname(uri.fsPath));
+      let cumulativeH5MB = fileSizeMB;
       const parsedXdmf = await parseXdmfBuffer(xdmfBytes, uri.fsPath, async (relH5) => {
         const targetUri = vscode.Uri.joinPath(baseDir, normalizeVtkRelativePath(relH5));
+        try {
+          const h5Stat = await vscode.workspace.fs.stat(targetUri);
+          cumulativeH5MB += h5Stat.size / (1024 * 1024);
+          if (cumulativeH5MB > MAX_ZERO_PYTHON_HARD_MB) {
+            throw new Error(
+              `XDMF dataset '${fileName}' references ${cumulativeH5MB.toFixed(0)} MB of HDF5 data (exceeds ${MAX_ZERO_PYTHON_HARD_MB} MB Zero-Python WASM safety limit). Select a Python environment (femWorkbench.selectPythonEnvironment) or set femWorkbench.backendMode to 'python-preferred'.`
+            );
+          }
+        } catch (statErr: unknown) {
+          if (statErr instanceof Error && statErr.message.includes('Zero-Python WASM safety limit')) {
+            throw statErr;
+          }
+        }
         return vscode.workspace.fs.readFile(targetUri);
       });
       return encodeFwb1(parsedXdmf);
     };
 
     const preferPython = operatingMode !== 'visualizer-only' && backendMode === 'python-preferred';
+    const offloadLargeToPython =
+      operatingMode !== 'visualizer-only' && backendMode === 'auto' && fileSizeMB > maxDirectMB;
 
-    if (zeroPythonExtendedExts.has(ext) && !preferPython) {
+    if (zeroPythonExtendedExts.has(ext) && !preferPython && !offloadLargeToPython) {
       return runZeroPythonExtended();
     }
 
     const usePython =
       pythonScriptOrComputeExts.has(ext) ||
       preferPython ||
-      (operatingMode !== 'visualizer-only' && backendMode === 'auto' && fileSizeMB > maxDirectMB);
+      offloadLargeToPython;
 
     if (usePython) {
       if (backendMode === 'typescript-only' && pythonScriptOrComputeExts.has(ext)) {

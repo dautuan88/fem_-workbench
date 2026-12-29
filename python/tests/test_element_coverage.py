@@ -222,3 +222,93 @@ def test_med_msh_xdmf_higher_order_elements(tmp_path: Path) -> None:
     from fem_workbench_core.groups import _VOL_VTK_TYPES
     assert {29, 31, 32, 33, 64, 65, 66, 67}.issubset(_VOL_VTK_TYPES)
     assert len(ds_mixed.groups) >= 3
+
+
+def test_abaqus_collapsed_cells_normalized_to_valid_vtk(tmp_path: Path) -> None:
+    deck = "\n".join([
+        "*NODE",
+        "1, 0.0, 0.0, 0.0",
+        "2, 1.0, 0.0, 0.0",
+        "3, 0.0, 1.0, 0.0",
+        "4, 1.0, 1.0, 0.0",
+        "5, 0.0, 0.0, 1.0",
+        "6, 1.0, 0.0, 1.0",
+        "7, 0.0, 1.0, 1.0",
+        "*ELEMENT, TYPE=C3D8R, ELSET=E_WEDGE",
+        "1, 1, 2, 3, 3, 5, 6, 7, 7",
+        "*ELEMENT, TYPE=C3D8, ELSET=E_PYR",
+        "2, 1, 2, 4, 3, 5, 5, 5, 5",
+        "*ELEMENT, TYPE=S4R, ELSET=E_TRI",
+        "3, 5, 6, 7, 7",
+    ])
+    inp_file = tmp_path / "collapsed.inp"
+    inp_file.write_text(deck, encoding="utf-8")
+    ds = read_abaqus_inp(inp_file)
+    summary = ds.timesteps[0].cell_types_summary
+    assert summary.get("VTK_WEDGE") == 1
+    assert summary.get("VTK_PYRAMID") == 1
+    assert summary.get("VTK_TRIANGLE") == 1
+    assert "VTK_HEXAHEDRON" not in summary
+    assert "VTK_QUAD" not in summary
+
+
+def test_abaqus_user_element_u1_and_multiline_cpe8r_rex(tmp_path: Path) -> None:
+    rex_deck = "\n".join([
+        "*USER ELEMENT, NODES=8, TYPE=U1, COORDINATES=2",
+        "1, 2",
+        "*NODE",
+        "1, 0.0D+00, 0.0D+00",
+        "2, 2.0D+00, 0.0D+00",
+        "3, 2.0D+00, 2.0D+00",
+        "4, 0.0D+00, 2.0D+00",
+        "5, 1.0D+00, 0.0D+00",
+        "6, 2.0D+00, 1.0D+00",
+        "7, 1.0D+00, 2.0D+00",
+        "8, 0.0D+00, 1.0D+00",
+        "9, 4.0D+00, 0.0D+00",
+        "10, 4.0D+00, 2.0D+00",
+        "11, 3.0D+00, 0.0D+00",
+        "12, 4.0D+00, 1.0D+00",
+        "13, 3.0D+00, 2.0D+00",
+        "*ELEMENT, TYPE =U1, ELSET=E_USER1",
+        "1, 1, 2, 3, 4, 5, 6, 7, 8",
+        "*ELEMENT, TYPE = U2, ELSET=E_USER2",
+        "2, 2, 9, 10, 3",
+        "*ELEMENT,",
+        " TYPE = CPE8R, ELSET=E_CPE8R",
+        "3, 2, 9, 10, 3, 11, 12, 13, 6",
+        "4, 1, 2, 3, 1, 5, 6, 7, 1",
+        "*MATERIAL, NAME=STEEL",
+        "*ELASTIC",
+        "2.1D+05, 3.0D-01",
+        "*CLOAD",
+        "2, 1, 1.0D+03",
+    ])
+    inp_file = tmp_path / "rex_u1_cpe8r.inp"
+    inp_file.write_text(rex_deck, encoding="utf-8")
+    ds = read_abaqus_inp(inp_file)
+    summary = ds.timesteps[0].cell_types_summary
+    assert sum(summary.values()) == 4
+    assert summary.get("VTK_QUADRATIC_QUAD") == 2
+    assert summary.get("VTK_QUAD") == 1
+    assert summary.get("VTK_TRIANGLE") == 1
+    loads = ds.metadata.get("loadMarkers", [])
+    assert len(loads) == 1 and loads[0]["vector"][0] == 1000.0
+    mats = ds.metadata.get("materials", [])
+    assert mats and mats[0]["E"] == 210000.0
+    assert all("unsupported" not in w.lower() and "skipped" not in w.lower() for w in ds.warnings)
+
+    # Also verify ODB resolver handles U1 with 2D/3D planar parity
+    odb_ns: dict[str, object] = {}
+    prefix_lines = [
+        ln for ln in _ODB_EXTRACT_SCRIPT.split("def main():")[0].splitlines()
+        if "odbAccess" not in ln
+    ]
+    exec("\n".join(prefix_lines), odb_ns)  # noqa: S102
+    resolve_odb = odb_ns["resolve_abq_vtype"]
+    assert callable(resolve_odb)
+    assert resolve_odb("U1", 8, True) == 23
+    assert resolve_odb("U1", 8, False) == 12
+    assert resolve_odb("U1", 4, True) == 9
+    assert resolve_odb("U1", 4, False) == 10
+    assert resolve_odb("CPE8R", 8, True) == 23
