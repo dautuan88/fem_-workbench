@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import test from 'node:test';
 import * as zlib from 'node:zlib';
@@ -1974,7 +1975,7 @@ test('v0.2.4 Zero-Python Abaqus .fil, CalculiX .frd, and 3-tier .odb fallback (S
   assert.throws(() => parseAbaqusFilText('\x00\x01*AAAA*DDDD\x00', 'binary.fil'), /FILE FORMAT, ASCII/);
 
   // 3. Smart 3-tier .odb routing: SSH host injection rejection, SSH + companion always populated, priority ordering
-  const tmpDir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'fwb-odb-tier-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-odb-tier-'));
   try {
     const fakeOdb = path.join(tmpDir, 'job1.odb');
     fs.writeFileSync(fakeOdb, 'fake');
