@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.2] - 2026-12-29
+
+### Fixed (REX: `vscode.Task` Auto-Visualize Race Condition + Full Real-Click Electron VS Code E2E)
+- **Smart Script Runner Auto-Open Race Fix (`src/solvers/smartScriptRunner.ts`)**: Fixed a live Electron VS Code race where `onDidEndTask` could dispose `onDidEndTaskProcess` (or a fast Python script could exit before `executeTask` resolved) and skip automatically opening the generated mesh/result file beside the editor. Matched task identity directly against `e.execution.task === task`, added a 1s grace window before `onDidEndTask` cleanup, and fell back to `vscode.TaskScope.Global` when running standalone scripts without an open workspace.
+- **Real Electron VS Code E2E Expansion (`test/suite/liveVsCodeSuite.js`)**:
+  - **Stage 0**: Cold-opens `import os, gmsh as gm` (`ext.isActive: false → true`), performs a **real CDP mouse click** on the Editor Title Bar `Run FEM Script` button, and verifies the 3D Gmsh mesh renders beside the editor.
+  - **Stage 6d**: Opens a Python script (`run_ansys_vtu_demo.py`), **clicks the Editor Title Bar `Run FEM Script` button via CDP**, runs a real `vscode.Task` that writes `smart_task_result.vtu`, and verifies `SmartScriptRunner` automatically opens `smart_task_result.vtu` in **FEM 3D Viewer beside the editor** (`4 pts · 4 surf · 1 vol`).
+
 ## [0.3.1] - 2026-12-29
 
 ### Fixed (REX: Cold-Start Python Activation, `import gmsh as ...` & Multi-Import Detection)

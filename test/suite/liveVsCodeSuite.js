@@ -309,11 +309,23 @@ exports.run = async () => {
   const wbTarget = await waitForTargets((list) => list.find((t) => t.type === 'page' && t.url.includes('vscode-app')));
   const wbCdp = await createCdpClient(wbTarget.webSocketDebuggerUrl);
 
-  // 0. REX v0.3.1 Cold-Start onLanguage:python Activation + import gmsh as ... CodeLens & Editor Title Button
+  // 0. REX v0.3.1 Cold-Start onLanguage:python Activation + import gmsh as ... CodeLens & Real CDP Click on Editor Title Button
   const wasActiveBeforePy = ext.isActive;
   assert.equal(wasActiveBeforePy, false, 'REX v0.3.1: Extension must start cold (inactive) before opening a .py file');
   const coldPyPath = path.join(OUT_DIR, 'cold_start_gmsh_as.py');
-  fs.writeFileSync(coldPyPath, 'import os, gmsh as gm\ngm.initialize()\n', 'utf8');
+  fs.writeFileSync(
+    coldPyPath,
+    [
+      'import os, gmsh as gm',
+      'gm.initialize()',
+      'gm.model.add("cold_box")',
+      'gm.model.occ.addBox(0, 0, 0, 1, 1, 1)',
+      'gm.model.occ.synchronize()',
+      'gm.model.mesh.generate(3)',
+      '',
+    ].join('\n'),
+    'utf8'
+  );
   const coldPyDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(coldPyPath));
   await vscode.window.showTextDocument(coldPyDoc, { preview: false });
   const activatedByPy = await waitUntil(() => ext.isActive, 8000);
@@ -324,17 +336,38 @@ exports.run = async () => {
     return coldLenses.some((l) => l.command?.command === 'femWorkbench.runFemScript' && /Gmsh/i.test(l.command?.title || ''));
   }, 8000);
   assert.equal(gotColdLens, true, `REX v0.3.1: Expected Gmsh CodeLens on cold-opened import gmsh as gm file, got: ${JSON.stringify(coldLenses)}`);
-  const coldTitleBtnVisible = await waitUntil(
-    () =>
-      wbCdp.evalJs(`(() => {
-        const btns = Array.from(document.querySelectorAll('.editor-actions .action-label, .title.tabs .editor-actions a'));
-        return btns.some((b) => /Run FEM Script/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
-      })()`),
-    8000
-  );
+  let coldTitleBtnRect = null;
+  const coldTitleBtnVisible = await waitUntil(async () => {
+    coldTitleBtnRect = await wbCdp.evalJs(`(() => {
+      const btns = Array.from(document.querySelectorAll('.editor-actions .action-label, .title.tabs .editor-actions a'));
+      const hit = btns.find((b) => /Run FEM Script/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
+      if (!hit) return null;
+      const r = hit.getBoundingClientRect();
+      return r.width > 4 && r.height > 4 ? { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 } : null;
+    })()`);
+    return Boolean(coldTitleBtnRect);
+  }, 8000);
   assert.equal(coldTitleBtnVisible, true, 'REX v0.3.1: Editor Title Bar must render Run FEM Script button on cold-opened import gmsh as gm file');
-  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-  console.log(`[kaizen-stage] 0. coldStartPythonActivation done (wasActiveBeforePy=${wasActiveBeforePy})`);
+  let coldClickOpenedViewer = false;
+  if (hasGmsh) {
+    const preClickIframes = await (async () => {
+      const list = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+      return new Set(list.filter((t) => t.type === 'iframe' && t.url.includes('vscode-webview')).map((t) => t.id));
+    })();
+    await wbCdp.call('Page.bringToFront').catch(() => {});
+    await cdpClickPoint(wbCdp, coldTitleBtnRect.x, coldTitleBtnRect.y);
+    const coldTarget = await waitForTargets((list) =>
+      list.find((t) => t.type === 'iframe' && t.url.includes('vscode-webview') && !preClickIframes.has(t.id))
+    );
+    const coldGmshCdp = await createCdpClient(coldTarget.webSocketDebuggerUrl, 'active-frame');
+    await waitForViewerReady(coldGmshCdp, 'cold_start_gmsh_as.py', 25000);
+    const coldStats = await coldGmshCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+    assert.ok(!coldStats.includes('0 vol') && /vol/.test(coldStats), `Real CDP click on Run FEM Script button must render 3D Gmsh mesh, got: ${coldStats}`);
+    coldGmshCdp.ws.close();
+    coldClickOpenedViewer = true;
+  }
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  console.log(`[kaizen-stage] 0. coldStartPythonActivation done (wasActiveBeforePy=${wasActiveBeforePy}, coldClickOpenedViewer=${coldClickOpenedViewer})`);
 
   await ext.activate();
   if (EXPECTED_VERSION) {
@@ -385,6 +418,7 @@ exports.run = async () => {
         activatedByPy,
         coldLensTitle: coldLenses[0]?.command?.title || '',
         coldTitleBtnVisible,
+        coldClickOpenedViewer,
       },
     },
   };
@@ -1513,6 +1547,93 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       smartCdp.ws.close();
     }
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+    // 6d) Real vscode.Task -> snapshotFemOutputDir diff -> Auto-Open newly generated .vtu beside editor via real CDP button click
+    const taskDir = path.join(fDir, 'smart_task_run');
+    fs.mkdirSync(taskDir, { recursive: true });
+    const ansysTaskPy = path.join(taskDir, 'run_ansys_vtu_demo.py');
+    const vtuOutPath = path.join(taskDir, 'smart_task_result.vtu');
+    if (fs.existsSync(vtuOutPath)) fs.unlinkSync(vtuOutPath);
+    fs.writeFileSync(
+      ansysTaskPy,
+      [
+        'try:',
+        '    from ansys.dpf import core as dpf',
+        'except ImportError:',
+        '    dpf = None',
+        'vtu = """<?xml version="1.0"?>',
+        '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">',
+        '  <UnstructuredGrid>',
+        '    <Piece NumberOfPoints="4" NumberOfCells="1">',
+        '      <PointData Scalars="VonMises">',
+        '        <DataArray type="Float32" Name="VonMises" format="ascii">10 20 30 40</DataArray>',
+        '      </PointData>',
+        '      <Points>',
+        '        <DataArray type="Float32" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 0 1 0 0 0 1</DataArray>',
+        '      </Points>',
+        '      <Cells>',
+        '        <DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3</DataArray>',
+        '        <DataArray type="Int32" Name="offsets" format="ascii">4</DataArray>',
+        '        <DataArray type="UInt8" Name="types" format="ascii">10</DataArray>',
+        '      </Cells>',
+        '    </Piece>',
+        '  </UnstructuredGrid>',
+        '</VTKFile>"""',
+        'with open("smart_task_result.vtu", "w", encoding="utf-8") as f:',
+        '    f.write(vtu)',
+        'print("SMART_TASK_WROTE_VTU")',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const taskPyDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(ansysTaskPy));
+    await vscode.window.showTextDocument(taskPyDoc, { preview: false });
+    const taskLenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', taskPyDoc.uri);
+    assert.ok(
+      Array.isArray(taskLenses) && taskLenses.some((l) => /Run ANSYS Script & Visualize/i.test(l.command?.title || '')),
+      `Expected ANSYS CodeLens on run_ansys_vtu_demo.py, got: ${JSON.stringify(taskLenses)}`
+    );
+    let taskBtnRect = null;
+    const taskBtnVis = await waitUntil(async () => {
+      taskBtnRect = await wbCdp.evalJs(`(() => {
+        const btns = Array.from(document.querySelectorAll('.editor-actions .action-label, .title.tabs .editor-actions a'));
+        const hit = btns.find((b) => /Run FEM Script/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
+        if (!hit) return null;
+        const r = hit.getBoundingClientRect();
+        return r.width > 4 && r.height > 4 ? { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 } : null;
+      })()`);
+      return Boolean(taskBtnRect);
+    }, 8000);
+    assert.equal(taskBtnVis, true, 'Expected Run FEM Script Editor Title Bar button on run_ansys_vtu_demo.py');
+    const preTaskIframes = await listIframeIds();
+    const cfgTaskAuto = vscode.workspace.getConfiguration('femWorkbench');
+    const prevAutoOpen = cfgTaskAuto.get('autoOpenResults', true);
+    await cfgTaskAuto.update('autoOpenResults', true, vscode.ConfigurationTarget.Global);
+    let taskViewerTarget = null;
+    try {
+      await wbCdp.call('Page.bringToFront').catch(() => {});
+      await cdpClickPoint(wbCdp, taskBtnRect.x, taskBtnRect.y);
+      taskViewerTarget = await waitForTargets(
+        (list) => list.find((t) => t.type === 'iframe' && t.url.includes('vscode-webview') && !preTaskIframes.has(t.id)),
+        25000
+      );
+    } catch (err) {
+      const diagNotifs = await wbCdp.evalJs(`Array.from(document.querySelectorAll('.notifications-list-container .notification-list-item-message')).map(el => el.textContent?.trim())`);
+      const vtuExists = fs.existsSync(vtuOutPath);
+      const dirFiles = fs.readdirSync(taskDir);
+      const cfgAutoOpen = vscode.workspace.getConfiguration('femWorkbench').get('autoOpenResults');
+      const cfgOpMode = vscode.workspace.getConfiguration('femWorkbench').get('operatingMode');
+      throw new Error(`Stage 6d timeout: vtuExists=${vtuExists} dirFiles=${JSON.stringify(dirFiles)} autoOpen=${cfgAutoOpen} opMode=${cfgOpMode} notifs=${JSON.stringify(diagNotifs)} orig=${err}`);
+    } finally {
+      await cfgTaskAuto.update('autoOpenResults', prevAutoOpen, vscode.ConfigurationTarget.Global);
+    }
+    const taskViewerCdp = await createCdpClient(taskViewerTarget.webSocketDebuggerUrl, 'active-frame');
+    await waitForViewerReady(taskViewerCdp, 'smart_task_result.vtu', 20000);
+    const taskViewerStats = await taskViewerCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+    assert.ok(taskViewerStats.includes('4 pts') && taskViewerStats.includes('1 vol'), `Expected auto-opened smart_task_result.vtu (4 pts, 1 vol), got: ${taskViewerStats}`);
+    taskViewerCdp.ws.close();
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    console.log(`[kaizen-stage] 6d. smartTaskAutoVisualize done (${taskViewerStats})`);
 
     // 7) Live setting toggle: femWorkbench.subdivideQuadraticElements (C3D10/TET10 curved tetrahedron: 4 surf -> 16 surf)
     const tet10Path = path.join(fDir, 'live_curved_tet10.inp');

@@ -151,9 +151,12 @@ export class SmartScriptRunner {
     const shellExec = new vscode.ShellExecution(execSpec.executable, execSpec.args, {
       cwd: scriptDir,
     });
+    const taskScope =
+      vscode.workspace.getWorkspaceFolder(targetUri) ??
+      (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
     const task = new vscode.Task(
-      { type: 'fem-workbench', scriptKind: det.kind },
-      vscode.workspace.getWorkspaceFolder(targetUri) ?? vscode.TaskScope.Workspace,
+      { type: 'femWorkbench', solver: det.kind, script: targetUri.fsPath },
+      taskScope,
       `${det.label}: ${scriptName}`,
       'FEM Workbench',
       shellExec
@@ -164,18 +167,26 @@ export class SmartScriptRunner {
       clear: false,
     };
 
-    // Attach completion listeners BEFORE executeTask to avoid fast-exit races and task-end leaks
+    // Attach completion listeners BEFORE executeTask; match by `task` identity (never wait for `execution`
+    // assignment) and keep a 1s grace window in onDidEndTask so it never disposes procSub before procSub fires.
     let execution: vscode.TaskExecution | undefined;
     let settled = false;
+    let endGraceTimer: ReturnType<typeof setTimeout> | undefined;
+    const isOurExecution = (ex: vscode.TaskExecution): boolean =>
+      ex.task === task || (Boolean(execution) && ex === execution);
     const cleanup = () => {
       if (settled) return;
       settled = true;
+      if (endGraceTimer) {
+        clearTimeout(endGraceTimer);
+        endGraceTimer = undefined;
+      }
       procSub.dispose();
       taskSub.dispose();
     };
 
     const procSub = vscode.tasks.onDidEndTaskProcess(async (e) => {
-      if (!execution || e.execution !== execution) return;
+      if (!isOurExecution(e.execution)) return;
       cleanup();
 
       if (e.exitCode !== 0) {
@@ -202,9 +213,8 @@ export class SmartScriptRunner {
     });
 
     const taskSub = vscode.tasks.onDidEndTask((e) => {
-      if (execution && e.execution === execution) {
-        cleanup();
-      }
+      if (!isOurExecution(e.execution) || settled || endGraceTimer) return;
+      endGraceTimer = setTimeout(cleanup, 1000);
     });
 
     try {
