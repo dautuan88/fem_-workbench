@@ -336,13 +336,16 @@ export function activate(context: vscode.ExtensionContext): void {
           ? path.basename(targetUri.fsPath)
           : 'model.odb';
       const cmdHint = `abaqus python odb_to_vtu.py "${odbName}"`;
-      const choice = await vscode.window.showInformationMessage(
-        `Created standalone odb_to_vtu.py (zero dependencies, runs headless without Abaqus GUI license). Run on any machine with Abaqus: ${cmdHint}`,
-        'Copy Command'
-      );
-      if (choice === 'Copy Command') {
-        await vscode.env.clipboard.writeText(cmdHint);
-      }
+      void vscode.window
+        .showInformationMessage(
+          `Created standalone odb_to_vtu.py (zero dependencies, runs headless without Abaqus GUI license). Run on any machine with Abaqus: ${cmdHint}`,
+          'Copy Command'
+        )
+        .then((choice) => {
+          if (choice === 'Copy Command') {
+            void vscode.env.clipboard.writeText(cmdHint);
+          }
+        });
     }),
 
     vscode.commands.registerCommand('femWorkbench.inspectNpz', async (arg?: unknown) => {

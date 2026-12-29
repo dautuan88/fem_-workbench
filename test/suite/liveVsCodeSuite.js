@@ -1171,6 +1171,185 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     summary.stages.rex019Checks = { stepTabVis, igesTabVis, convStats };
   }
 
+  // 8b. v0.2.6 Zero-Blindspot Live Format & Command Coverage (.fil, .frd, .msh, .xdmf, .vtp, .vtk, .odb default + binary-.fil fallthrough, exportOdbToVtuScript)
+  {
+    console.log('[kaizen-stage] 8b. v0.2.6 all-formats live coverage starting');
+    const fDir = path.join(WS_DIR, 'v026_formats');
+    fs.mkdirSync(fDir, { recursive: true });
+
+    const fmtI = (v) => {
+      const s = String(v);
+      return `I${String(s.length).padStart(2, ' ')}${s}`;
+    };
+    const fmtD = (v) => `D${v.toExponential(15).replace('e', 'D').padStart(22, ' ')}`;
+    const fmtA = (s) => `A${s.padEnd(8, ' ').slice(0, 8)}`;
+
+    // 1) Abaqus ASCII .fil
+    const filPath = path.join(fDir, 'live_tet.fil');
+    fs.writeFileSync(
+      filPath,
+      [
+        `*${fmtI(6)}${fmtI(1901)}${fmtI(1)}${fmtD(0)}${fmtD(0)}${fmtD(0)}`,
+        `*${fmtI(6)}${fmtI(1901)}${fmtI(2)}${fmtD(1)}${fmtD(0)}${fmtD(0)}`,
+        `*${fmtI(6)}${fmtI(1901)}${fmtI(3)}${fmtD(0)}${fmtD(1)}${fmtD(0)}`,
+        `*${fmtI(6)}${fmtI(1901)}${fmtI(4)}${fmtD(0)}${fmtD(0)}${fmtD(1)}`,
+        `*${fmtI(8)}${fmtI(1900)}${fmtI(1)}${fmtA('C3D4')}${fmtI(1)}${fmtI(2)}${fmtI(3)}${fmtI(4)}`,
+        `*${fmtI(4)}${fmtI(2000)}${fmtD(1.0)}${fmtD(1.0)}`,
+        `*${fmtI(3)}${fmtI(1)}${fmtI(1)}`,
+        `*${fmtI(8)}${fmtI(11)}${fmtD(100)}${fmtD(0)}${fmtD(0)}${fmtD(0)}${fmtD(0)}${fmtD(0)}`,
+      ].join('\n'),
+      'utf8'
+    );
+
+    // 2) CalculiX .frd
+    const frdPath = path.join(fDir, 'live_cube.frd');
+    fs.writeFileSync(
+      frdPath,
+      [
+        '    1CUNIT_CUBE',
+        '    2C                  8                                     1',
+        ' -1         1 0.00000E+00 0.00000E+00 0.00000E+00',
+        ' -1         2 1.00000E+00 0.00000E+00 0.00000E+00',
+        ' -1         3 1.00000E+00 1.00000E+00 0.00000E+00',
+        ' -1         4 0.00000E+00 1.00000E+00 0.00000E+00',
+        ' -1         5 0.00000E+00 0.00000E+00 1.00000E+00',
+        ' -1         6 1.00000E+00 0.00000E+00 1.00000E+00',
+        ' -1         7 1.00000E+00 1.00000E+00 1.00000E+00',
+        ' -1         8 0.00000E+00 1.00000E+00 1.00000E+00',
+        ' -3',
+        '    3C                  1                                     1',
+        ' -1         1    1    0    0',
+        ' -2         1         2         3         4         5         6         7         8',
+        ' -3',
+        '  100CL  101 1.00000E+00          8                     0    1           1',
+        ' -4  STRESS      6    1',
+        ' -5  SXX         1    4    1    1',
+        ' -5  SYY         1    4    2    2',
+        ' -5  SZZ         1    4    3    3',
+        ' -5  SXY         1    4    1    2',
+        ' -5  SYZ         1    4    2    3',
+        ' -5  SZX         1    4    3    1',
+        ' -1         1 1.00000E+02 0.00000E+00 0.00000E+00 0.00000E+00 0.00000E+00 0.00000E+00',
+        ' -3',
+        ' 9999',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // 3) Gmsh .msh (v4.1 ASCII)
+    const mshPath = path.join(fDir, 'live_tet.msh');
+    fs.writeFileSync(
+      mshPath,
+      [
+        '$MeshFormat',
+        '4.1 0 8',
+        '$EndMeshFormat',
+        '$Nodes',
+        '1 4 1 4',
+        '3 1 0 4',
+        '1',
+        '2',
+        '3',
+        '4',
+        '0 0 0',
+        '1 0 0',
+        '0 1 0',
+        '0 0 1',
+        '$EndNodes',
+        '$Elements',
+        '1 1 1 1',
+        '3 1 4 1',
+        '1 1 2 3 4',
+        '$EndElements',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // 4) XDMF .xdmf (inline XML)
+    const xdmfPath = path.join(fDir, 'live_tet.xdmf');
+    fs.writeFileSync(
+      xdmfPath,
+      [
+        '<?xml version="1.0"?>',
+        '<Xdmf Version="3.0"><Domain><Grid Name="Tet" GridType="Uniform">',
+        '  <Topology TopologyType="Tetrahedron" NumberOfElements="1">',
+        '    <DataItem Dimensions="1 4" NumberType="Int" Format="XML">0 1 2 3</DataItem>',
+        '  </Topology>',
+        '  <Geometry GeometryType="XYZ">',
+        '    <DataItem Dimensions="4 3" NumberType="Float" Format="XML">0 0 0 1 0 0 0 1 0 0 0 1</DataItem>',
+        '  </Geometry>',
+        '  <Attribute Name="Temp" AttributeType="Scalar" Center="Node">',
+        '    <DataItem Dimensions="4" NumberType="Float" Format="XML">300 350 400 450</DataItem>',
+        '  </Attribute>',
+        '</Grid></Domain></Xdmf>',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // 5) .odb default click + binary .fil skip -> .inp fallthrough
+    const odbPath = path.join(fDir, 'live_plate.odb');
+    fs.writeFileSync(odbPath, Buffer.from('proprietary_odb_bytes'));
+    fs.writeFileSync(path.join(fDir, 'live_plate.fil'), Buffer.from([0, 0, 0, 8, 42, 66, 73, 78, 0]));
+    fs.writeFileSync(
+      path.join(fDir, 'live_plate.inp'),
+      '*NODE\n1, 0, 0, 0\n2, 1, 0, 0\n3, 1, 1, 0\n4, 0, 1, 0\n*ELEMENT, TYPE=S4\n1, 1, 2, 3, 4\n',
+      'utf8'
+    );
+
+    const openAndCheck = async (filePath, expectedTitle, expectedStatsSub, expectedField = null) => {
+      const pIds = await listIframeIds();
+      const cdp = await openNewWebviewTarget(pIds, () =>
+        vscode.commands.executeCommand('vscode.open', vscode.Uri.file(filePath))
+      );
+      await waitForViewerReady(cdp, expectedTitle, 20000);
+      const stats = await cdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+      assert.ok(stats.includes(expectedStatsSub), `Expected '${expectedStatsSub}' for ${path.basename(filePath)}, got: ${stats}`);
+      if (expectedField) {
+        const fields = await cdp.evalJs(`Array.from(document.getElementById('sel-field')?.options || []).map(o => o.value)`);
+        assert.ok(fields.includes(expectedField), `Expected field '${expectedField}' for ${path.basename(filePath)}, got: ${JSON.stringify(fields)}`);
+      }
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      cdp.ws.close();
+      return stats;
+    };
+
+    const filStats = await openAndCheck(filPath, 'live_tet.fil', '4 surf · 1 vol', 'S_VonMises');
+    console.log('[kaizen-stage] 8b1. .fil ok:', filStats);
+    const frdStats = await openAndCheck(frdPath, 'live_cube.frd', '6 surf · 1 vol', 'STRESS_VonMises');
+    console.log('[kaizen-stage] 8b2. .frd ok:', frdStats);
+    const mshStats = await openAndCheck(mshPath, 'live_tet.msh', '4 surf · 1 vol');
+    console.log('[kaizen-stage] 8b3. .msh ok:', mshStats);
+    const xdmfStats = await openAndCheck(xdmfPath, 'live_tet.xdmf', '4 surf · 1 vol', 'Temp');
+    console.log('[kaizen-stage] 8b4. .xdmf ok:', xdmfStats);
+    const vtpStats = await openAndCheck(path.join(WS_DIR, 'pressure_vessel.vtp'), 'pressure_vessel.vtp', '512 surf');
+    console.log('[kaizen-stage] 8b5. .vtp ok:', vtpStats);
+    const vtkStats = await openAndCheck(path.join(WS_DIR, 'modal_plate.vtk'), 'modal_plate.vtk', '96 surf');
+    console.log('[kaizen-stage] 8b6. .vtk ok:', vtkStats);
+    // Open .odb directly via default vscode.open: must skip binary live_plate.fil and load live_plate.inp!
+    const odbFallbackStats = await openAndCheck(odbPath, 'live_plate', '1 surf · 0 vol');
+    console.log('[kaizen-stage] 8b7. .odb default+fallback ok:', odbFallbackStats);
+
+    // 6) Live command: femWorkbench.exportOdbToVtuScript
+    await vscode.commands.executeCommand('femWorkbench.exportOdbToVtuScript', vscode.Uri.file(odbPath));
+    const genScriptPath = path.join(fDir, 'odb_to_vtu.py');
+    assert.equal(fs.existsSync(genScriptPath), true, 'Expected exportOdbToVtuScript to create odb_to_vtu.py');
+    const genScriptText = fs.readFileSync(genScriptPath, 'utf8');
+    assert.ok(genScriptText.includes('from odbAccess import openOdb') && genScriptText.includes('_xml_attr'));
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+    summary.stages.v026AllFormatsLive = {
+      filStats,
+      frdStats,
+      mshStats,
+      xdmfStats,
+      vtpStats,
+      vtkStats,
+      odbFallbackStats,
+      exportOdbToVtuScriptOk: true,
+    };
+    console.log('[kaizen-stage] 8b. v0.2.6 all-formats live coverage done');
+  }
+
   // 9. Remaining Untested VS Code Commands
   console.log('[kaizen-stage] 9. remaining commands starting');
   await vscode.commands.executeCommand('femWorkbench.createProjectManifest');

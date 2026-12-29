@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.6] - 2026-12-29
+
+### Verified & Hardened (100% Live VS Code E2E Format & Command Coverage — Kaizen Phase 1)
+- **Zero-Blindspot Live VS Code E2E (`test/suite/liveVsCodeSuite.js`, Stage 8b)**: Expanded the real host VS Code E2E gate to live-open and verify every remaining format via default `vscode.open` click-to-open:
+  - Abaqus ASCII `.fil` (`S_VonMises`), CalculiX `.frd` (`STRESS_VonMises`), Gmsh `.msh` (v4.1), XDMF `.xdmf` (`Temp`), VTK PolyData `.vtp`, Legacy `.vtk`.
+  - Direct `vscode.open` on Abaqus `.odb` (verifying `priority: "default"` + automatic skip of default binary `.fil` → `.inp` fallthrough).
+  - Live execution of `femWorkbench.exportOdbToVtuScript` verifying `odb_to_vtu.py` creation on disk.
+
 ## [0.2.5] - 2026-12-29
 
 ### Fixed & Added (Direct `.odb` Click-to-Open, Resilient Multi-Companion Fallback & Standalone `odb_to_vtu.py` Converter)
