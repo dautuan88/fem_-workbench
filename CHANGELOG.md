@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.8] - 2026-12-29
+
+### Added (Quadratic Curved Surface Subdivision + 4x Ultra-HD PNG & Technical CSV Report Export — Kaizen Phase 3)
+- **Optional Quadratic Curved Surface Subdivision (`femWorkbench.subdivideQuadraticElements`, `src/parsers/vtkParser.ts`, `python/fem_workbench_core/surface.py`)**:
+  - Subdivides exterior faces of 2nd-order curved elements (`TRIA6 (22)`, `QUAD8 (23)`, `QUAD9 (28)`, `TET10/C3D10 (24)`, `HEX20/C3D20 (25)`) using their existing mid-edge nodes (zero new vertices, exact C0 watertight continuity, full TS + Python parity).
+- **4x Ultra-HD Report PNG & Technical CSV Summary Report (`src/webview/charts.ts`, `src/webview/caeHelpers.ts`, `src/webview/index.ts`)**:
+  - Added **Report 4x Ultra-HD (White BG + Legend)** (capped safely at 4096px max dimension with proportionally scaled engineering legend card).
+  - Added **Export Technical Report (CSV)** exporting structured RFC-4180 engineering summary tables (model metadata, mesh/element type breakdown, and per-field `Min`, `Max`, `MagMin`, `MagMax`, `Mean`, `StdDev`, `P95`).
+
 ## [0.2.7] - 2026-12-29
 
 ### Added (Abaqus `.inp` + `.dat` ASCII Results Pairing — Kaizen Phase 2)

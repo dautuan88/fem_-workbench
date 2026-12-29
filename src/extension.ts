@@ -63,7 +63,11 @@ export function activate(context: vscode.ExtensionContext): void {
     pythonBridge,
     onboarding,
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('femWorkbench.pythonPath') || e.affectsConfiguration('femWorkbench.abaqusPath')) {
+      if (
+        e.affectsConfiguration('femWorkbench.pythonPath') ||
+        e.affectsConfiguration('femWorkbench.abaqusPath') ||
+        e.affectsConfiguration('femWorkbench.subdivideQuadraticElements')
+      ) {
         pythonBridge.invalidatePythonCache();
       }
     }),

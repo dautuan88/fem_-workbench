@@ -16,13 +16,13 @@ from .schema import FemDataset
 from .surface import slice_volumetric_dataset
 
 MAX_CACHED_DATASETS = 2
-_DATASET_CACHE: OrderedDict[tuple[str, int, int, bool], FemDataset] = OrderedDict()
+_DATASET_CACHE: OrderedDict[tuple[str, int, int, bool, bool], FemDataset] = OrderedDict()
 
 
-def _load_cached(file_path: str, include_volume: bool) -> FemDataset:
+def _load_cached(file_path: str, include_volume: bool, subdivide_quadratic: bool = False) -> FemDataset:
     p = Path(file_path).resolve()
     st = p.stat()
-    key = (str(p), int(st.st_mtime_ns), int(st.st_size), include_volume)
+    key = (str(p), int(st.st_mtime_ns), int(st.st_size), include_volume, subdivide_quadratic)
     cached = _DATASET_CACHE.get(key)
     if cached is not None:
         _DATASET_CACHE.move_to_end(key)
@@ -30,12 +30,20 @@ def _load_cached(file_path: str, include_volume: bool) -> FemDataset:
 
     # Reuse matching cached volumetric dataset if load(include_volume=False) arrives after slice
     if not include_volume:
-        vol_key = (str(p), int(st.st_mtime_ns), int(st.st_size), True)
+        vol_key = (str(p), int(st.st_mtime_ns), int(st.st_size), True, subdivide_quadratic)
         if vol_key in _DATASET_CACHE:
             _DATASET_CACHE.move_to_end(vol_key)
             return _DATASET_CACHE[vol_key]
 
-    ds = load_fem_dataset(p, include_volume=include_volume)
+    prev_env = os.environ.get("FEM_SUBDIVIDE_QUADRATIC")
+    os.environ["FEM_SUBDIVIDE_QUADRATIC"] = "1" if subdivide_quadratic else "0"
+    try:
+        ds = load_fem_dataset(p, include_volume=include_volume)
+    finally:
+        if prev_env is None:
+            os.environ.pop("FEM_SUBDIVIDE_QUADRATIC", None)
+        else:
+            os.environ["FEM_SUBDIVIDE_QUADRATIC"] = prev_env
     _DATASET_CACHE[key] = ds
     while len(_DATASET_CACHE) > MAX_CACHED_DATASETS:
         _DATASET_CACHE.popitem(last=False)
@@ -45,16 +53,21 @@ def _load_cached(file_path: str, include_volume: bool) -> FemDataset:
 def handle_request(req: dict[str, Any]) -> dict[str, Any]:
     req_id = req.get("id", "")
     cmd = req.get("cmd", "")
+    subdiv = bool(
+        req["subdivideQuadratic"]
+        if "subdivideQuadratic" in req
+        else (os.environ.get("FEM_SUBDIVIDE_QUADRATIC", "").strip() == "1")
+    )
     if cmd == "ping":
         return {"id": req_id, "ok": True, "pid": os.getpid(), "cached": len(_DATASET_CACHE)}
 
     if cmd == "load":
-        ds = _load_cached(str(req["inputPath"]), include_volume=False)
+        ds = _load_cached(str(req["inputPath"]), include_volume=False, subdivide_quadratic=subdiv)
         out_path = export_fwb_payload(ds, str(req["outPath"]), compress=str(req.get("compress", "never")))
         return {"id": req_id, "ok": True, "payloadPath": str(out_path), "warnings": ds.warnings}
 
     if cmd == "slice":
-        ds = _load_cached(str(req["inputPath"]), include_volume=True)
+        ds = _load_cached(str(req["inputPath"]), include_volume=True, subdivide_quadratic=subdiv)
         origin = tuple(float(v) for v in req["origin"])
         normal = tuple(float(v) for v in req["normal"])
         sliced = slice_volumetric_dataset(

@@ -234,6 +234,7 @@ export class PythonBridge implements vscode.Disposable {
       PYTHONIOENCODING: 'utf-8',
       ...(abaqusPath ? { FEM_ABAQUS_PATH: abaqusPath } : {}),
       ...(abaqusSshHost ? { FEM_ABAQUS_SSH_HOST: abaqusSshHost, FEM_ABAQUS_SSH_CMD: abaqusSshCommand } : {}),
+      FEM_SUBDIVIDE_QUADRATIC: cfg.get<boolean>('subdivideQuadraticElements', false) ? '1' : '0',
     };
   }
 
@@ -373,6 +374,10 @@ export class PythonBridge implements vscode.Disposable {
       const py = await this.resolvePythonPath();
       const proc = this.ensureWorker(py);
       const id = crypto.randomUUID();
+      const subdivideQuadratic = vscode.workspace
+        .getConfiguration('femWorkbench')
+        .get<boolean>('subdivideQuadraticElements', false);
+      const fullPayload = { subdivideQuadratic, ...payload, id };
       return new Promise<WorkerResponse>((resolve, reject) => {
         const sub = token?.onCancellationRequested(() => {
           if (this.workerPending.delete(id)) {
@@ -399,7 +404,7 @@ export class PythonBridge implements vscode.Disposable {
             reject(e);
           },
         });
-        const line = JSON.stringify({ ...payload, id }) + '\n';
+        const line = JSON.stringify(fullPayload) + '\n';
         proc.stdin?.write(line, 'utf8', (err) => {
           if (err && this.workerPending.delete(id)) {
             clearTimeout(timer);

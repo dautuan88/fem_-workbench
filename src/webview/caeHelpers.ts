@@ -883,3 +883,140 @@ export function mapPolyDataCellToPolyIndex(rawCellId: number, numVerts: number, 
   return rawCellId >= polyOffset ? rawCellId - polyOffset : -1;
 }
 
+export interface TechnicalReportFieldInput {
+  name: string;
+  association: string;
+  provenance?: string;
+  numComponents: number;
+  componentNames?: string[];
+  data: Float32Array;
+}
+
+export interface TechnicalReportInput {
+  fileName: string;
+  format: string;
+  solverHint: string;
+  timestepLabel: string;
+  numPoints: number;
+  numSurfaceCells: number;
+  numVolumeCells: number;
+  groupsCount: number;
+  bcCount: number;
+  loadCount: number;
+  cellTypesSummary: Record<string, number>;
+  fields: TechnicalReportFieldInput[];
+}
+
+function csvCell(val: string | number): string {
+  if (typeof val === 'number') return String(val);
+  let s = String(val);
+  // Neutralize CSV/Excel formula injection (=, +, @, tab, CR, or non-numeric leading '-')
+  if (/^[=+@\t\r]/.test(s) || (s.startsWith('-') && !/^-\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(s))) {
+    s = `'${s}`;
+  }
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Build an engineering summary CSV report (metadata, element breakdown, and per-field Min/Max/Mean/StdDev/P95). */
+export function buildTechnicalReportCsv(input: TechnicalReportInput): string {
+  const rows: string[] = [];
+  rows.push('Section,Key,Value');
+  rows.push(`Metadata,File,${csvCell(input.fileName)}`);
+  rows.push(`Metadata,Format,${csvCell(input.format)}`);
+  rows.push(`Metadata,Solver,${csvCell(input.solverHint)}`);
+  rows.push(`Metadata,Timestep,${csvCell(input.timestepLabel)}`);
+  rows.push(`Mesh,Points,${input.numPoints}`);
+  rows.push(`Mesh,SurfaceCells,${input.numSurfaceCells}`);
+  rows.push(`Mesh,VolumeCells,${input.numVolumeCells}`);
+  rows.push(`Mesh,Groups,${input.groupsCount}`);
+  rows.push(`Mesh,BoundaryConditions,${input.bcCount}`);
+  rows.push(`Mesh,Loads,${input.loadCount}`);
+  for (const [ctype, count] of Object.entries(input.cellTypesSummary).sort((a, b) => a[0].localeCompare(b[0]))) {
+    rows.push(`ElementTypes,${csvCell(ctype)},${count}`);
+  }
+
+  rows.push('');
+  rows.push('Field,Association,Provenance,Components,Min,Max,MagMin,MagMax,Mean,StdDev,P95');
+  for (const f of input.fields) {
+    const nc = Math.max(1, f.numComponents);
+    const nTuples = Math.floor(f.data.length / nc);
+    if (nTuples === 0) {
+      rows.push([csvCell(f.name), csvCell(f.association), csvCell(f.provenance ?? 'raw'), nc, '', '', '', '', '', '', ''].join(','));
+      continue;
+    }
+
+    let cMin = Infinity;
+    let cMax = -Infinity;
+    let mMin = Infinity;
+    let mMax = -Infinity;
+    // Welford's online algorithm avoids catastrophic cancellation on large DC offsets
+    let mean = 0;
+    let m2 = 0;
+    const mags = new Float64Array(nTuples);
+    let finiteCount = 0;
+
+    for (let i = 0; i < nTuples; i++) {
+      let val: number;
+      if (nc === 1) {
+        val = f.data[i];
+        if (!Number.isFinite(val)) continue;
+        if (val < cMin) cMin = val;
+        if (val > cMax) cMax = val;
+      } else {
+        let sq = 0;
+        let tMin = Infinity;
+        let tMax = -Infinity;
+        let ok = true;
+        for (let c = 0; c < nc; c++) {
+          const v = f.data[i * nc + c];
+          if (!Number.isFinite(v)) {
+            ok = false;
+            break;
+          }
+          if (v < tMin) tMin = v;
+          if (v > tMax) tMax = v;
+          sq += v * v;
+        }
+        if (!ok) continue;
+        if (tMin < cMin) cMin = tMin;
+        if (tMax > cMax) cMax = tMax;
+        val = Math.sqrt(sq);
+      }
+      if (val < mMin) mMin = val;
+      if (val > mMax) mMax = val;
+      mags[finiteCount] = val;
+      finiteCount++;
+      const delta = val - mean;
+      mean += delta / finiteCount;
+      m2 += delta * (val - mean);
+    }
+
+    if (finiteCount === 0) {
+      rows.push([csvCell(f.name), csvCell(f.association), csvCell(f.provenance ?? 'raw'), nc, '', '', '', '', '', '', ''].join(','));
+      continue;
+    }
+    const variance = Math.max(0, m2 / finiteCount);
+    const stdDev = Math.sqrt(variance);
+    const sorted = mags.subarray(0, finiteCount).sort();
+    const p95Idx = Math.min(finiteCount - 1, Math.floor(0.95 * (finiteCount - 1)));
+    const p95 = sorted[p95Idx];
+
+    rows.push(
+      [
+        csvCell(f.name),
+        csvCell(f.association),
+        csvCell(f.provenance ?? 'raw'),
+        nc,
+        cMin.toPrecision(7),
+        cMax.toPrecision(7),
+        mMin.toPrecision(7),
+        mMax.toPrecision(7),
+        mean.toPrecision(7),
+        stdDev.toPrecision(7),
+        p95.toPrecision(7),
+      ].join(',')
+    );
+  }
+  return rows.join('\n') + '\n';
+}
+

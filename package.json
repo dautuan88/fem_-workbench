@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -564,6 +564,11 @@
           "type": "string",
           "default": "abaqus",
           "description": "Abaqus CLI command invoked on the remote SSH host (femWorkbench.abaqusSshHost) for .odb extraction."
+        },
+        "femWorkbench.subdivideQuadraticElements": {
+          "type": "boolean",
+          "default": false,
+          "description": "Subdivide exterior 2nd-order curved element faces (TRIA6, QUAD8, QUAD9, TET10/C3D10, HEX20/C3D20) using their mid-edge nodes for smooth curved surface rendering."
         }
       }
     }

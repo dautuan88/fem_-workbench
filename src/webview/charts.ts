@@ -36,7 +36,9 @@ export function buildWebviewShellHtml(): string {
               <div id="screenshot-menu" class="fw-menu-list hidden">
                 <button id="btn-shot-1x" class="fw-btn">Capture Current View (PNG)</button>
                 <button id="btn-shot-report" class="fw-btn">Report 2x (White BG + Legend)</button>
+                <button id="btn-shot-4x" class="fw-btn">Report 4x Ultra-HD (White BG + Legend)</button>
                 <button id="btn-shot-alpha" class="fw-btn">Report 2x (Transparent BG)</button>
+                <button id="btn-export-report-csv" class="fw-btn">Export Technical Report (CSV)</button>
               </div>
             </div>
             <button id="btn-reset-cam" class="fw-btn" title="Fit / Reset Camera [F / R]">Reset View</button>

@@ -655,3 +655,66 @@ def test_v027_abaqus_inp_dat_pairing_and_odb_fallthrough(tmp_path: Path, monkeyp
     ds_odb = read_abaqus_odb(odb_file)
     assert "S_VonMises" in ds_odb.timesteps[0].fields
     assert abs(float(ds_odb.timesteps[0].fields["S_VonMises"].data[0]) - 150.0) < 1e-3
+
+
+def test_v028_quadratic_curved_surface_subdivision() -> None:
+    """Verify TRIA6/QUAD8/QUAD9/TET10/HEX20 exterior faces subdivide cleanly using existing mid-edge nodes."""
+    from fem_workbench_core.surface import extract_surface_and_wireframe_flat
+
+    conn2d = np.array(
+        [0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        dtype=np.uint32,
+    )
+    off2d = np.array([6, 14, 23], dtype=np.int64)
+    typ2d = np.array([22, 23, 28], dtype=np.int32)
+    _, _, _, _, _, n_lin = extract_surface_and_wireframe_flat(conn2d, off2d, typ2d, subdivide_quadratic=False)
+    assert n_lin == 3
+    _, _, smap, _, _, n_sub = extract_surface_and_wireframe_flat(conn2d, off2d, typ2d, subdivide_quadratic=True)
+    assert n_sub == 13  # 4 + 5 + 4
+    assert list(smap).count(0) == 4 and list(smap).count(1) == 5 and list(smap).count(2) == 4
+
+    conn_tet10 = np.arange(10, dtype=np.uint32)
+    _, _, _, _, _, n_tet = extract_surface_and_wireframe_flat(
+        conn_tet10, np.array([10], dtype=np.int64), np.array([24], dtype=np.int32), subdivide_quadratic=True
+    )
+    assert n_tet == 16  # 4 faces x 4 sub-tris
+
+    conn_hex20 = np.arange(20, dtype=np.uint32)
+    _, _, _, _, _, n_hex = extract_surface_and_wireframe_flat(
+        conn_hex20, np.array([20], dtype=np.int64), np.array([25], dtype=np.int32), subdivide_quadratic=True
+    )
+    assert n_hex == 30  # 6 faces x 5 sub-polys
+
+    # Hybrid VTK_POLYHEDRON (42) + TET10 (24) with subdivide_quadratic=True
+    hyb_conn = np.arange(14, dtype=np.uint32)
+    hyb_off = np.array([10, 14], dtype=np.int64)
+    hyb_typ = np.array([24, 42], dtype=np.int32)
+    pfaces = np.array([4, 3, 10, 12, 11, 3, 10, 11, 13, 3, 11, 12, 13, 3, 12, 10, 13], dtype=np.int64)
+    pfoff = np.array([-1, len(pfaces)], dtype=np.int64)
+    _, _, hyb_map, _, _, n_hyb = extract_surface_and_wireframe_flat(
+        hyb_conn, hyb_off, hyb_typ, poly_faces=pfaces, poly_face_offsets=pfoff, subdivide_quadratic=True
+    )
+    assert n_hyb == 20  # 16 subdivided TET10 tris + 4 polyhedron faces
+    assert hyb_map.dtype == np.uint32
+
+
+def test_v028_worker_cache_respects_subdivide_quadratic_toggle(tmp_path: Path) -> None:
+    """Toggling subdivideQuadratic on the persistent worker must not return stale cached linear/subdivided geometry."""
+    from fem_workbench_core.worker import _DATASET_CACHE, _load_cached
+
+    inp = tmp_path / "tet10.inp"
+    inp.write_text(
+        "*NODE\n"
+        "1,0,0,0\n2,1,0,0\n3,0,1,0\n4,0,0,1\n"
+        "5,0.5,0,0\n6,0.5,0.5,0\n7,0,0.5,0\n8,0,0,0.5\n9,0.5,0,0.5\n10,0,0.5,0.5\n"
+        "*ELEMENT, TYPE=C3D10\n"
+        "1, 1,2,3,4, 5,6,7,8,9,10\n",
+        encoding="utf-8",
+    )
+    _DATASET_CACHE.clear()
+    ds_lin = _load_cached(str(inp), include_volume=False, subdivide_quadratic=False)
+    ds_sub = _load_cached(str(inp), include_volume=False, subdivide_quadratic=True)
+    ds_lin2 = _load_cached(str(inp), include_volume=False, subdivide_quadratic=False)
+    assert ds_lin.timesteps[0].num_surface_cells == 4
+    assert ds_sub.timesteps[0].num_surface_cells == 16
+    assert ds_lin2.timesteps[0].num_surface_cells == 4

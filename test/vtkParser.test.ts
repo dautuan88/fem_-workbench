@@ -30,12 +30,15 @@ import { parseXdmfBuffer } from '../src/parsers/xdmfParser.js';
 import {
   computeVonMisesFromBuffer,
   extractSurfaceAndWireframe,
+  extractSurfaceAndWireframeFlat,
   mergeParsedGroups,
   mergeParsedTimesteps,
   parseVtkFileBuffer,
+  subdivideQuadraticSurfaceFlat,
 } from '../src/parsers/vtkParser.js';
 import {
   buildShrunkPolysAndPoints,
+  buildTechnicalReportCsv,
   chooseDefaultComponent,
   computeFieldDifference,
   computeHistogramBins,
@@ -2152,4 +2155,96 @@ test('v0.2.7 Zero-Python Abaqus .inp + .dat (*NODE PRINT / *EL PRINT) multi-incr
   // Binary .dat must be ignored cleanly
   const parsedBin = await parseAbaqusInpText(inpText, '/fake/job_bin.inp', async () => '\x00\x01BINARY\x00');
   assert.equal(parsedBin.timesteps[0].fields.some((f) => f.name === 'S_VonMises'), false);
+});
+
+test('v0.2.8 Quadratic curved surface subdivision (TRIA6/QUAD8/QUAD9/TET10/HEX20) and Technical Report CSV export', () => {
+  // 1. TRIA6 (22) -> 4 sub-triangles; QUAD8 (23) -> 5 sub-polys (4 tris + 1 quad); QUAD9 (28) -> 4 sub-quads
+  const conn2d = new Int32Array([
+    0, 1, 2, 3, 4, 5, // TRIA6
+    10, 11, 12, 13, 14, 15, 16, 17, // QUAD8
+    20, 21, 22, 23, 24, 25, 26, 27, 28, // QUAD9
+  ]);
+  const off2d = new Int32Array([6, 14, 23]);
+  const typ2d = new Int32Array([22, 23, 28]);
+  const lin2d = extractSurfaceAndWireframeFlat(conn2d, off2d, typ2d, 3);
+  assert.equal(lin2d.numSurfaceCells, 3);
+  const sub2d = subdivideQuadraticSurfaceFlat(conn2d, off2d, typ2d, 3, lin2d);
+  assert.equal(sub2d.numSurfaceCells, 4 + 5 + 4); // 13 curved sub-polygons
+
+  // 2. TET10 (24) -> 4 faces x 4 sub-tris = 16; HEX20 (25) -> 6 faces x 5 sub-polys = 30
+  const connTet10 = new Int32Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  const linTet10 = extractSurfaceAndWireframeFlat(connTet10, new Int32Array([10]), new Int32Array([24]), 1);
+  assert.equal(linTet10.numSurfaceCells, 4);
+  const subTet10 = subdivideQuadraticSurfaceFlat(connTet10, new Int32Array([10]), new Int32Array([24]), 1, linTet10);
+  assert.equal(subTet10.numSurfaceCells, 16);
+
+  const connHex20 = new Int32Array(Array.from({ length: 20 }, (_, i) => i));
+  const linHex20 = extractSurfaceAndWireframeFlat(connHex20, new Int32Array([20]), new Int32Array([25]), 1);
+  assert.equal(linHex20.numSurfaceCells, 6);
+  const subHex20 = subdivideQuadraticSurfaceFlat(connHex20, new Int32Array([20]), new Int32Array([25]), 1, linHex20);
+  assert.equal(subHex20.numSurfaceCells, 30);
+
+  // 3. Hybrid VTK_POLYHEDRON (42) + TET10 (24) with FEM_SUBDIVIDE_QUADRATIC=1
+  const prevSubEnv = process.env.FEM_SUBDIVIDE_QUADRATIC;
+  process.env.FEM_SUBDIVIDE_QUADRATIC = '1';
+  try {
+    // Cell 0: TET10 (nodes 0..9), Cell 1: VTK_POLYHEDRON (tetrahedron on nodes 10..13)
+    const hybConn = new Int32Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    const hybOff = new Int32Array([10, 14]);
+    const hybTyp = new Int32Array([24, 42]);
+    const pFaces = new Int32Array([4, 3, 10, 12, 11, 3, 10, 11, 13, 3, 11, 12, 13, 3, 12, 10, 13]);
+    const pFaceOff = new Int32Array([-1, pFaces.length]);
+    const hybRes = extractSurfaceAndWireframeFlat(hybConn, hybOff, hybTyp, 2, 0, pFaces, pFaceOff);
+    assert.equal(hybRes.numSurfaceCells, 16 + 4); // 16 subdivided TET10 tris + 4 polyhedron faces
+  } finally {
+    if (prevSubEnv === undefined) delete process.env.FEM_SUBDIVIDE_QUADRATIC;
+    else process.env.FEM_SUBDIVIDE_QUADRATIC = prevSubEnv;
+  }
+
+  // 4. Technical Report CSV export: Welford large-offset StdDev, CSV formula injection, empty/NaN, partial-NaN vector
+  const csv = buildTechnicalReportCsv({
+    fileName: '=HYPERLINK("http://evil"), "v2".rmed',
+    format: 'rmed',
+    solverHint: 'code_aster',
+    timestepLabel: '+1.0',
+    numPoints: 100,
+    numSurfaceCells: 40,
+    numVolumeCells: 80,
+    groupsCount: 5,
+    bcCount: 4,
+    loadCount: 2,
+    cellTypesSummary: { VTK_QUADRATIC_HEXAHEDRON: 80 },
+    fields: [
+      {
+        name: 'LargeOffset',
+        association: 'point',
+        provenance: 'raw',
+        numComponents: 1,
+        data: new Float32Array([1e6, 1e6 + 1, 1e6 + 2]),
+      },
+      {
+        name: 'PartialNaNVec',
+        association: 'point',
+        provenance: 'raw',
+        numComponents: 3,
+        data: new Float32Array([100, NaN, 0, 3, 4, 0]),
+      },
+      {
+        name: 'AllNaN',
+        association: 'cell',
+        provenance: 'raw',
+        numComponents: 1,
+        data: new Float32Array([NaN, Infinity]),
+      },
+    ],
+  });
+  assert.ok(csv.includes('Metadata,File,"\'=HYPERLINK(""http://evil""), ""v2"".rmed"'));
+  assert.ok(csv.includes("Metadata,Timestep,'+1.0"));
+  assert.ok(csv.includes('ElementTypes,VTK_QUADRATIC_HEXAHEDRON,80'));
+  // Welford StdDev of [1e6, 1e6+1, 1e6+2] = sqrt(2/3) ≈ 0.8164966
+  assert.ok(csv.includes('LargeOffset,point,raw,1,1000000,1000002,1000000,1000002,1000001,0.8164966'));
+  // PartialNaNVec must ignore [100, NaN, 0] and report only [3, 4, 0] (min=0, max=4, mag=5)
+  assert.ok(csv.includes('PartialNaNVec,point,raw,3,0.000000,4.000000,5.000000,5.000000'));
+  // AllNaN must emit blank stats, never fabricated zeros
+  assert.ok(csv.includes('AllNaN,cell,raw,1,,,,,,,'));
 });

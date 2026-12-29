@@ -668,7 +668,7 @@ export function extractSurfaceAndWireframeFlat(
         const mergedLines = new Uint32Array(lines.length + pEdgeList.length);
         mergedLines.set(lines, 0);
         for (let k = 0; k < pEdgeList.length; k++) mergedLines[lines.length + k] = pEdgeList[k];
-        return {
+        const mergedRes: SurfaceExtractResult = {
           polys: mergedPolys,
           lines: mergedLines,
           surfaceToCell: mergedSrc,
@@ -677,12 +677,16 @@ export function extractSurfaceAndWireframeFlat(
           numVolumeCells: numVolume + numPolyhedra,
           numSurfaceCells: keptStdCount + extraSurfCount,
         };
+        if (typeof process !== 'undefined' && process.env?.FEM_SUBDIVIDE_QUADRATIC === '1') {
+          return subdivideQuadraticSurfaceFlat(conn, offsets, types, numCells, mergedRes);
+        }
+        return mergedRes;
       }
       numVolume += numPolyhedra;
     }
   }
 
-  return {
+  const baseResult: SurfaceExtractResult = {
     polys,
     lines,
     surfaceToCell,
@@ -690,6 +694,161 @@ export function extractSurfaceAndWireframeFlat(
     summary,
     numVolumeCells: numVolume,
     numSurfaceCells: totalSurfaceCells,
+  };
+  if (typeof process !== 'undefined' && process.env?.FEM_SUBDIVIDE_QUADRATIC === '1') {
+    return subdivideQuadraticSurfaceFlat(conn, offsets, types, numCells, baseResult);
+  }
+  return baseResult;
+}
+
+const QUADRATIC_TET10_FACES: ReadonlyArray<[number, number, number, number, number, number]> = [
+  [0, 2, 1, 6, 5, 4],
+  [0, 1, 3, 4, 8, 7],
+  [1, 2, 3, 5, 9, 8],
+  [2, 0, 3, 6, 7, 9],
+];
+
+const QUADRATIC_HEX20_FACES: ReadonlyArray<[number, number, number, number, number, number, number, number]> = [
+  [0, 3, 2, 1, 11, 10, 9, 8],
+  [4, 5, 6, 7, 12, 13, 14, 15],
+  [0, 1, 5, 4, 8, 17, 12, 16],
+  [1, 2, 6, 5, 9, 18, 13, 17],
+  [2, 3, 7, 6, 10, 19, 14, 18],
+  [3, 0, 4, 7, 11, 16, 15, 19],
+];
+
+/**
+ * Subdivide exterior 2nd-order curved faces (TRIA6=22, QUAD8=23, TET10=24, HEX20=25, QUAD9=28)
+ * using their existing mid-edge nodes (zero new vertices, exact C0 watertight continuity).
+ */
+export function subdivideQuadraticSurfaceFlat(
+  conn: ArrayLike<number>,
+  offsets: ArrayLike<number>,
+  types: ArrayLike<number> | null,
+  numCells: number,
+  surf: SurfaceExtractResult
+): SurfaceExtractResult {
+  if (!types || numCells === 0 || surf.numSurfaceCells === 0) return surf;
+  let hasQuad = false;
+  for (let i = 0; i < numCells; i++) {
+    const t = Number(types[i]);
+    if (t === 22 || t === 23 || t === 24 || t === 25 || t === 28) {
+      hasQuad = true;
+      break;
+    }
+  }
+  if (!hasQuad) return surf;
+
+  const outPolys: number[] = [];
+  const outMap: number[] = [];
+  const outPartners: number[] = [];
+  const { polys, surfaceToCell, surfaceVolumePartners } = surf;
+  let p = 0;
+  let sIdx = 0;
+
+  const emitTri = (a: number, b: number, c: number, src: number, partner: number): void => {
+    outPolys.push(3, a, b, c);
+    outMap.push(src);
+    outPartners.push(partner);
+  };
+  const emitQuad = (a: number, b: number, c: number, d: number, src: number, partner: number): void => {
+    outPolys.push(4, a, b, c, d);
+    outMap.push(src);
+    outPartners.push(partner);
+  };
+  const emitTria6 = (n0: number, n1: number, n2: number, m01: number, m12: number, m20: number, src: number, partner: number): void => {
+    emitTri(n0, m01, m20, src, partner);
+    emitTri(m01, n1, m12, src, partner);
+    emitTri(m20, m12, n2, src, partner);
+    emitTri(m01, m12, m20, src, partner);
+  };
+  const emitQuad8 = (
+    n0: number, n1: number, n2: number, n3: number,
+    m01: number, m12: number, m23: number, m30: number,
+    src: number, partner: number
+  ): void => {
+    emitTri(n0, m01, m30, src, partner);
+    emitTri(m01, n1, m12, src, partner);
+    emitTri(m12, n2, m23, src, partner);
+    emitTri(m23, n3, m30, src, partner);
+    emitQuad(m01, m12, m23, m30, src, partner);
+  };
+
+  while (p < polys.length && sIdx < surf.numSurfaceCells) {
+    const k = polys[p];
+    const src = surfaceToCell[sIdx];
+    const partner = surfaceVolumePartners ? surfaceVolumePartners[sIdx] : -1;
+    const rawType = src < numCells ? Number(types[src]) : 0;
+    const cStart = src > 0 ? Number(offsets[src - 1]) : 0;
+    const cEnd = src < numCells ? Number(offsets[src]) : cStart;
+    const cLen = cEnd - cStart;
+    let subdivided = false;
+
+    if (rawType === 22 && k === 3 && cLen >= 6) {
+      emitTria6(
+        Number(conn[cStart]), Number(conn[cStart + 1]), Number(conn[cStart + 2]),
+        Number(conn[cStart + 3]), Number(conn[cStart + 4]), Number(conn[cStart + 5]),
+        src, partner
+      );
+      subdivided = true;
+    } else if (rawType === 28 && k === 4 && cLen >= 9) {
+      const n0 = Number(conn[cStart]), n1 = Number(conn[cStart + 1]), n2 = Number(conn[cStart + 2]), n3 = Number(conn[cStart + 3]);
+      const m01 = Number(conn[cStart + 4]), m12 = Number(conn[cStart + 5]), m23 = Number(conn[cStart + 6]), m30 = Number(conn[cStart + 7]);
+      const ctr = Number(conn[cStart + 8]);
+      emitQuad(n0, m01, ctr, m30, src, partner);
+      emitQuad(m01, n1, m12, ctr, src, partner);
+      emitQuad(ctr, m12, n2, m23, src, partner);
+      emitQuad(m30, ctr, m23, n3, src, partner);
+      subdivided = true;
+    } else if (rawType === 23 && k === 4 && cLen >= 8) {
+      emitQuad8(
+        Number(conn[cStart]), Number(conn[cStart + 1]), Number(conn[cStart + 2]), Number(conn[cStart + 3]),
+        Number(conn[cStart + 4]), Number(conn[cStart + 5]), Number(conn[cStart + 6]), Number(conn[cStart + 7]),
+        src, partner
+      );
+      subdivided = true;
+    } else if (rawType === 24 && k === 3 && cLen >= 10) {
+      const f0 = polys[p + 1], f1 = polys[p + 2], f2 = polys[p + 3];
+      for (const tpl of QUADRATIC_TET10_FACES) {
+        const a = Number(conn[cStart + tpl[0]]), b = Number(conn[cStart + tpl[1]]), c = Number(conn[cStart + tpl[2]]);
+        if (a === f0 && b === f1 && c === f2) {
+          emitTria6(a, b, c, Number(conn[cStart + tpl[3]]), Number(conn[cStart + tpl[4]]), Number(conn[cStart + tpl[5]]), src, partner);
+          subdivided = true;
+          break;
+        }
+      }
+    } else if (rawType === 25 && k === 4 && cLen >= 20) {
+      const f0 = polys[p + 1], f1 = polys[p + 2], f2 = polys[p + 3], f3 = polys[p + 4];
+      for (const tpl of QUADRATIC_HEX20_FACES) {
+        const a = Number(conn[cStart + tpl[0]]), b = Number(conn[cStart + tpl[1]]), c = Number(conn[cStart + tpl[2]]), d = Number(conn[cStart + tpl[3]]);
+        if (a === f0 && b === f1 && c === f2 && d === f3) {
+          emitQuad8(
+            a, b, c, d,
+            Number(conn[cStart + tpl[4]]), Number(conn[cStart + tpl[5]]), Number(conn[cStart + tpl[6]]), Number(conn[cStart + tpl[7]]),
+            src, partner
+          );
+          subdivided = true;
+          break;
+        }
+      }
+    }
+
+    if (!subdivided) {
+      outPolys.push(k);
+      for (let j = 1; j <= k; j++) outPolys.push(polys[p + j]);
+      outMap.push(src);
+      outPartners.push(partner);
+    }
+    p += 1 + k;
+    sIdx++;
+  }
+
+  return {
+    ...surf,
+    polys: Uint32Array.from(outPolys),
+    surfaceToCell: Uint32Array.from(outMap),
+    surfaceVolumePartners: Int32Array.from(outPartners),
+    numSurfaceCells: outMap.length,
   };
 }
 

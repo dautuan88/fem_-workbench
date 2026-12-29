@@ -631,17 +631,169 @@ def _extract_surface_core(
     return polys_out, lines_out, surf_map_out, summary, num_volume, num_surf, vol_partner_out
 
 
+_QUAD_TET10_FACES: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (0, 2, 1, 6, 5, 4),
+    (0, 1, 3, 4, 8, 7),
+    (1, 2, 3, 5, 9, 8),
+    (2, 0, 3, 6, 7, 9),
+)
+
+_QUAD_HEX20_FACES: tuple[tuple[int, int, int, int, int, int, int, int], ...] = (
+    (0, 3, 2, 1, 11, 10, 9, 8),
+    (4, 5, 6, 7, 12, 13, 14, 15),
+    (0, 1, 5, 4, 8, 17, 12, 16),
+    (1, 2, 6, 5, 9, 18, 13, 17),
+    (2, 3, 7, 6, 10, 19, 14, 18),
+    (3, 0, 4, 7, 11, 16, 15, 19),
+)
+
+
+def subdivide_quadratic_surface_flat(
+    conn: np.ndarray,
+    offsets: np.ndarray,
+    types: np.ndarray,
+    polys: np.ndarray,
+    surf_map: np.ndarray,
+    vol_partner: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Subdivide exterior 2nd-order curved faces (TRIA6/QUAD8/QUAD9/TET10/HEX20) using existing mid-edge nodes."""
+    if types.size == 0 or surf_map.size == 0:
+        return polys, surf_map, vol_partner, int(surf_map.size)
+    if not np.any(np.isin(types, (22, 23, 24, 25, 28))):
+        return polys, surf_map, vol_partner, int(surf_map.size)
+
+    out_polys: list[int] = []
+    out_map: list[int] = []
+    out_partner: list[int] = []
+    n_cells = int(types.size)
+    n_surf = int(surf_map.size)
+    p = 0
+    s_idx = 0
+
+    def emit_tri(a: int, b: int, c: int, src: int, part: int) -> None:
+        out_polys.extend((3, a, b, c))
+        out_map.append(src)
+        out_partner.append(part)
+
+    def emit_quad(a: int, b: int, c: int, d: int, src: int, part: int) -> None:
+        out_polys.extend((4, a, b, c, d))
+        out_map.append(src)
+        out_partner.append(part)
+
+    def emit_tria6(n0: int, n1: int, n2: int, m01: int, m12: int, m20: int, src: int, part: int) -> None:
+        emit_tri(n0, m01, m20, src, part)
+        emit_tri(m01, n1, m12, src, part)
+        emit_tri(m20, m12, n2, src, part)
+        emit_tri(m01, m12, m20, src, part)
+
+    def emit_quad8(
+        n0: int, n1: int, n2: int, n3: int, m01: int, m12: int, m23: int, m30: int, src: int, part: int
+    ) -> None:
+        emit_tri(n0, m01, m30, src, part)
+        emit_tri(m01, n1, m12, src, part)
+        emit_tri(m12, n2, m23, src, part)
+        emit_tri(m23, n3, m30, src, part)
+        emit_quad(m01, m12, m23, m30, src, part)
+
+    while p < polys.size and s_idx < n_surf:
+        k = int(polys[p])
+        src = int(surf_map[s_idx])
+        part = int(vol_partner[s_idx]) if s_idx < vol_partner.size else -1
+        raw_t = int(types[src]) if 0 <= src < n_cells else 0
+        c_start = int(offsets[src - 1]) if src > 0 else 0
+        c_end = int(offsets[src]) if 0 <= src < n_cells else c_start
+        c_len = c_end - c_start
+        done = False
+
+        if raw_t == 22 and k == 3 and c_len >= 6:
+            emit_tria6(
+                int(conn[c_start]), int(conn[c_start + 1]), int(conn[c_start + 2]),
+                int(conn[c_start + 3]), int(conn[c_start + 4]), int(conn[c_start + 5]),
+                src, part,
+            )
+            done = True
+        elif raw_t == 28 and k == 4 and c_len >= 9:
+            n0, n1, n2, n3 = (int(conn[c_start + j]) for j in range(4))
+            m01, m12, m23, m30 = (int(conn[c_start + 4 + j]) for j in range(4))
+            ctr = int(conn[c_start + 8])
+            emit_quad(n0, m01, ctr, m30, src, part)
+            emit_quad(m01, n1, m12, ctr, src, part)
+            emit_quad(ctr, m12, n2, m23, src, part)
+            emit_quad(m30, ctr, m23, n3, src, part)
+            done = True
+        elif raw_t == 23 and k == 4 and c_len >= 8:
+            emit_quad8(
+                int(conn[c_start]), int(conn[c_start + 1]), int(conn[c_start + 2]), int(conn[c_start + 3]),
+                int(conn[c_start + 4]), int(conn[c_start + 5]), int(conn[c_start + 6]), int(conn[c_start + 7]),
+                src, part,
+            )
+            done = True
+        elif raw_t == 24 and k == 3 and c_len >= 10:
+            f0, f1, f2 = int(polys[p + 1]), int(polys[p + 2]), int(polys[p + 3])
+            for tpl in _QUAD_TET10_FACES:
+                a, b, c = int(conn[c_start + tpl[0]]), int(conn[c_start + tpl[1]]), int(conn[c_start + tpl[2]])
+                if a == f0 and b == f1 and c == f2:
+                    emit_tria6(
+                        a, b, c,
+                        int(conn[c_start + tpl[3]]), int(conn[c_start + tpl[4]]), int(conn[c_start + tpl[5]]),
+                        src, part,
+                    )
+                    done = True
+                    break
+        elif raw_t == 25 and k == 4 and c_len >= 20:
+            f0, f1, f2, f3 = int(polys[p + 1]), int(polys[p + 2]), int(polys[p + 3]), int(polys[p + 4])
+            for tpl in _QUAD_HEX20_FACES:
+                a, b, c, d = (int(conn[c_start + tpl[j]]) for j in range(4))
+                if a == f0 and b == f1 and c == f2 and d == f3:
+                    emit_quad8(
+                        a, b, c, d,
+                        int(conn[c_start + tpl[4]]), int(conn[c_start + tpl[5]]),
+                        int(conn[c_start + tpl[6]]), int(conn[c_start + tpl[7]]),
+                        src, part,
+                    )
+                    done = True
+                    break
+
+        if not done:
+            out_polys.append(k)
+            for j in range(1, k + 1):
+                out_polys.append(int(polys[p + j]))
+            out_map.append(src)
+            out_partner.append(part)
+        p += 1 + k
+        s_idx += 1
+
+    return (
+        np.asarray(out_polys, dtype=np.uint32),
+        np.asarray(out_map, dtype=np.uint32),
+        np.asarray(out_partner, dtype=np.int64),
+        len(out_map),
+    )
+
+
 def extract_surface_and_wireframe_flat(
     conn: np.ndarray,
     offsets: np.ndarray,
     types: np.ndarray,
     poly_faces: np.ndarray | None = None,
     poly_face_offsets: np.ndarray | None = None,
+    subdivide_quadratic: bool | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int]:
     """Vectorized extraction of boundary polygons, wireframe lines, and cell maps from flat VTK arrays."""
-    polys, lines, surf_map, summary, num_vol, num_surf, _ = _extract_surface_core(
+    import os
+
+    polys, lines, surf_map, summary, num_vol, num_surf, vol_partner = _extract_surface_core(
         conn, offsets, types, poly_faces=poly_faces, poly_face_offsets=poly_face_offsets
     )
+    do_subdiv = (
+        subdivide_quadratic
+        if subdivide_quadratic is not None
+        else (os.environ.get("FEM_SUBDIVIDE_QUADRATIC", "").strip() == "1")
+    )
+    if do_subdiv:
+        polys, surf_map, _, num_surf = subdivide_quadratic_surface_flat(
+            conn, offsets, types, polys, surf_map, vol_partner
+        )
     return polys, lines, surf_map, summary, num_vol, num_surf
 
 
@@ -684,13 +836,28 @@ def extract_surface_and_wireframe_with_partners(
     cells: list[tuple[int, np.ndarray]] | Iterable[tuple[int, list[int]]],
     poly_faces: np.ndarray | None = None,
     poly_face_offsets: np.ndarray | None = None,
+    subdivide_quadratic: bool | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int, np.ndarray]:
     """Extract surface/wireframe plus coincident 3D volume cell partners for 2D boundary faces."""
+    import os
+
     prepared = _prepare_flat_cell_arrays(cells)
     if prepared is None:
         empty_u32 = np.zeros((0,), dtype=np.uint32)
         return empty_u32, empty_u32, empty_u32, {}, 0, 0, np.zeros((0,), dtype=np.int64)
-    return _extract_surface_core(*prepared, poly_faces=poly_faces, poly_face_offsets=poly_face_offsets)
+    polys, lines, surf_map, summary, num_vol, num_surf, vol_partner = _extract_surface_core(
+        *prepared, poly_faces=poly_faces, poly_face_offsets=poly_face_offsets
+    )
+    do_subdiv = (
+        subdivide_quadratic
+        if subdivide_quadratic is not None
+        else (os.environ.get("FEM_SUBDIVIDE_QUADRATIC", "").strip() == "1")
+    )
+    if do_subdiv:
+        polys, surf_map, vol_partner, num_surf = subdivide_quadratic_surface_flat(
+            *prepared, polys, surf_map, vol_partner
+        )
+    return polys, lines, surf_map, summary, num_vol, num_surf, vol_partner
 
 
 def _cell_to_tetrahedra(ctype: int, nodes: list[int]) -> list[tuple[int, int, int, int]]:

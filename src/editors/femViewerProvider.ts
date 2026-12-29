@@ -960,6 +960,11 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     ]);
     const proprietaryExts = new Set(['.odb', '.rst', '.rth', '.rmg', '.rfl']);
     const operatingMode = cfg.get<string>('operatingMode', 'auto');
+    if (cfg.get<boolean>('subdivideQuadraticElements', false)) {
+      process.env.FEM_SUBDIVIDE_QUADRATIC = '1';
+    } else {
+      delete process.env.FEM_SUBDIVIDE_QUADRATIC;
+    }
     if (operatingMode === 'visualizer-only' && ext === '.py') {
       throw new Error(
         `Execution of Python Gmsh script '${path.basename(uri.fsPath)}' is disabled while femWorkbench.operatingMode is set to 'visualizer-only'.`

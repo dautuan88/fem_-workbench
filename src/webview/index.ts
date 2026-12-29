@@ -44,6 +44,7 @@ import {
 } from '../types/fem.js';
 import {
   buildShrunkPolysAndPoints,
+  buildTechnicalReportCsv,
   chooseDefaultComponent,
   ColorScaleMode,
   computeFieldDifference,
@@ -986,9 +987,17 @@ class FemWebviewApp {
       shotMenu.classList.add('hidden');
       void this.exportScreenshotPng('report');
     });
+    document.getElementById('btn-shot-4x')?.addEventListener('click', () => {
+      shotMenu.classList.add('hidden');
+      void this.exportScreenshotPng('report4x');
+    });
     document.getElementById('btn-shot-alpha')?.addEventListener('click', () => {
       shotMenu.classList.add('hidden');
       void this.exportScreenshotPng('transparent');
+    });
+    document.getElementById('btn-export-report-csv')?.addEventListener('click', () => {
+      shotMenu.classList.add('hidden');
+      this.exportTechnicalReportCsv();
     });
 
     document.getElementById('btn-save-view')?.addEventListener('click', () => {
@@ -3411,39 +3420,89 @@ class FemWebviewApp {
     this.grw?.getRenderer().setBackground(...rgb);
   }
 
-  private async exportScreenshotPng(mode: '1x' | 'report' | 'transparent'): Promise<void> {
+  private exportTechnicalReportCsv(): void {
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return;
+    const hdr = stepCtx.payload.header;
+    const ts = stepCtx.ts;
+    const fields = Object.values(ts.fields).map((f) => ({
+      name: f.name,
+      association: f.association,
+      provenance: f.provenance,
+      numComponents: f.numComponents,
+      componentNames: f.componentNames,
+      data: stepCtx.payload.sliceFloat32(f.buffer),
+    }));
+    const meta = (hdr.metadata ?? {}) as Record<string, unknown>;
+    const bcCount = Array.isArray(meta.bcMarkers) ? meta.bcMarkers.length : 0;
+    const loadCount = Array.isArray(meta.loadMarkers) ? meta.loadMarkers.length : 0;
+    const csvContent = buildTechnicalReportCsv({
+      fileName: this.elFilename.textContent || hdr.sourcePath || 'fem-model',
+      format: hdr.format,
+      solverHint: hdr.solverHint,
+      timestepLabel: ts.label,
+      numPoints: ts.numPoints,
+      numSurfaceCells: ts.numSurfaceCells,
+      numVolumeCells: ts.numVolumeCells,
+      groupsCount: hdr.groups?.length ?? 0,
+      bcCount,
+      loadCount,
+      cellTypesSummary: ts.cellTypesSummary ?? {},
+      fields,
+    });
+    const base = (this.elFilename.textContent || 'fem-model').replace(/\.[^.]+$/, '');
+    vscode.postMessage({ type: 'saveCsvExport', suggestedName: `${base}_technical_report.csv`, csvContent });
+  }
+
+  private async exportScreenshotPng(mode: '1x' | 'report' | 'report4x' | 'transparent'): Promise<void> {
     if (!this.grw || this.webglFailed) return;
     const renderer = this.grw.getRenderer();
     const rw = this.grw.getRenderWindow();
+    const oglRw = this.grw.getApiSpecificRenderWindow?.() as
+      | { getSize?: () => [number, number]; setSize?: (w: number, h: number) => void }
+      | undefined;
+    const prevSize = oglRw?.getSize ? oglRw.getSize() : null;
     const prevBg = renderer.getBackground();
     const prevEdgeColor = this.actor.getProperty().getEdgeColor();
 
     try {
-      if (mode === 'report') {
+      if (mode === 'report' || mode === 'report4x') {
         renderer.setBackground(1, 1, 1, 1);
       } else if (mode === 'transparent') {
         renderer.setBackground(0, 0, 0, 0);
       }
+
+      // Render WebGL natively at target high-DPI resolution (clamped to 4096px) for sharp 2x/4x captures
+      const requestedScale = mode === 'report4x' ? 4 : mode === 'report' || mode === 'transparent' ? 2 : 1;
+      const maxDim = 4096;
+      let effectiveScale = 1;
+      if (requestedScale > 1 && prevSize && oglRw?.setSize) {
+        effectiveScale = Math.max(
+          1,
+          Math.min(requestedScale, maxDim / Math.max(1, prevSize[0]), maxDim / Math.max(1, prevSize[1]))
+        );
+        oglRw.setSize(Math.round(prevSize[0] * effectiveScale), Math.round(prevSize[1] * effectiveScale));
+      }
+
       rw.render();
       const images = rw.captureImages('image/png');
       if (!images || images.length === 0) return;
       const dataUrl = await images[0];
 
       let finalDataUrl = dataUrl;
-      if (mode === 'report' || mode === 'transparent') {
+      if (mode === 'report' || mode === 'report4x' || mode === 'transparent') {
         const img = await new Promise<HTMLImageElement>((resolve, reject) => {
           const im = new Image();
           im.onload = () => resolve(im);
           im.onerror = reject;
           im.src = dataUrl;
         });
-        const scale = 2;
         const canvas = document.createElement('canvas');
-        canvas.width = img.width * scale;
-        canvas.height = img.height * scale;
+        canvas.width = img.width;
+        canvas.height = img.height;
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          if (mode === 'report') {
+          if (mode === 'report' || mode === 'report4x') {
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
           } else {
@@ -3451,38 +3510,52 @@ class FemWebviewApp {
           }
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-          // Composite clean engineering legend + title for 2x report / transparent export
+          const uiScale = Math.max(0.75, effectiveScale / 2);
+          const pad = Math.round(24 * uiScale);
+          const cardW = Math.min(Math.round(280 * uiScale), Math.floor(canvas.width * 0.3));
+          const cardH = Math.min(Math.round(220 * uiScale), Math.max(120, canvas.height - 2 * pad));
+          const cardX = canvas.width - cardW - pad;
+          const cardY = pad;
+          const tickMaxW = Math.max(40, cardW - Math.round(60 * uiScale));
+
           ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
           ctx.strokeStyle = '#cbd5e1';
-          ctx.lineWidth = 2;
-          const cardW = Math.min(280, canvas.width * 0.28);
-          const cardH = 220;
-          const cardX = canvas.width - cardW - 24;
-          const cardY = 24;
+          ctx.lineWidth = Math.max(2, Math.round(2 * uiScale));
           ctx.fillRect(cardX, cardY, cardW, cardH);
           ctx.strokeRect(cardX, cardY, cardW, cardH);
 
           ctx.fillStyle = '#0f172a';
-          ctx.font = 'bold 18px sans-serif';
-          ctx.fillText(this.elFilename.textContent || 'FEM Result', cardX + 14, cardY + 26, cardW - 28);
+          ctx.font = `bold ${Math.round(18 * uiScale)}px sans-serif`;
+          ctx.fillText(this.elFilename.textContent || 'FEM Result', cardX + Math.round(14 * uiScale), cardY + Math.round(26 * uiScale), cardW - Math.round(28 * uiScale));
           if (!this.elColorbar.classList.contains('hidden')) {
-            ctx.font = '600 15px sans-serif';
-            ctx.fillText(this.elColorbarTitle.textContent || '', cardX + 14, cardY + 50, cardW - 28);
-            ctx.drawImage(this.elColorbarCanvas, cardX + 16, cardY + 64, 24, 136);
-            ctx.font = '14px monospace';
-            ctx.fillText(this.elTickMax.textContent || '', cardX + 50, cardY + 76);
-            ctx.fillText(this.elTickMid.textContent || '', cardX + 50, cardY + 136);
-            ctx.fillText(this.elTickMin.textContent || '', cardX + 50, cardY + 198);
+            ctx.font = `600 ${Math.round(15 * uiScale)}px sans-serif`;
+            ctx.fillText(this.elColorbarTitle.textContent || '', cardX + Math.round(14 * uiScale), cardY + Math.round(50 * uiScale), cardW - Math.round(28 * uiScale));
+            const barH = Math.max(40, cardH - Math.round(84 * uiScale));
+            ctx.drawImage(this.elColorbarCanvas, cardX + Math.round(16 * uiScale), cardY + Math.round(64 * uiScale), Math.round(24 * uiScale), barH);
+            ctx.font = `${Math.round(14 * uiScale)}px monospace`;
+            ctx.fillText(this.elTickMax.textContent || '', cardX + Math.round(50 * uiScale), cardY + Math.round(76 * uiScale), tickMaxW);
+            ctx.fillText(this.elTickMid.textContent || '', cardX + Math.round(50 * uiScale), cardY + Math.round(64 * uiScale) + Math.round(barH / 2), tickMaxW);
+            ctx.fillText(this.elTickMin.textContent || '', cardX + Math.round(50 * uiScale), cardY + Math.round(64 * uiScale) + barH, tickMaxW);
           }
           finalDataUrl = canvas.toDataURL('image/png');
         }
       }
 
       const base = (this.elFilename.textContent || 'fem-view').replace(/\.[^.]+$/, '');
-      const suffix = mode === 'report' ? 'report_2x' : mode === 'transparent' ? 'transparent_2x' : '1x';
+      const suffix =
+        mode === 'report4x'
+          ? 'report_4x'
+          : mode === 'report'
+            ? 'report_2x'
+            : mode === 'transparent'
+              ? 'transparent_2x'
+              : '1x';
       const suggestedName = `${base}_${suffix}.png`;
       vscode.postMessage({ type: 'saveScreenshotPng', suggestedName, pngBase64: finalDataUrl });
     } finally {
+      if (prevSize && oglRw?.setSize) {
+        oglRw.setSize(prevSize[0], prevSize[1]);
+      }
       renderer.setBackground(prevBg[0], prevBg[1], prevBg[2], prevBg[3] ?? 1);
       this.actor.getProperty().setEdgeColor(prevEdgeColor[0], prevEdgeColor[1], prevEdgeColor[2]);
       rw.render();
