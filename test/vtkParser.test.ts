@@ -2502,6 +2502,10 @@ test('v0.3.0 Smart FEM Python Script Detector (gmsh/salome/code_aster/fenicsx/ab
   assert.equal(detectFemPythonScript('# import salome\nprint("hello")'), null);
   assert.equal(detectFemPythonScript('"""\nimport salome\nimport gmsh\n"""\nprint("plain script")'), null);
   assert.equal(detectFemPythonScript('import gmsh\ngmsh.initialize()')?.kind, 'gmsh');
+  assert.equal(detectFemPythonScript('import gmsh as gm\ngm.initialize()')?.kind, 'gmsh');
+  assert.equal(detectFemPythonScript('import os, gmsh as g\ng.initialize()')?.kind, 'gmsh');
+  assert.equal(detectFemPythonScript('from gmsh.model import occ')?.kind, 'gmsh');
+  assert.equal(detectFemPythonScript('import sys, salome as sal')?.kind, 'salome');
   assert.equal(detectFemPythonScript('import salome\nfrom salome.smesh import smeshBuilder')?.kind, 'salome');
   assert.equal(detectFemPythonScript('import code_aster\nfrom code_aster.Commands import *')?.kind, 'code_aster_py');
   assert.equal(detectFemPythonScript('from dolfinx import mesh, fem')?.kind, 'fenicsx');
@@ -2514,6 +2518,10 @@ test('v0.3.0 Smart FEM Python Script Detector (gmsh/salome/code_aster/fenicsx/ab
   assert.equal(detectFemPythonScript('from ansys.mapdl.core import launch_mapdl')?.kind, 'ansys_py');
   // Priority: solver wins over helper gmsh import
   assert.equal(detectFemPythonScript('import gmsh\nfrom dolfinx import mesh')?.kind, 'fenicsx');
+  // ReDoS / O(N^2) backtracking guard on 15,000 blank lines
+  const t0 = performance.now();
+  assert.equal(detectFemPythonScript('\n'.repeat(15000) + 'import z'), null);
+  assert.ok(performance.now() - t0 < 20, 'detectFemPythonScript must remain linear-time (<20ms) on 15,000 blank lines');
 
   // 2. Output snapshot diff prioritizes results (.rmed/.vtu) over meshes (.med/.msh) and ignores untouched pre-existing files
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-smart-snap-'));

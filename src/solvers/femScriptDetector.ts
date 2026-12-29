@@ -18,27 +18,42 @@ export interface FemScriptDetection {
   abaqusUsesCae?: boolean;
 }
 
-const CODE_ASTER_PY_RE =
-  /^\s*(?:import\s+code_aster\b|from\s+code_aster(?:\.\w+)*\s+import\b|CA\.init\s*\()/m;
-const FENICSX_PY_RE =
-  /^\s*(?:import\s+dolfinx\b|from\s+dolfinx(?:\.\w+)*\s+import\b|import\s+dolfin\b|from\s+dolfin(?:\.\w+)*\s+import\b|import\s+fenics\b|from\s+fenics(?:\.\w+)*\s+import\b)/m;
-const SALOME_PY_RE =
-  /^\s*(?:import\s+salome\b|from\s+salome(?:\.\w+)*\s+import\b|import\s+SMESH\b|from\s+SMESH\s+import\b|import\s+GEOM\b)/m;
-const ABAQUS_PY_RE =
-  /^\s*(?:from\s+abaqus\b|import\s+abaqus\b|from\s+abaqusConstants\b|import\s+abaqusConstants\b|import\s+odbAccess\b|from\s+odbAccess\b|from\s+caeModules\b|import\s+caeModules\b)/m;
+const IMPORT_PREFIX = String.raw`^[ \t]*import[ \t]+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*`;
+
+const CODE_ASTER_PY_RE = new RegExp(
+  `${IMPORT_PREFIX}code_aster\\b|^[ \\t]*(?:from[ \\t]+code_aster(?:\\.\\w+)*[ \\t]+import\\b|CA\\.init[ \\t]*\\()`,
+  'm'
+);
+const FENICSX_PY_RE = new RegExp(
+  `${IMPORT_PREFIX}(?:dolfinx|dolfin|fenics)\\b|^[ \\t]*from[ \\t]+(?:dolfinx|dolfin|fenics)(?:\\.\\w+)*[ \\t]+import\\b`,
+  'm'
+);
+const SALOME_PY_RE = new RegExp(
+  `${IMPORT_PREFIX}(?:salome|SMESH|GEOM)\\b|^[ \\t]*from[ \\t]+(?:salome|SMESH)(?:\\.\\w+)*[ \\t]+import\\b`,
+  'm'
+);
+const ABAQUS_PY_RE = new RegExp(
+  `${IMPORT_PREFIX}(?:abaqus|abaqusConstants|odbAccess|caeModules)\\b|^[ \\t]*from[ \\t]+(?:abaqus|abaqusConstants|odbAccess|caeModules)(?:\\.\\w+)*[ \\t]+import\\b`,
+  'm'
+);
 const ABAQUS_CAE_RE =
-  /(?:from\s+abaqus\s+import\b|from\s+caeModules\b|\bmdb\.models\b|\bsession\.openOdb\b)/;
-const ANSYS_PY_RE =
-  /^\s*(?:from\s+ansys\.mapdl(?:\.\w+)*\s+import\b|import\s+ansys\.mapdl\b|from\s+ansys\.dpf(?:\.\w+)*\s+import\b|import\s+ansys\.dpf\b|import\s+pymapdl\b)/m;
-const GMSH_PY_RE = /^\s*(?:import\s+gmsh\b|from\s+gmsh\s+import\b)/m;
+  /(?:from[ \t]+abaqus[ \t]+import\b|from[ \t]+caeModules\b|\bmdb\.models\b|\bsession\.openOdb\b)/;
+const ANSYS_PY_RE = new RegExp(
+  `${IMPORT_PREFIX}(?:ansys\\.mapdl|ansys\\.dpf|pymapdl)\\b|^[ \\t]*from[ \\t]+(?:ansys\\.mapdl|ansys\\.dpf)(?:\\.\\w+)*[ \\t]+import\\b`,
+  'm'
+);
+const GMSH_PY_RE = new RegExp(
+  `${IMPORT_PREFIX}gmsh\\b|^[ \\t]*from[ \\t]+gmsh(?:\\.\\w+)*[ \\t]+import\\b`,
+  'm'
+);
 
 /**
- * Strip full-line Python comments and inspect the first 8 KB of source to classify
- * the FEM meshing or solver script cleanly without false positives from comments.
+ * Strip triple-quoted docstrings and full-line Python comments and inspect the first 16 KB
+ * of source to classify the FEM meshing or solver script cleanly without false positives.
  */
 export function detectFemPythonScript(sourceText: string): FemScriptDetection | null {
   const sample = sourceText
-    .slice(0, 8000)
+    .slice(0, 16000)
     .replace(/("""[\s\S]*?"""|'''[\s\S]*?''')/g, '')
     .split(/\r?\n/)
     .filter((ln) => !/^\s*#/.test(ln))

@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -42,7 +42,8 @@
     "vscode": "^1.96.0"
   },
   "activationEvents": [
-    "onView:femWorkbench.explorer"
+    "onView:femWorkbench.explorer",
+    "onLanguage:python"
   ],
   "extensionKind": [
     "workspace"
@@ -442,7 +443,7 @@
       "editor/title": [
         {
           "command": "femWorkbench.runFemScript",
-          "when": "resourceExtname == .py && femWorkbench.activePyIsSmartFem",
+          "when": "(editorLangId == python || resourceExtname == .py) && femWorkbench.activePyIsSmartFem",
           "group": "navigation"
         },
         {

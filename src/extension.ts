@@ -72,19 +72,24 @@ export function activate(context: vscode.ExtensionContext): void {
     if (lastPyCtx.smart !== smart) {
       lastPyCtx.smart = smart;
       void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsSmartFem', smart);
+      scriptCodeLensProvider.refresh();
     }
   };
   const syncActivePyContext = (editor: vscode.TextEditor | undefined) => {
-    if (!editor || path.extname(editor.document.uri.fsPath).toLowerCase() !== '.py') {
+    if (
+      !editor ||
+      (editor.document.languageId !== 'python' &&
+        path.extname(editor.document.uri.fsPath).toLowerCase() !== '.py')
+    ) {
       setPyCtx(false, false, false, false);
       return;
     }
-    const sample = editor.document.getText(new vscode.Range(0, 0, 120, 0)).slice(0, 8000);
+    const sample = editor.document.getText(new vscode.Range(0, 0, 250, 0)).slice(0, 16000);
     const det = detectFemPythonScript(sample);
     setPyCtx(
       isFemPythonSource(sample) || Boolean(det),
-      isGmshPythonSource(sample),
-      isFenicsxPythonSource(sample),
+      isGmshPythonSource(sample) || det?.kind === 'gmsh',
+      isFenicsxPythonSource(sample) || det?.kind === 'fenicsx',
       Boolean(det)
     );
   };
@@ -93,6 +98,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     pythonBridge,
     onboarding,
+    scriptCodeLensProvider,
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (
         e.affectsConfiguration('femWorkbench.pythonPath') ||
@@ -106,7 +112,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     ...FemViewerProvider.register(context, pythonBridge, viewerProvider),
     ExportFormEditorProvider.register(context),
-    vscode.languages.registerCodeLensProvider({ language: 'python' }, scriptCodeLensProvider),
+    vscode.languages.registerCodeLensProvider(
+      [{ language: 'python' }, { pattern: '**/*.py' }],
+      scriptCodeLensProvider
+    ),
     vscode.window.registerTreeDataProvider('femWorkbench.explorer', explorer),
 
     vscode.window.onDidChangeActiveTextEditor((editor) => {

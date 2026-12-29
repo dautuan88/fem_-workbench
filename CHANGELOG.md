@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1] - 2026-12-29
+
+### Fixed (REX: Cold-Start Python Activation, `import gmsh as ...` & Multi-Import Detection)
+- **Cold-Start `onLanguage:python` Activation (`package.json`)**: Added `"onLanguage:python"` to `activationEvents` so opening any `.py` FEM script immediately activates FEM Workbench and displays both the CodeLens (`▶ Generate Gmsh Mesh & Visualize`) and the Editor Title Bar Run button without needing to open the FEM Workbench sidebar first.
+- **Aliased & Comma-Separated Imports (`src/solvers/femScriptDetector.ts`)**: Expanded import detection to match `import gmsh as gm`, `import os, gmsh as g`, `from gmsh.model import occ`, and equivalent multi-import forms across all 6 engines (`gmsh`, `salome`, `code_aster`, `fenicsx`, `abaqus`, `ansys`), and widened the header scan window to 250 lines / 16 KB.
+- **Untitled & Live-Typed Python Scripts (`src/extension.ts`, `src/solvers/smartScriptRunner.ts`, `package.json`)**: Enabled CodeLens (`[{ language: 'python' }, { pattern: '**/*.py' }]`), editor title bar button (`editorLangId == python || resourceExtname == .py`), and instant CodeLens refresh when typing a FEM import in a newly opened or untitled Python editor.
+- **Kaizen REX Regression Lock (`test/suite/liveVsCodeSuite.js`)**: Added Stage 0 cold-start E2E test verifying that opening `import os, gmsh as gm` activates the extension from cold state (`ext.isActive: false → true`), renders the CodeLens, and displays the Editor Title Bar Run button in real Electron VS Code.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added (Smart FEM Python Script Auto-Detection, 1-Click CodeLens & Side-by-Side Auto-Visualize)

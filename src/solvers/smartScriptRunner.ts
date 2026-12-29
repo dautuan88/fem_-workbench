@@ -45,12 +45,23 @@ async function dockerImageExists(imageTag: string): Promise<boolean> {
   }
 }
 
-export class FemScriptCodeLensProvider implements vscode.CodeLensProvider {
+export class FemScriptCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
+  private readonly changeEmitter = new vscode.EventEmitter<void>();
+  public readonly onDidChangeCodeLenses = this.changeEmitter.event;
+
+  public refresh(): void {
+    this.changeEmitter.fire();
+  }
+
+  public dispose(): void {
+    this.changeEmitter.dispose();
+  }
+
   public provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
     if (document.languageId !== 'python' && !document.uri.fsPath.toLowerCase().endsWith('.py')) {
       return [];
     }
-    const sample = document.getText(new vscode.Range(0, 0, 120, 0)).slice(0, 8000);
+    const sample = document.getText(new vscode.Range(0, 0, 250, 0)).slice(0, 16000);
     const det = detectFemPythonScript(sample);
     if (!det) return [];
 
@@ -83,44 +94,58 @@ export class SmartScriptRunner {
       return;
     }
 
-    // Save dirty document before executing
-    const openDoc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath);
-    if (openDoc?.isDirty) {
-      await openDoc.save();
+    // Save dirty or untitled document before executing and re-bind URI if saved to disk
+    let targetUri = uri;
+    let openDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === targetUri.toString());
+    if (targetUri.scheme === 'untitled' || openDoc?.isUntitled) {
+      await vscode.commands.executeCommand('workbench.action.files.save');
+      const activeDoc = vscode.window.activeTextEditor?.document;
+      if (activeDoc && !activeDoc.isUntitled && activeDoc.uri.scheme === 'file') {
+        targetUri = activeDoc.uri;
+        openDoc = activeDoc;
+      } else {
+        void vscode.window.showInformationMessage(
+          'Please save this untitled Python script to a .py file on disk before running it.'
+        );
+        return;
+      }
+    } else if (openDoc?.isDirty) {
+      const saved = await openDoc.save();
+      if (!saved) return;
     }
 
     let sourceText = '';
     try {
-      sourceText = openDoc ? openDoc.getText(new vscode.Range(0, 0, 120, 0)) : await fs.readFile(uri.fsPath, 'utf8');
+      sourceText = openDoc ? openDoc.getText(new vscode.Range(0, 0, 250, 0)) : await fs.readFile(targetUri.fsPath, 'utf8');
     } catch (err: unknown) {
-      void vscode.window.showErrorMessage(`Cannot read script '${path.basename(uri.fsPath)}': ${String(err)}`);
+      void vscode.window.showErrorMessage(`Cannot read script '${path.basename(targetUri.fsPath)}': ${String(err)}`);
       return;
     }
 
     const det = detectFemPythonScript(sourceText);
     if (!det) {
       void vscode.window.showInformationMessage(
-        `No supported FEM library import (gmsh, salome, code_aster, dolfinx/fenics, abaqus, ansys.mapdl/dpf) detected in '${path.basename(uri.fsPath)}'.`
+        `No supported FEM library import (gmsh, salome, code_aster, dolfinx/fenics, abaqus, ansys.mapdl/dpf) detected in '${path.basename(targetUri.fsPath)}'.`
       );
       return;
     }
 
     if (det.kind === 'gmsh') {
       // Gmsh 3D Studio runs the script and opens interactive 3D meshing/visualization beside the editor
-      await this.viewerProvider.openProgrammaticPanel(uri);
+      await this.viewerProvider.openProgrammaticPanel(targetUri);
       return;
     }
 
     if (det.kind === 'fenicsx') {
-      await this.fenicsxRunner.runSimulation(uri, false);
+      await this.fenicsxRunner.runSimulation(targetUri, false);
       return;
     }
 
-    const scriptDir = path.dirname(uri.fsPath);
-    const scriptName = path.basename(uri.fsPath);
+    const scriptDir = path.dirname(targetUri.fsPath);
+    const scriptName = path.basename(targetUri.fsPath);
     const beforeSnap = await snapshotFemOutputDir(scriptDir);
 
-    const execSpec = await this.resolveTaskCommand(det, uri);
+    const execSpec = await this.resolveTaskCommand(det, targetUri);
     if (!execSpec) return;
 
     const shellExec = new vscode.ShellExecution(execSpec.executable, execSpec.args, {
@@ -128,7 +153,7 @@ export class SmartScriptRunner {
     });
     const task = new vscode.Task(
       { type: 'fem-workbench', scriptKind: det.kind },
-      vscode.workspace.getWorkspaceFolder(uri) ?? vscode.TaskScope.Workspace,
+      vscode.workspace.getWorkspaceFolder(targetUri) ?? vscode.TaskScope.Workspace,
       `${det.label}: ${scriptName}`,
       'FEM Workbench',
       shellExec

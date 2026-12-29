@@ -304,6 +304,38 @@ exports.run = async () => {
 
   const ext = vscode.extensions.getExtension('dautuan88.fem-workbench');
   assert.ok(ext, 'dautuan88.fem-workbench extension must be loaded');
+
+  // Connect CDP to real VS Code Workbench window BEFORE touching any FEM command
+  const wbTarget = await waitForTargets((list) => list.find((t) => t.type === 'page' && t.url.includes('vscode-app')));
+  const wbCdp = await createCdpClient(wbTarget.webSocketDebuggerUrl);
+
+  // 0. REX v0.3.1 Cold-Start onLanguage:python Activation + import gmsh as ... CodeLens & Editor Title Button
+  const wasActiveBeforePy = ext.isActive;
+  assert.equal(wasActiveBeforePy, false, 'REX v0.3.1: Extension must start cold (inactive) before opening a .py file');
+  const coldPyPath = path.join(OUT_DIR, 'cold_start_gmsh_as.py');
+  fs.writeFileSync(coldPyPath, 'import os, gmsh as gm\ngm.initialize()\n', 'utf8');
+  const coldPyDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(coldPyPath));
+  await vscode.window.showTextDocument(coldPyDoc, { preview: false });
+  const activatedByPy = await waitUntil(() => ext.isActive, 8000);
+  assert.equal(activatedByPy, true, 'REX v0.3.1: Opening a .py file must cold-activate dautuan88.fem-workbench via onLanguage:python');
+  let coldLenses = [];
+  const gotColdLens = await waitUntil(async () => {
+    coldLenses = (await vscode.commands.executeCommand('vscode.executeCodeLensProvider', coldPyDoc.uri)) || [];
+    return coldLenses.some((l) => l.command?.command === 'femWorkbench.runFemScript' && /Gmsh/i.test(l.command?.title || ''));
+  }, 8000);
+  assert.equal(gotColdLens, true, `REX v0.3.1: Expected Gmsh CodeLens on cold-opened import gmsh as gm file, got: ${JSON.stringify(coldLenses)}`);
+  const coldTitleBtnVisible = await waitUntil(
+    () =>
+      wbCdp.evalJs(`(() => {
+        const btns = Array.from(document.querySelectorAll('.editor-actions .action-label, .title.tabs .editor-actions a'));
+        return btns.some((b) => /Run FEM Script/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
+      })()`),
+    8000
+  );
+  assert.equal(coldTitleBtnVisible, true, 'REX v0.3.1: Editor Title Bar must render Run FEM Script button on cold-opened import gmsh as gm file');
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  console.log(`[kaizen-stage] 0. coldStartPythonActivation done (wasActiveBeforePy=${wasActiveBeforePy})`);
+
   await ext.activate();
   if (EXPECTED_VERSION) {
     assert.equal(
@@ -347,12 +379,15 @@ exports.run = async () => {
   const summary = {
     version: ext.packageJSON.version,
     capabilities: { hasH5py, hasNumpy, hasGmsh, hasDockerAster: HAS_DOCKER_ASTER, hasDolfinx: Boolean(DOLFINX_PY) },
-    stages: {},
+    stages: {
+      coldStartPython: {
+        wasActiveBeforePy,
+        activatedByPy,
+        coldLensTitle: coldLenses[0]?.command?.title || '',
+        coldTitleBtnVisible,
+      },
+    },
   };
-
-  // Connect CDP to real VS Code Workbench window
-  const wbTarget = await waitForTargets((list) => list.find((t) => t.type === 'page' && t.url.includes('vscode-app')));
-  const wbCdp = await createCdpClient(wbTarget.webSocketDebuggerUrl);
 
   // 1. Activity Bar + Explorer + Status Bar + Walkthrough UI
   await vscode.commands.executeCommand('workbench.view.extension.femWorkbench');
