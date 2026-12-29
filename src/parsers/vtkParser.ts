@@ -32,6 +32,21 @@ const VTK_CELL_NAMES: Record<number, string> = {
   25: 'VTK_QUADRATIC_HEXAHEDRON',
   26: 'VTK_QUADRATIC_WEDGE',
   27: 'VTK_QUADRATIC_PYRAMID',
+  28: 'VTK_BIQUADRATIC_QUAD',
+  29: 'VTK_TRIQUADRATIC_HEXAHEDRON',
+  30: 'VTK_QUADRATIC_LINEAR_QUAD',
+  31: 'VTK_QUADRATIC_LINEAR_WEDGE',
+  32: 'VTK_BIQUADRATIC_QUADRATIC_WEDGE',
+  33: 'VTK_BIQUADRATIC_QUADRATIC_HEXAHEDRON',
+  34: 'VTK_BIQUADRATIC_TRIANGLE',
+  35: 'VTK_CUBIC_LINE',
+  60: 'VTK_HIGHER_ORDER_EDGE',
+  61: 'VTK_HIGHER_ORDER_TRIANGLE',
+  62: 'VTK_HIGHER_ORDER_QUAD',
+  64: 'VTK_HIGHER_ORDER_TETRAHEDRON',
+  65: 'VTK_HIGHER_ORDER_WEDGE',
+  66: 'VTK_HIGHER_ORDER_PYRAMID',
+  67: 'VTK_HIGHER_ORDER_HEXAHEDRON',
   68: 'VTK_LAGRANGE_CURVE',
   69: 'VTK_LAGRANGE_TRIANGLE',
   70: 'VTK_LAGRANGE_QUADRILATERAL',
@@ -95,6 +110,21 @@ const QUADRATIC_TO_LINEAR: Record<number, number> = {
   25: 12,
   26: 13,
   27: 14,
+  28: 9,
+  29: 12,
+  30: 9,
+  31: 13,
+  32: 13,
+  33: 12,
+  34: 5,
+  35: 3,
+  60: 3,
+  61: 5,
+  62: 9,
+  64: 10,
+  65: 13,
+  66: 14,
+  67: 12,
   68: 3,
   69: 5,
   70: 9,
@@ -209,6 +239,9 @@ export function extractSurfaceAndWireframeFlat(
     } else if (baseType === 5 && nNodes >= 3) {
       estDirectPolysLen += 4;
       estDirectCount += 1;
+    } else if (baseType === 6 && nNodes >= 3) {
+      estDirectPolysLen += (nNodes - 2) * 4;
+      estDirectCount += nNodes - 2;
     } else if ((baseType === 8 || baseType === 9) && nNodes >= 4) {
       estDirectPolysLen += 5;
       estDirectCount += 1;
@@ -314,6 +347,14 @@ export function extractSurfaceAndWireframeFlat(
       directPolys[directPos++] = Number(conn[start + 1]);
       directPolys[directPos++] = Number(conn[start + 2]);
       directSrc[directIdx++] = cellIdx;
+    } else if (baseType === 6 && nNodes >= 3) {
+      for (let k = 0; k < nNodes - 2; k++) {
+        directPolys[directPos++] = 3;
+        directPolys[directPos++] = Number(conn[start + k]);
+        directPolys[directPos++] = Number(conn[start + (k % 2 === 0 ? k + 1 : k + 2)]);
+        directPolys[directPos++] = Number(conn[start + (k % 2 === 0 ? k + 2 : k + 1)]);
+        directSrc[directIdx++] = cellIdx;
+      }
     } else if (baseType === 8 && nNodes >= 4) {
       directPolys[directPos++] = 4;
       directPolys[directPos++] = Number(conn[start]);
@@ -940,8 +981,8 @@ const CONTINUOUS_FIELD_RE =
 const EXPLICIT_TAG_FIELD_RE =
   /(?:^elset[_:\s]|^nset[_:\s]|^group[_:\s]|^set[_:\s]|^mask[_:\s]|entityid|physical|geometrical|material|subdomain|region|part|facettag|celltag|nodetag|marker|family|domain|boundary)/i;
 const MASK_PREFIX_RE = /^(?:elset|nset|group|set|mask|boundary)[_:\s]+/i;
-const LINE_VTK_TYPES = new Set([3, 4, 21, 68, 75]);
-const VOL_VTK_TYPES = new Set([10, 11, 12, 13, 14, 24, 25, 26, 27, 71, 72, 73, 74, 78, 79, 80, 81]);
+const LINE_VTK_TYPES = new Set([3, 4, 21, 35, 60, 68, 75]);
+const VOL_VTK_TYPES = new Set([10, 11, 12, 13, 14, 24, 25, 26, 27, 29, 31, 32, 33, 64, 65, 66, 67, 71, 72, 73, 74, 78, 79, 80, 81]);
 const ZERO_D_VTK_TYPES = new Set([1, 2]);
 
 function isIntegerTypedArray(arr: NumericTypedArray | Float64Array | number[]): boolean {

@@ -1,0 +1,224 @@
+"""Comprehensive v0.2.1 element coverage parity tests across all Python FEM readers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+
+from fem_workbench_core.readers.cdb_reader import _infer_vtk_cell, read_ansys_cdb
+from fem_workbench_core.readers.inp_reader import read_abaqus_inp, resolve_abaqus_element_type
+from fem_workbench_core.readers.med_reader import read_med_rmed
+from fem_workbench_core.readers.msh_reader import read_gmsh_msh
+from fem_workbench_core.readers.odb_reader import _ODB_EXTRACT_SCRIPT
+from fem_workbench_core.readers.xdmf_reader import read_xdmf
+from fem_workbench_core.surface import extract_surface_and_wireframe
+
+
+def _pts27() -> list[tuple[float, float, float]]:
+    return [(float(i % 3), float((i // 3) % 3), float(i // 9)) for i in range(27)]
+
+
+def test_abaqus_inp_and_odb_element_family_parity(tmp_path: Path) -> None:
+    expected = [
+        ("MASS", 1), ("ROTARYI", 1), ("SPRING1", 1),
+        ("B21", 3), ("B31OS", 3), ("B33", 3), ("PIPE31", 3), ("T3D2T", 3), ("CONN3D2", 3), ("SPRINGA", 3),
+        ("B22", 21), ("B32H", 21), ("PIPE32", 21), ("T3D3", 21), ("SAX2", 21),
+        ("S3RT", 5), ("STRI3", 5), ("M3D3", 5), ("R3D3", 5), ("CPS3", 5), ("CPE3H", 5), ("CAX3T", 5), ("DC2D3", 5),
+        ("S4R5", 9), ("M3D4R", 9), ("R3D4", 9), ("CPE4RHT", 9), ("CPEG4I", 9), ("CAX4RP", 9), ("COH2D4", 9), ("SFM3D4R", 9),
+        ("STRI65", 22), ("CPE6M", 22), ("CAX6MT", 22), ("M3D6", 22),
+        ("S8R5", 23), ("CPE8RHT", 23), ("CAX8RP", 23), ("M3D8R", 23), ("DC2D8", 23),
+        ("S9R5", 28), ("M3D9R", 28),
+        ("C3D4T", 10), ("DC3D4", 10), ("AC3D4", 10),
+        ("C3D5", 14), ("C3D6", 13), ("SC6R", 13), ("COH3D6", 13),
+        ("C3D8RT", 12), ("C3D8RH", 12), ("C3D8I", 12), ("SC8R", 12), ("COH3D8", 12), ("DC3D8", 12), ("CIN3D8", 12),
+        ("C3D10MT", 24), ("C3D10HS", 24), ("C3D13", 27), ("C3D15", 26), ("C3D20RT", 25), ("C3D27", 29),
+    ]
+
+    # Compile resolve_abq_vtype directly from _ODB_EXTRACT_SCRIPT without importing odbAccess
+    odb_ns: dict[str, object] = {}
+    prefix_lines = [
+        ln for ln in _ODB_EXTRACT_SCRIPT.split("def main():")[0].splitlines()
+        if "odbAccess" not in ln
+    ]
+    exec("\n".join(prefix_lines), odb_ns)  # noqa: S102
+    resolve_odb = odb_ns["resolve_abq_vtype"]
+    assert callable(resolve_odb)
+
+    for etype, vtk_id in expected:
+        resolved = resolve_abaqus_element_type(etype)
+        assert resolved is not None and resolved[0] == vtk_id, f"inp_reader mismatch on {etype}: {resolved}"
+        assert resolve_odb(etype) == vtk_id, f"odb_reader mismatch on {etype}"
+    assert resolve_abaqus_element_type("COH2D4P") == (9, 6)
+    assert resolve_abaqus_element_type("COH3D6P") == (13, 9)
+    assert resolve_abaqus_element_type("COH3D8P") == (12, 12)
+    assert resolve_abaqus_element_type("C3D42") is None
+    assert resolve_odb("COH3D8P") == 12
+    assert resolve_odb("C3D42") is None
+
+    # Full multi-family .inp deck
+    nodes = [f"{i + 1}, {x}, {y}, {z}" for i, (x, y, z) in enumerate(_pts27())]
+    deck = "\n".join([
+        "*HEADING",
+        "Python multi-family element test",
+        "*NODE",
+        *nodes,
+        "*ELEMENT, TYPE=MASS, ELSET=E_MASS", "1, 1",
+        "*ELEMENT, TYPE=B31OS, ELSET=E_BEAM", "2, 1, 2",
+        "*ELEMENT, TYPE=PIPE31, ELSET=E_PIPE", "3, 2, 3",
+        "*ELEMENT, TYPE=S4R5, ELSET=E_S4", "4, 1, 2, 5, 4",
+        "*ELEMENT, TYPE=S9R5, ELSET=E_S9", "5, 1, 3, 9, 7, 2, 6, 8, 4, 5",
+        "*ELEMENT, TYPE=CPE4RHT, ELSET=E_CPE", "6, 2, 3, 6, 5",
+        "*ELEMENT, TYPE=C3D8RT, ELSET=E_H8", "7, 1, 2, 5, 4, 10, 11, 14, 13",
+        "*ELEMENT, TYPE=SC8R, ELSET=E_SC8", "8, 2, 3, 6, 5, 11, 12, 15, 14",
+        "*ELEMENT, TYPE=COH3D8, ELSET=E_COH", "9, 4, 5, 8, 7, 13, 14, 17, 16",
+        "*ELEMENT, TYPE=C3D10MT, ELSET=E_T10", "10, 1, 3, 7, 19, 2, 5, 4, 10, 11, 13",
+        "*ELEMENT, TYPE=C3D13, ELSET=E_P13", "11, 1, 3, 9, 7, 23, 2, 6, 8, 4, 10, 12, 18, 16",
+        "*ELEMENT, TYPE=C3D27, ELSET=E_H27",
+        "12, 1, 3, 9, 7, 19, 21, 27, 25, 2, 6, 8, 4, 20, 24, 26, 22, 10, 12, 18, 16, 5, 23, 11, 15, 17, 13, 14",
+    ])
+    inp_file = tmp_path / "matrix.inp"
+    inp_file.write_text(deck, encoding="utf-8")
+    ds = read_abaqus_inp(inp_file)
+    assert sum(ds.timesteps[0].cell_types_summary.values()) == 12
+    assert ds.timesteps[0].num_volume_cells == 6
+    assert ds.timesteps[0].num_surface_cells > 10
+    assert all("unsupported" not in w.lower() for w in ds.warnings)
+
+
+def test_ansys_cdb_extended_elements(tmp_path: Path) -> None:
+    assert _infer_vtk_cell([1], 21)[0] == 1
+    assert _infer_vtk_cell([1, 2], 188)[0] == 3
+    assert _infer_vtk_cell([1, 2, 3], 189)[0] == 21
+    assert _infer_vtk_cell([1, 2, 3, 4], 181)[0] == 9
+    assert _infer_vtk_cell(list(range(1, 9)), 183)[0] == 23
+    assert _infer_vtk_cell(list(range(1, 21)), 186)[0] == 25
+    assert _infer_vtk_cell(list(range(1, 28)), 186)[0] == 29
+
+    pts = _pts27()[:20]
+    nblock = [f"{i + 1:8d}{x:20.13e}{y:20.13e}{z:20.13e}" for i, (x, y, z) in enumerate(pts)]
+    cdb = "\n".join([
+        "/PREP7",
+        "ET,1,21", "ET,2,189", "ET,3,183", "ET,4,186",
+        "NBLOCK,3", "(1i8,3e20.13)", *nblock, "-1",
+        "EBLOCK,19,SOLID", "(19i8)",
+        *[
+            "".join(f"{v:8d}" for v in row)
+            for row in [
+                [1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 1],
+                [1, 2, 1, 1, 0, 0, 0, 0, 3, 0, 2, 1, 2, 3],
+                [1, 3, 1, 1, 0, 0, 0, 0, 8, 0, 3, 1, 2, 5, 4, 6, 7, 8, 9],
+                [1, 4, 1, 1, 0, 0, 0, 0, 20, 0, 4, 1, 2, 5, 4, 10, 11, 14, 13],
+                [6, 7, 8, 9, 12, 15, 16, 17, 18, 19, 20, 3],
+            ]
+        ],
+        "-1",
+    ])
+    cdb_file = tmp_path / "matrix.cdb"
+    cdb_file.write_text(cdb, encoding="utf-8")
+    ds = read_ansys_cdb(cdb_file)
+    assert sum(ds.timesteps[0].cell_types_summary.values()) == 4
+    assert ds.timesteps[0].num_volume_cells == 1
+    assert ds.timesteps[0].num_surface_cells >= 6
+
+
+def test_vtk_surface_higher_order_and_triangle_strip() -> None:
+    cells = [
+        (6, np.array([0, 1, 3, 4, 6], dtype=np.int64)),
+        (28, np.array([0, 2, 8, 6, 1, 5, 7, 3, 4], dtype=np.int64)),
+        (29, np.array([0, 2, 8, 6, 18, 20, 26, 24, 1, 5, 7, 3, 19, 23, 25, 21, 9, 11, 17, 15, 4, 22, 10, 14, 16, 12, 13], dtype=np.int64)),
+        (32, np.array([0, 2, 6, 18, 20, 24, 1, 4, 3, 19, 22, 21, 9, 11, 15, 10, 14, 12], dtype=np.int64)),
+        (34, np.array([0, 2, 6, 1, 4, 3, 5], dtype=np.int64)),
+        (35, np.array([0, 1, 2, 3], dtype=np.int64)),
+    ]
+    polys, lines, _s2c, summary, num_vol, num_surf = extract_surface_and_wireframe(cells)
+    assert sum(summary.values()) == 6
+    assert num_vol == 2
+    assert num_surf >= 10
+    assert len(polys) > 0
+    assert len(lines) > 0
+
+
+def test_med_msh_xdmf_higher_order_elements(tmp_path: Path) -> None:
+    # 1. MED with SE4, TR7, QU9, P18, H27
+    med_file = tmp_path / "higher.med"
+    pts = np.asarray(_pts27(), dtype=np.float64)
+    with h5py.File(med_file, "w") as f:
+        ens = f.create_group("ENS_MAA/M/-0000000000000000001-0000000000000000001")
+        noe = ens.create_group("NOE")
+        noe.create_dataset("COO", data=pts.T.reshape(-1))
+        mai = ens.create_group("MAI")
+        mai.create_group("SE4").create_dataset("NOD", data=np.array([1, 2, 3, 4], dtype=np.int32))
+        mai.create_group("TR7").create_dataset("NOD", data=np.array([1, 3, 7, 2, 5, 4, 6], dtype=np.int32))
+        mai.create_group("QU9").create_dataset("NOD", data=np.array([1, 3, 9, 7, 2, 6, 8, 4, 5], dtype=np.int32))
+        mai.create_group("P18").create_dataset("NOD", data=np.array([1, 3, 7, 19, 21, 25, 2, 5, 4, 20, 23, 22, 10, 12, 16, 11, 14, 13], dtype=np.int32))
+        mai.create_group("H27").create_dataset("NOD", data=np.array([1, 3, 9, 7, 19, 21, 27, 25, 2, 6, 8, 4, 20, 24, 26, 22, 10, 12, 18, 16, 5, 23, 11, 15, 17, 13, 14], dtype=np.int32))
+    ds_med = read_med_rmed(med_file)
+    assert sum(ds_med.timesteps[0].cell_types_summary.values()) == 5
+    assert ds_med.timesteps[0].num_volume_cells == 2
+    assert ds_med.timesteps[0].num_surface_cells >= 7
+
+    # 2. Gmsh .msh v2.2 with types 10, 12, 13, 21, 26
+    msh_nodes = [f"{i + 1} {x} {y} {z}" for i, (x, y, z) in enumerate(_pts27())]
+    msh_file = tmp_path / "higher.msh"
+    msh_file.write_text("\n".join([
+        "$MeshFormat", "2.2 0 8", "$EndMeshFormat",
+        "$Nodes", "27", *msh_nodes, "$EndNodes",
+        "$Elements", "5",
+        "1 26 2 1 1 1 2 3 4",
+        "2 10 2 1 1 1 3 9 7 2 6 8 4 5",
+        "3 21 2 1 1 1 3 7 2 5 4 6 8 9 10",
+        "4 13 2 1 1 1 3 7 19 21 25 2 5 4 20 23 22 10 12 16 11 14 13",
+        "5 12 2 1 1 1 3 9 7 19 21 27 25 2 6 8 4 20 24 26 22 10 12 18 16 5 23 11 15 17 13 14",
+        "$EndElements",
+    ]), encoding="utf-8")
+    ds_msh = read_gmsh_msh(msh_file)
+    assert ds_msh.timesteps[0].num_volume_cells == 2
+    assert ds_msh.timesteps[0].num_surface_cells == 7
+
+    # 3. XDMF with Hexahedron_27
+    flat_pts = " ".join(f"{x} {y} {z}" for x, y, z in _pts27())
+    xdmf_file = tmp_path / "h27.xdmf"
+    xdmf_file.write_text(
+        f'<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="H27" GridType="Uniform">'
+        f'<Topology TopologyType="Hexahedron_27" NumberOfElements="1">'
+        f'<DataItem Format="XML" Dimensions="1 27">0 2 8 6 18 20 26 24 1 5 7 3 19 23 25 21 9 11 17 15 4 22 10 14 16 12 13</DataItem>'
+        f'</Topology><Geometry GeometryType="XYZ">'
+        f'<DataItem Format="XML" Dimensions="27 3">{flat_pts}</DataItem>'
+        f'</Geometry></Grid></Domain></Xdmf>',
+        encoding="utf-8",
+    )
+    ds_xdmf = read_xdmf(xdmf_file)
+    assert ds_xdmf.timesteps[0].num_volume_cells == 1
+    assert ds_xdmf.timesteps[0].num_surface_cells == 6
+
+    # 4. XDMF Mixed stream (codes 35=Quad9, 39=Pyr13, 40=Wedge15, 41=Wedge18, 49=Hex24, 50=Hex27) + group volume classification
+    mixed_stream = [
+        35, 0, 2, 8, 6, 1, 5, 7, 3, 4,
+        39, 0, 2, 8, 6, 22, 1, 5, 7, 3, 9, 11, 17, 15,
+        40, 0, 2, 6, 18, 20, 24, 1, 4, 3, 19, 22, 21, 9, 11, 15,
+        41, 0, 2, 6, 18, 20, 24, 1, 4, 3, 19, 22, 21, 9, 11, 15, 10, 14, 12,
+        49, 0, 2, 8, 6, 18, 20, 26, 24, 1, 5, 7, 3, 19, 23, 25, 21, 9, 11, 17, 15, 4, 22, 10, 14,
+        50, 0, 2, 8, 6, 18, 20, 26, 24, 1, 5, 7, 3, 19, 23, 25, 21, 9, 11, 17, 15, 4, 22, 10, 14, 16, 12, 13,
+    ]
+    xdmf_mixed = tmp_path / "mixed.xdmf"
+    xdmf_mixed.write_text(
+        f'<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="MIX" GridType="Uniform">'
+        f'<Topology TopologyType="Mixed" NumberOfElements="6">'
+        f'<DataItem Format="XML" Dimensions="{len(mixed_stream)}">{" ".join(map(str, mixed_stream))}</DataItem>'
+        f'</Topology><Geometry GeometryType="XYZ">'
+        f'<DataItem Format="XML" Dimensions="27 3">{flat_pts}</DataItem>'
+        f'</Geometry><Attribute Name="CellTag" AttributeType="Scalar" Center="Cell">'
+        f'<DataItem Format="XML" Dimensions="6">1 1 2 2 3 3</DataItem>'
+        f'</Attribute></Grid></Domain></Xdmf>',
+        encoding="utf-8",
+    )
+    ds_mixed = read_xdmf(xdmf_mixed)
+    assert sum(ds_mixed.timesteps[0].cell_types_summary.values()) == 6
+    assert ds_mixed.timesteps[0].num_volume_cells == 5
+    # Verify groups.py recognizes higher-order volume types (29, 31, 32, 33, 64..67) as 3D elements
+    from fem_workbench_core.groups import _VOL_VTK_TYPES
+    assert {29, 31, 32, 33, 64, 65, 66, 67}.issubset(_VOL_VTK_TYPES)
+    assert len(ds_mixed.groups) >= 3

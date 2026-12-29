@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,25 +16,56 @@ from ..surface import (
     extract_surface_and_wireframe_with_partners,
 )
 
-# Abaqus element type -> VTK cell type
-_ABAQUS_TO_VTK: dict[str, int] = {
-    "T3D2": 3, "B31": 3, "B32": 21, "T2D2": 3,
-    "S3": 5, "S3R": 5, "STRI3": 5, "CPS3": 5, "CPE3": 5, "CAX3": 5,
-    "STRI65": 22, "CPS6": 22, "CPE6": 22,
-    "S4": 9, "S4R": 9, "CPS4": 9, "CPS4R": 9, "CPE4": 9, "CPE4R": 9, "CAX4": 9, "CAX4R": 9,
-    "S8": 23, "S8R": 23, "CPS8": 23, "CPE8": 23,
-    "C3D4": 10, "C3D4H": 10,
-    "C3D10": 24, "C3D10M": 24, "C3D10H": 24,
-    "C3D6": 13, "C3D15": 26,
-    "C3D5": 14,
-    "C3D8": 12, "C3D8R": 12, "C3D8I": 12, "C3D8H": 12,
-    "C3D20": 25, "C3D20R": 25, "C3D20H": 25,
+_ABAQUS_EXACT_TO_VTK: dict[str, tuple[int, int]] = {
+    "MASS": (1, 1), "ROTARYI": (1, 1), "SPRING1": (1, 1), "DASHPOT1": (1, 1),
+    "HEATCAP": (1, 1), "AC1D1": (1, 1), "JOINTC": (1, 1),
+    "SPRINGA": (3, 2), "SPRING2": (3, 2), "DASHPOTA": (3, 2), "DASHPOT2": (3, 2),
+    "GAPUNI": (3, 2), "FRAME2D": (3, 2), "FRAME3D": (3, 2), "ITSCYL": (3, 2),
+    "FLUID2": (3, 2), "FP2D2": (3, 2), "FP3D2": (3, 2),
+    "RB2D2": (3, 2), "R2D2": (3, 2), "RAX2": (3, 2), "CONN2D2": (3, 2), "CONN3D2": (3, 2),
+    "STRI3": (5, 3), "STRI65": (22, 6),
+    "CIN3D8": (12, 8), "CIN3D12R": (26, 12), "CIN3D18R": (25, 18),
+    "COH2D4P": (9, 6), "COHAX4P": (9, 6), "COH3D6P": (13, 9), "COH3D8P": (12, 12),
 }
 
-_EXPECTED_NODES: dict[int, int] = {
-    3: 2, 5: 3, 9: 4, 10: 4, 12: 8, 13: 6, 14: 5,
-    21: 3, 22: 6, 23: 8, 24: 10, 25: 20, 26: 15,
+_ABAQUS_3D_NODE_MAP: dict[int, int] = {
+    4: 10, 5: 14, 6: 13, 8: 12, 10: 24, 13: 27, 15: 26, 20: 25, 27: 29,
 }
+_ABAQUS_2D_NODE_MAP: dict[int, int] = {
+    3: 5, 4: 9, 6: 22, 8: 23, 9: 28,
+}
+_RE_ABAQUS_3D = re.compile(r"^(?:C3D|DC3D|AC3D|Q3D|EMC3D|CIN3D|COH3D|SC)(27|20|15|13|10|8|6|5|4)(?:[A-Z][A-Z0-9]*)?$")
+_RE_ABAQUS_2D = re.compile(
+    r"^(?:CPS|CPEG|CPE|CAX|CGAX|DC2D|DCAX|AC2D|COH2D|COHAX|CINPE|CINPS|CINAX|M3D|R3D|SFM3D|DS|F3D|Q2D|S)(3|4|6|8|9)(?:[A-Z][A-Z0-9]*)?$"
+)
+_RE_ABAQUS_1D3 = re.compile(r"^(?:B22|B32|PIPE22|PIPE32|T2D3|T3D3|DC1D3|SAX2|SAXA2|ELBOW32)[A-Z0-9]*$")
+_RE_ABAQUS_1D2 = re.compile(r"^(?:B21|B23|B31|B33|PIPE21|PIPE31|T2D2|T3D2|DC1D2|SAX1|SAXA1|ELBOW31)[A-Z0-9]*$")
+
+
+def resolve_abaqus_element_type(raw_type: str) -> tuple[int, int] | None:
+    """Resolve any standard Abaqus 0D/1D/2D/3D element type name to (vtk_type, expected_nodes)."""
+    t = raw_type.strip().upper()
+    if not t:
+        return None
+    if t in _ABAQUS_EXACT_TO_VTK:
+        return _ABAQUS_EXACT_TO_VTK[t]
+    m3 = _RE_ABAQUS_3D.match(t)
+    if m3:
+        n = int(m3.group(1))
+        vt = _ABAQUS_3D_NODE_MAP.get(n)
+        if vt is not None:
+            return vt, n
+    m2 = _RE_ABAQUS_2D.match(t)
+    if m2:
+        n = int(m2.group(1))
+        vt = _ABAQUS_2D_NODE_MAP.get(n)
+        if vt is not None:
+            return vt, n
+    if _RE_ABAQUS_1D3.match(t):
+        return 21, 3
+    if _RE_ABAQUS_1D2.match(t):
+        return 3, 2
+    return None
 
 # Standard Abaqus element local face corner-node indices -> canonical sorted key lookup
 _ABAQUS_FACE_NODES: dict[int, dict[str, tuple[int, ...]]] = {
@@ -71,8 +103,10 @@ _ABAQUS_FACE_NODES: dict[int, dict[str, tuple[int, ...]]] = {
     },
 }
 _ABAQUS_FACE_NODES[25] = _ABAQUS_FACE_NODES[12]
+_ABAQUS_FACE_NODES[29] = _ABAQUS_FACE_NODES[12]
 _ABAQUS_FACE_NODES[26] = _ABAQUS_FACE_NODES[13]
 _ABAQUS_FACE_NODES[24] = _ABAQUS_FACE_NODES[10]
+_ABAQUS_FACE_NODES[27] = _ABAQUS_FACE_NODES[14]
 
 
 def map_abaqus_element_faces_to_surface(
@@ -114,8 +148,8 @@ def map_abaqus_element_faces_to_surface(
                 if max(loc) < len(nodes):
                     fkey = tuple(sorted(int(nodes[k]) for k in loc))
                     matched.update(poly_face_lookup.get(fkey, ()))
-            elif vtype in (5, 9, 22, 23):
-                nc = 3 if vtype in (5, 22) else 4
+            elif vtype in (5, 9, 22, 23, 28, 34):
+                nc = 3 if vtype in (5, 22, 34) else 4
                 fkey = tuple(sorted(int(v) for v in nodes[:nc]))
                 matched.update(poly_face_lookup.get(fkey, ()))
             elif not ftok and face_tbl:
@@ -304,13 +338,13 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
 
         if kw == "ELEMENT":
             abq_type = params.get("TYPE", "C3D4").upper()
-            vtype = _ABAQUS_TO_VTK.get(abq_type)
-            if vtype is None:
+            resolved_elem = resolve_abaqus_element_type(abq_type)
+            if resolved_elem is None:
                 warnings.append(f"Unsupported Abaqus element TYPE={abq_type}; skipped.")
                 while i < n_lines and not lines[i].strip().startswith("*"):
                     i += 1
                 continue
-            expected_n = _EXPECTED_NODES.get(vtype, 4)
+            vtype, expected_n = resolved_elem
             elset_name = params.get("ELSET", "")
             target = parts[current_part_name]
 

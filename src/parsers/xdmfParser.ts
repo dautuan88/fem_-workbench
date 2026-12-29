@@ -28,10 +28,22 @@ const XDMF_TO_VTK: Record<string, [number, number]> = {
   pyramid: [14, 5],
   edge_3: [21, 3],
   triangle_6: [22, 6],
+  tri_6: [22, 6],
   quadrilateral_8: [23, 8],
-  quadrilateral_9: [23, 9],
+  quad_8: [23, 8],
+  quadrilateral_9: [28, 9],
+  quad_9: [28, 9],
   tetrahedron_10: [24, 10],
+  tet_10: [24, 10],
+  pyramid_13: [27, 13],
+  wedge_15: [26, 15],
+  wedge_18: [32, 18],
   hexahedron_20: [25, 20],
+  hex_20: [25, 20],
+  hexahedron_24: [33, 24],
+  hex_24: [33, 24],
+  hexahedron_27: [29, 27],
+  hex_27: [29, 27],
 };
 
 const XDMF_MIXED_TO_VTK: Record<number, [number, number]> = {
@@ -44,10 +56,16 @@ const XDMF_MIXED_TO_VTK: Record<number, [number, number]> = {
   8: [12, 8],
   9: [14, 5],
   34: [21, 3],
+  35: [28, 9],
   36: [22, 6],
   37: [23, 8],
   38: [24, 10],
+  39: [27, 13],
+  40: [26, 15],
+  41: [32, 18],
   48: [25, 20],
+  49: [33, 24],
+  50: [29, 27],
 };
 
 let cachedMultiRunner: MedHdf5MultiRunner | null = null;

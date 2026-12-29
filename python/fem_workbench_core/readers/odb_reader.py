@@ -22,23 +22,41 @@ from .proprietary_diag import ProprietaryFormatError, inspect_proprietary_result
 _ODB_EXTRACT_SCRIPT = r'''# Auto-generated read-only Abaqus ODB extractor for FEM Workbench
 from __future__ import division
 import json
+import re
 import sys
 import numpy as np
 from odbAccess import openOdb
 
-ABAQUS_TYPE_MAP = {
-    "T3D2": 3, "T3D2H": 3, "B31": 3, "B31H": 3, "B32": 21, "T2D2": 3, "CONN3D2": 3,
-    "S3": 5, "S3R": 5, "S3RS": 5, "STRI3": 5, "CPS3": 5, "CPE3": 5, "CAX3": 5,
-    "STRI65": 22, "CPS6": 22, "CPE6": 22, "CAX6": 22,
-    "S4": 9, "S4R": 9, "S4R5": 9, "CPS4": 9, "CPS4R": 9, "CPE4": 9, "CPE4R": 9, "CAX4": 9, "CAX4R": 9,
-    "S8": 23, "S8R": 23, "CPS8": 23, "CPE8": 23,
-    "C3D4": 10, "C3D4H": 10,
-    "C3D10": 24, "C3D10M": 24, "C3D10H": 24, "C3D10HS": 24,
-    "C3D6": 13, "C3D6H": 13, "C3D15": 26,
-    "C3D5": 14,
-    "C3D8": 12, "C3D8R": 12, "C3D8I": 12, "C3D8H": 12,
-    "C3D20": 25, "C3D20R": 25, "C3D20H": 25,
+ABAQUS_EXACT_MAP = {
+    "MASS": 1, "ROTARYI": 1, "SPRING1": 1, "DASHPOT1": 1, "HEATCAP": 1, "AC1D1": 1, "JOINTC": 1,
+    "SPRINGA": 3, "SPRING2": 3, "DASHPOTA": 3, "DASHPOT2": 3, "GAPUNI": 3,
+    "FRAME2D": 3, "FRAME3D": 3, "ITSCYL": 3, "FLUID2": 3, "FP2D2": 3, "FP3D2": 3,
+    "RB2D2": 3, "R2D2": 3, "RAX2": 3, "CONN2D2": 3, "CONN3D2": 3,
+    "STRI3": 5, "STRI65": 22, "CIN3D8": 12, "CIN3D12R": 26, "CIN3D18R": 25,
+    "COH2D4P": 9, "COHAX4P": 9, "COH3D6P": 13, "COH3D8P": 12,
 }
+_MAP3 = {4: 10, 5: 14, 6: 13, 8: 12, 10: 24, 13: 27, 15: 26, 20: 25, 27: 29}
+_MAP2 = {3: 5, 4: 9, 6: 22, 8: 23, 9: 28}
+_RE3 = re.compile(r"^(?:C3D|DC3D|AC3D|Q3D|EMC3D|CIN3D|COH3D|SC)(27|20|15|13|10|8|6|5|4)(?:[A-Z][A-Z0-9]*)?$")
+_RE2 = re.compile(r"^(?:CPS|CPEG|CPE|CAX|CGAX|DC2D|DCAX|AC2D|COH2D|COHAX|CINPE|CINPS|CINAX|M3D|R3D|SFM3D|DS|F3D|Q2D|S)(3|4|6|8|9)(?:[A-Z][A-Z0-9]*)?$")
+_RE13 = re.compile(r"^(?:B22|B32|PIPE22|PIPE32|T2D3|T3D3|DC1D3|SAX2|SAXA2|ELBOW32)[A-Z0-9]*$")
+_RE12 = re.compile(r"^(?:B21|B23|B31|B33|PIPE21|PIPE31|T2D2|T3D2|DC1D2|SAX1|SAXA1|ELBOW31)[A-Z0-9]*$")
+
+def resolve_abq_vtype(etype):
+    t = str(etype).strip().upper()
+    if t in ABAQUS_EXACT_MAP:
+        return ABAQUS_EXACT_MAP[t]
+    m3 = _RE3.match(t)
+    if m3:
+        return _MAP3.get(int(m3.group(1)))
+    m2 = _RE2.match(t)
+    if m2:
+        return _MAP2.get(int(m2.group(1)))
+    if _RE13.match(t):
+        return 21
+    if _RE12.match(t):
+        return 3
+    return None
 
 def main():
     odb_path = sys.argv[1]
@@ -62,7 +80,7 @@ def main():
                 node_map[(iu, int(node.label))] = gidx
             for el in inst.elements:
                 etype = str(el.type).upper()
-                vtype = ABAQUS_TYPE_MAP.get(etype)
+                vtype = resolve_abq_vtype(etype)
                 if vtype is None:
                     continue
                 nids = [node_map.get((iu, int(nl))) for nl in el.connectivity]

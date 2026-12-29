@@ -31,6 +31,21 @@ VTK_CELL_NAMES: dict[int, str] = {
     25: "VTK_QUADRATIC_HEXAHEDRON",
     26: "VTK_QUADRATIC_WEDGE",
     27: "VTK_QUADRATIC_PYRAMID",
+    28: "VTK_BIQUADRATIC_QUAD",
+    29: "VTK_TRIQUADRATIC_HEXAHEDRON",
+    30: "VTK_QUADRATIC_LINEAR_QUAD",
+    31: "VTK_QUADRATIC_LINEAR_WEDGE",
+    32: "VTK_BIQUADRATIC_QUADRATIC_WEDGE",
+    33: "VTK_BIQUADRATIC_QUADRATIC_HEXAHEDRON",
+    34: "VTK_BIQUADRATIC_TRIANGLE",
+    35: "VTK_CUBIC_LINE",
+    60: "VTK_HIGHER_ORDER_EDGE",
+    61: "VTK_HIGHER_ORDER_TRIANGLE",
+    62: "VTK_HIGHER_ORDER_QUAD",
+    64: "VTK_HIGHER_ORDER_TETRAHEDRON",
+    65: "VTK_HIGHER_ORDER_WEDGE",
+    66: "VTK_HIGHER_ORDER_PYRAMID",
+    67: "VTK_HIGHER_ORDER_HEXAHEDRON",
     68: "VTK_LAGRANGE_CURVE",
     69: "VTK_LAGRANGE_TRIANGLE",
     70: "VTK_LAGRANGE_QUADRILATERAL",
@@ -89,6 +104,21 @@ _QUADRATIC_TO_LINEAR_TYPE = {
     25: 12,
     26: 13,
     27: 14,
+    28: 9,
+    29: 12,
+    30: 9,
+    31: 13,
+    32: 13,
+    33: 12,
+    34: 5,
+    35: 3,
+    60: 3,
+    61: 5,
+    62: 9,
+    64: 10,
+    65: 13,
+    66: 14,
+    67: 12,
     68: 3,
     69: 5,
     70: 9,
@@ -317,6 +347,26 @@ def _extract_surface_core(
     idx5 = np.flatnonzero((base_types == 5) & (lengths >= 3))
     if idx5.size > 0:
         _add_direct_tri(idx5)
+
+    idx6 = np.flatnonzero((base_types == 6) & (lengths >= 3))
+    if idx6.size > 0:
+        s_polys: list[int] = []
+        s_src: list[int] = []
+        s_keys: list[list[int]] = []
+        for ci in idx6:
+            st = int(starts[ci])
+            ln = int(lengths[ci])
+            for k in range(ln - 2):
+                a = int(conn_arr[st + k])
+                b = int(conn_arr[st + (k + 1 if k % 2 == 0 else k + 2)])
+                c = int(conn_arr[st + (k + 2 if k % 2 == 0 else k + 1)])
+                s_polys.extend((3, a, b, c))
+                s_src.append(int(ci))
+                s_keys.append([a, b, c, int(_FACE_SENTINEL)])
+        if s_polys:
+            direct_poly_chunks.append(np.asarray(s_polys, dtype=np.uint32))
+            direct_src_chunks.append(np.asarray(s_src, dtype=np.uint32))
+            direct_key_rows.append(np.asarray(s_keys, dtype=np.uint32))
 
     idx8 = np.flatnonzero((base_types == 8) & (lengths >= 4))
     if idx8.size > 0:
@@ -853,7 +903,7 @@ def slice_surface_or_volume_plane(
     return np.asarray(out_pts, dtype=np.float32), np.asarray(out_lines, dtype=np.uint32)
 
 
-_LINE_VTK_TYPES = frozenset((3, 4, 21, 68, 75))
+_LINE_VTK_TYPES = frozenset((3, 4, 21, 35, 60, 68, 75))
 
 
 def extract_cell_group_extras(

@@ -56,6 +56,10 @@ def _slice_fortran_line(line: str, spec: list[tuple[int, str, int]]) -> list[str
     return fields
 
 
+_ANSYS_1D_ROUTINES = frozenset((3, 4, 8, 10, 14, 44, 180, 188, 189, 288, 289))
+_ANSYS_2D_ROUTINES = frozenset((42, 55, 63, 77, 82, 93, 154, 170, 174, 181, 182, 183, 281))
+
+
 def _infer_vtk_cell(node_ids: list[int], et_routine: int | None) -> tuple[int, list[int]]:
     """Deduplicate degenerate ANSYS hex/quad corner nodes (e.g. SOLID185 collapsed to tet/wedge)."""
     # Deduplicate while preserving order for collapsed SOLID185/SHELL181
@@ -64,15 +68,25 @@ def _infer_vtk_cell(node_ids: list[int], et_routine: int | None) -> tuple[int, l
         if nid > 0 and nid not in unique:
             unique.append(nid)
 
-    if et_routine in (188, 189) or len(unique) == 2:
+    if et_routine == 21 or len(unique) == 1:
+        return 1, unique[:1]
+    if (et_routine in _ANSYS_1D_ROUTINES) or len(unique) == 2:
+        if et_routine in (189, 289) and len(unique) >= 3:
+            return 21, unique[:3]
         return 3, unique[:2]
-    if et_routine in (181, 281):
+    if et_routine in _ANSYS_2D_ROUTINES:
         if len(unique) == 3:
             return 5, unique
         if len(unique) == 4:
             return 9, unique
-        if len(unique) >= 6:
-            return 23, unique[:8]
+        if len(unique) == 6:
+            return 22, unique
+        if len(unique) == 8:
+            return 23, unique
+        if len(unique) >= 9:
+            return 28, unique[:9]
+    if len(unique) == 3:
+        return 5, unique
     if len(unique) == 4:
         return 10, unique
     if len(unique) == 5:
@@ -81,10 +95,20 @@ def _infer_vtk_cell(node_ids: list[int], et_routine: int | None) -> tuple[int, l
         return 13, unique
     if len(unique) == 8:
         return 12, unique
+    if len(unique) == 9:
+        return 28, unique
     if len(unique) == 10:
         return 24, unique
+    if len(unique) == 13:
+        return 27, unique
+    if len(unique) == 15:
+        return 26, unique
+    if len(unique) == 18:
+        return 32, unique
     if len(unique) == 20:
         return 25, unique
+    if len(unique) == 27:
+        return 29, unique
     return (5, unique[:3]) if len(unique) >= 3 else (3, unique)
 
 

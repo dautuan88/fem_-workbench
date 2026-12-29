@@ -18,28 +18,33 @@ const MED_TO_VTK: Record<string, number> = {
   PO1: 1,
   SE2: 3,
   SE3: 21,
+  SE4: 35,
   TR3: 5,
   TR6: 22,
+  TR7: 34,
   QU4: 9,
   QU8: 23,
-  QU9: 23,
+  QU9: 28,
   TE4: 10,
   T10: 24,
   PE6: 13,
   P15: 26,
+  P18: 32,
   PY5: 14,
   P13: 27,
   HE8: 12,
   H20: 25,
-  H27: 25,
+  H27: 29,
 };
 
 const MED_NODES_PER_ELEM: Record<string, number> = {
   PO1: 1,
   SE2: 2,
   SE3: 3,
+  SE4: 4,
   TR3: 3,
   TR6: 6,
+  TR7: 7,
   QU4: 4,
   QU8: 8,
   QU9: 9,
@@ -47,6 +52,7 @@ const MED_NODES_PER_ELEM: Record<string, number> = {
   T10: 10,
   PE6: 6,
   P15: 15,
+  P18: 18,
   PY5: 5,
   P13: 13,
   HE8: 8,
@@ -54,7 +60,7 @@ const MED_NODES_PER_ELEM: Record<string, number> = {
   H27: 27,
 };
 
-const LINE_VTK_TYPES = new Set([3, 4, 21, 68, 75]);
+const LINE_VTK_TYPES = new Set([3, 4, 21, 35, 60, 68, 75]);
 
 let cachedMedRunner: MedHdf5Runner | null = null;
 

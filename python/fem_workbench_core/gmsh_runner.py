@@ -16,8 +16,9 @@ from .surface import extract_surface_and_wireframe
 # Reverse map from Gmsh element type id -> VTK type
 _GMSH_TO_VTK: dict[int, int] = {
     1: 3, 2: 5, 3: 9, 4: 10, 5: 12, 6: 13, 7: 14,
-    8: 21, 9: 22, 10: 23, 11: 24, 12: 25, 13: 26, 14: 27,
+    8: 21, 9: 22, 10: 28, 11: 24, 12: 29, 13: 32, 14: 27,
     15: 1, 16: 23, 17: 25, 18: 26, 19: 27,
+    20: 69, 21: 69, 26: 35, 29: 71, 36: 70, 92: 72,
 }
 
 

@@ -12,24 +12,53 @@ import {
   extractSurfaceAndWireframeFlat,
 } from './vtkParser.js';
 
-const ABAQUS_TO_VTK: Record<string, number> = {
-  T3D2: 3, B31: 3, B32: 21, T2D2: 3,
-  S3: 5, S3R: 5, STRI3: 5, CPS3: 5, CPE3: 5, CAX3: 5,
-  STRI65: 22, CPS6: 22, CPE6: 22,
-  S4: 9, S4R: 9, CPS4: 9, CPS4R: 9, CPE4: 9, CPE4R: 9, CAX4: 9, CAX4R: 9,
-  S8: 23, S8R: 23, CPS8: 23, CPE8: 23,
-  C3D4: 10, C3D4H: 10,
-  C3D10: 24, C3D10M: 24, C3D10H: 24,
-  C3D6: 13, C3D15: 26,
-  C3D5: 14,
-  C3D8: 12, C3D8R: 12, C3D8I: 12, C3D8H: 12,
-  C3D20: 25, C3D20R: 25, C3D20H: 25,
+const ABAQUS_EXACT_TO_VTK: Record<string, [number, number]> = {
+  MASS: [1, 1], ROTARYI: [1, 1], SPRING1: [1, 1], DASHPOT1: [1, 1], HEATCAP: [1, 1], AC1D1: [1, 1], JOINTC: [1, 1],
+  SPRINGA: [3, 2], SPRING2: [3, 2], DASHPOTA: [3, 2], DASHPOT2: [3, 2], GAPUNI: [3, 2],
+  FRAME2D: [3, 2], FRAME3D: [3, 2], ITSCYL: [3, 2], FLUID2: [3, 2], FP2D2: [3, 2], FP3D2: [3, 2],
+  RB2D2: [3, 2], R2D2: [3, 2], RAX2: [3, 2], CONN2D2: [3, 2], CONN3D2: [3, 2],
+  STRI3: [5, 3], STRI65: [22, 6],
+  CIN3D8: [12, 8], CIN3D12R: [26, 12], CIN3D18R: [25, 18],
+  COH2D4P: [9, 6], COHAX4P: [9, 6], COH3D6P: [13, 9], COH3D8P: [12, 12],
 };
 
-const EXPECTED_NODES: Record<number, number> = {
-  3: 2, 5: 3, 9: 4, 10: 4, 12: 8, 13: 6, 14: 5,
-  21: 3, 22: 6, 23: 8, 24: 10, 25: 20, 26: 15,
+const ABAQUS_3D_NODE_MAP: Record<number, number> = {
+  4: 10, 5: 14, 6: 13, 8: 12, 10: 24, 13: 27, 15: 26, 20: 25, 27: 29,
 };
+
+const ABAQUS_2D_NODE_MAP: Record<number, number> = {
+  3: 5, 4: 9, 6: 22, 8: 23, 9: 28,
+};
+
+export function resolveAbaqusElementType(rawType: string): [number, number] | null {
+  const t = rawType.trim().toUpperCase();
+  if (!t) return null;
+  if (ABAQUS_EXACT_TO_VTK[t]) return ABAQUS_EXACT_TO_VTK[t];
+
+  const m3d = t.match(/^(?:C3D|DC3D|AC3D|Q3D|EMC3D|CIN3D|COH3D|SC)(27|20|15|13|10|8|6|5|4)(?:[A-Z][A-Z0-9]*)?$/);
+  if (m3d) {
+    const n = parseInt(m3d[1], 10);
+    const vt = ABAQUS_3D_NODE_MAP[n];
+    if (vt) return [vt, n];
+  }
+
+  const m2d = t.match(
+    /^(?:CPS|CPEG|CPE|CAX|CGAX|DC2D|DCAX|AC2D|COH2D|COHAX|CINPE|CINPS|CINAX|M3D|R3D|SFM3D|DS|F3D|Q2D|S)(3|4|6|8|9)(?:[A-Z][A-Z0-9]*)?$/
+  );
+  if (m2d) {
+    const n = parseInt(m2d[1], 10);
+    const vt = ABAQUS_2D_NODE_MAP[n];
+    if (vt) return [vt, n];
+  }
+
+  if (/^(?:B22|B32|PIPE22|PIPE32|T2D3|T3D3|DC1D3|SAX2|SAXA2|ELBOW32)[A-Z0-9]*$/.test(t)) {
+    return [21, 3];
+  }
+  if (/^(?:B21|B23|B31|B33|PIPE21|PIPE31|T2D2|T3D2|DC1D2|SAX1|SAXA1|ELBOW31)[A-Z0-9]*$/.test(t)) {
+    return [3, 2];
+  }
+  return null;
+}
 
 const ABAQUS_FACE_NODES: Record<number, Record<string, number[]>> = {
   12: { S1: [0, 1, 2, 3], S2: [4, 5, 6, 7], S3: [0, 1, 5, 4], S4: [1, 2, 6, 5], S5: [2, 3, 7, 6], S6: [3, 0, 4, 7] },
@@ -38,8 +67,10 @@ const ABAQUS_FACE_NODES: Record<number, Record<string, number[]>> = {
   14: { S1: [0, 1, 2, 3], S2: [0, 1, 4], S3: [1, 2, 4], S4: [2, 3, 4], S5: [3, 0, 4] },
 };
 ABAQUS_FACE_NODES[25] = ABAQUS_FACE_NODES[12];
+ABAQUS_FACE_NODES[29] = ABAQUS_FACE_NODES[12];
 ABAQUS_FACE_NODES[26] = ABAQUS_FACE_NODES[13];
 ABAQUS_FACE_NODES[24] = ABAQUS_FACE_NODES[10];
+ABAQUS_FACE_NODES[27] = ABAQUS_FACE_NODES[14];
 
 function parseKeywordLine(line: string): [string, Record<string, string>] {
   const parts = line
@@ -260,13 +291,13 @@ export async function parseAbaqusInpText(
       }
     } else if (kw === 'ELEMENT') {
       const abqType = (params.TYPE ?? 'C3D4').toUpperCase();
-      const vtype = ABAQUS_TO_VTK[abqType];
-      if (!vtype) {
+      const resolvedElem = resolveAbaqusElementType(abqType);
+      if (!resolvedElem) {
         warnings.push(`Unsupported Abaqus element TYPE=${abqType}; skipped.`);
         while (i < nLines && !lines[i].trim().startsWith('*')) i++;
         continue;
       }
-      const expN = EXPECTED_NODES[vtype] ?? 4;
+      const [vtype, expN] = resolvedElem;
       const elsetName = params.ELSET ?? '';
       const target = parts.get(currentPartName)!;
       let bufInts: number[] = [];
@@ -738,8 +769,8 @@ export async function parseAbaqusInpText(
             const key = loc.map((k) => nodes[k]).sort((a, b) => a - b).join(',');
             for (const si of polyFaceLookup.get(key) ?? []) matched.add(si);
           }
-        } else if ([5, 9, 22, 23].includes(vtype)) {
-          const nc = vtype === 5 || vtype === 22 ? 3 : 4;
+        } else if ([5, 9, 22, 23, 28, 34].includes(vtype)) {
+          const nc = vtype === 5 || vtype === 22 || vtype === 34 ? 3 : 4;
           const key = nodes.slice(0, nc).sort((a, b) => a - b).join(',');
           for (const si of polyFaceLookup.get(key) ?? []) matched.add(si);
         } else if (!ftok && ftbl) {
@@ -866,23 +897,38 @@ function sliceFortranLine(line: string, spec: Array<[number, string, number]>): 
   return out;
 }
 
+const ANSYS_1D_ROUTINES = new Set([3, 4, 8, 10, 14, 44, 180, 188, 189, 288, 289]);
+const ANSYS_2D_ROUTINES = new Set([42, 55, 63, 77, 82, 93, 154, 170, 174, 181, 182, 183, 281]);
+
 function inferAnsysVtkCell(nodeIds: number[], etRoutine: number | undefined): [number, number[]] {
   const unique: number[] = [];
   for (const nid of nodeIds) {
     if (nid > 0 && !unique.includes(nid)) unique.push(nid);
   }
-  if (etRoutine === 188 || etRoutine === 189 || unique.length === 2) return [3, unique.slice(0, 2)];
-  if (etRoutine === 181 || etRoutine === 281) {
+  if (etRoutine === 21 || unique.length === 1) return [1, unique.slice(0, 1)];
+  if ((etRoutine !== undefined && ANSYS_1D_ROUTINES.has(etRoutine)) || unique.length === 2) {
+    if ((etRoutine === 189 || etRoutine === 289) && unique.length >= 3) return [21, unique.slice(0, 3)];
+    return [3, unique.slice(0, 2)];
+  }
+  if (etRoutine !== undefined && ANSYS_2D_ROUTINES.has(etRoutine)) {
     if (unique.length === 3) return [5, unique];
     if (unique.length === 4) return [9, unique];
-    if (unique.length >= 6) return [23, unique.slice(0, 8)];
+    if (unique.length === 6) return [22, unique];
+    if (unique.length === 8) return [23, unique];
+    if (unique.length >= 9) return [28, unique.slice(0, 9)];
   }
+  if (unique.length === 3) return [5, unique];
   if (unique.length === 4) return [10, unique];
   if (unique.length === 5) return [14, unique];
   if (unique.length === 6) return [13, unique];
   if (unique.length === 8) return [12, unique];
+  if (unique.length === 9) return [28, unique];
   if (unique.length === 10) return [24, unique];
+  if (unique.length === 13) return [27, unique];
+  if (unique.length === 15) return [26, unique];
+  if (unique.length === 18) return [32, unique];
   if (unique.length === 20) return [25, unique];
+  if (unique.length === 27) return [29, unique];
   return unique.length >= 3 ? [5, unique.slice(0, 3)] : [3, unique];
 }
 

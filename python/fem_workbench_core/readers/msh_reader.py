@@ -23,17 +23,33 @@ _GMSH_TO_VTK: dict[int, tuple[int, int]] = {
     7: (14, 5),   # 5-node pyramid
     8: (21, 3),   # 3-node second order line
     9: (22, 6),   # 6-node second order triangle
-    10: (23, 9),  # 9-node second order quadrangle
+    10: (28, 9),  # 9-node second order quadrangle (biquadratic)
     11: (24, 10), # 10-node second order tetrahedron
-    12: (25, 27), # 27-node second order hexahedron
-    13: (26, 18), # 18-node second order prism
+    12: (29, 27), # 27-node second order hexahedron (triquadratic)
+    13: (32, 18), # 18-node second order prism (biquadratic-quadratic)
     14: (27, 14), # 14-node second order pyramid
     15: (1, 1),   # 1-node point
     16: (23, 8),  # 8-node second order quadrangle
     17: (25, 20), # 20-node second order hexahedron
     18: (26, 15), # 15-node second order prism
     19: (27, 13), # 13-node second order pyramid
+    20: (69, 9),  # 9-node third order incomplete triangle
+    21: (69, 10), # 10-node third order triangle
+    26: (35, 4),  # 4-node third order edge (cubic line)
+    29: (71, 20), # 20-node third order tetrahedron
+    36: (70, 16), # 16-node third order quadrangle
+    92: (72, 64), # 64-node third order hexahedron
 }
+
+
+def _vtk_dim(vtype: int) -> int:
+    if vtype in (10, 12, 13, 14, 24, 25, 26, 27, 29, 31, 32, 33, 64, 65, 66, 67, 71, 72, 73, 74, 78, 79, 80, 81):
+        return 3
+    if vtype in (5, 9, 22, 23, 28, 30, 34, 61, 62, 69, 70, 76, 77):
+        return 2
+    if vtype in (3, 4, 21, 35, 60, 68, 75):
+        return 1
+    return 0
 
 
 def _read_line(buf: bytes, pos: int) -> tuple[str, int]:
@@ -211,7 +227,7 @@ def read_gmsh_msh(path: str | Path, include_volume: bool = True) -> FemDataset:
                             raw_cells.append((vtype, nidx))
                             elem_phys_tags.append(ptag)
                             elem_entity_tags.append(etag)
-                            elem_dims.append(3 if vtype in (10, 12, 13, 14, 24, 25, 26, 27) else (2 if vtype in (5, 9, 22, 23) else 1))
+                            elem_dims.append(_vtk_dim(vtype))
                             read_elems += 1
                 else:
                     for _ in range(n_elems):
@@ -226,7 +242,7 @@ def read_gmsh_msh(path: str | Path, include_volume: bool = True) -> FemDataset:
                         raw_cells.append((vtype, nidx))
                         elem_phys_tags.append(ptag)
                         elem_entity_tags.append(etag)
-                        elem_dims.append(3 if vtype in (10, 12, 13, 14, 24, 25, 26, 27) else (2 if vtype in (5, 9, 22, 23) else 1))
+                        elem_dims.append(_vtk_dim(vtype))
             else:
                 if is_binary:
                     n_blocks, _tot, _min_t, _max_t = struct.unpack_from("<4Q", raw, pos)
@@ -275,7 +291,11 @@ def read_gmsh_msh(path: str | Path, include_volume: bool = True) -> FemDataset:
     for i, d in enumerate(elem_dims):
         if d == 2 and elem_phys_tags[i] != 0:
             vtype, nids = raw_cells[i]
-            n_corner = 3 if vtype in (5, 22) else (4 if vtype in (9, 23) else len(nids))
+            n_corner = (
+                3
+                if vtype in (5, 22, 34, 61, 69, 76)
+                else (4 if vtype in (9, 23, 28, 30, 62, 70, 77) else len(nids))
+            )
             if len(nids) >= n_corner >= 3:
                 surface_face_phys[tuple(sorted(int(v) for v in nids[:n_corner]))] = elem_phys_tags[i]
 

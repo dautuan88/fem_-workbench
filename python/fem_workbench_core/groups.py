@@ -9,7 +9,7 @@ import numpy as np
 
 from .surface import _LINE_VTK_TYPES
 
-_VOL_VTK_TYPES = frozenset((10, 11, 12, 13, 14, 24, 25, 26, 27, 71, 72, 73, 74, 78, 79, 80, 81))
+_VOL_VTK_TYPES = frozenset((10, 11, 12, 13, 14, 24, 25, 26, 27, 29, 31, 32, 33, 64, 65, 66, 67, 71, 72, 73, 74, 78, 79, 80, 81))
 _0D_VTK_TYPES = frozenset((1, 2))
 
 _CONTINUOUS_PHYSICS_RE = re.compile(

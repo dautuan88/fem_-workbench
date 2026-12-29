@@ -17,16 +17,22 @@ const GMSH_TO_VTK: Record<number, [number, number]> = {
   7: [14, 5],
   8: [21, 3],
   9: [22, 6],
-  10: [23, 9],
+  10: [28, 9],
   11: [24, 10],
-  12: [25, 27],
-  13: [26, 18],
+  12: [29, 27],
+  13: [32, 18],
   14: [27, 14],
   15: [1, 1],
   16: [23, 8],
   17: [25, 20],
   18: [26, 15],
   19: [27, 13],
+  20: [69, 9],
+  21: [69, 10],
+  26: [35, 4],
+  29: [71, 20],
+  36: [70, 16],
+  92: [72, 64],
 };
 
 function readLine(buf: Uint8Array, pos: number): [string, number] {
@@ -39,9 +45,9 @@ function readLine(buf: Uint8Array, pos: number): [string, number] {
 }
 
 function vtkDim(vtype: number): number {
-  if ([10, 12, 13, 14, 24, 25, 26, 27].includes(vtype)) return 3;
-  if ([5, 9, 22, 23].includes(vtype)) return 2;
-  if ([3, 4, 21].includes(vtype)) return 1;
+  if ([10, 12, 13, 14, 24, 25, 26, 27, 29, 31, 32, 33, 64, 65, 66, 67, 71, 72, 73, 74, 78, 79, 80, 81].includes(vtype)) return 3;
+  if ([5, 9, 22, 23, 28, 30, 34, 61, 62, 69, 70, 76, 77].includes(vtype)) return 2;
+  if ([3, 4, 21, 35, 60, 68, 75].includes(vtype)) return 1;
   return 0;
 }
 
@@ -389,7 +395,12 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
     if (elemDims[i] === 2 && elemPhysTags[i] !== 0) {
       const vt = cellTypesList[i];
       const nids = cellNodesList[i];
-      const nCorner = vt === 5 || vt === 22 ? 3 : vt === 9 || vt === 23 ? 4 : nids.length;
+      const nCorner =
+        vt === 5 || vt === 22 || vt === 34 || vt === 61 || vt === 69 || vt === 76
+          ? 3
+          : vt === 9 || vt === 23 || vt === 28 || vt === 30 || vt === 62 || vt === 70 || vt === 77
+            ? 4
+            : nids.length;
       if (nids.length >= nCorner && nCorner >= 3) {
         const key = nids
           .slice(0, nCorner)

@@ -12,7 +12,11 @@ import {
   validateCodeAsterExport,
 } from '../src/parsers/exportParser.js';
 import { decodeFwb1, decodeFwbAny, encodeFwb1 } from '../src/parsers/fwbCodec.js';
-import { parseAbaqusInpText, parseAnsysCdbText } from '../src/parsers/inpCdbParser.js';
+import {
+  parseAbaqusInpText,
+  parseAnsysCdbText,
+  resolveAbaqusElementType,
+} from '../src/parsers/inpCdbParser.js';
 import { decodeMedNames, parseMedRmedBuffer } from '../src/parsers/medParser.js';
 import { parseGmshMshBuffer } from '../src/parsers/mshParser.js';
 import { buildProprietaryOfflineError } from '../src/parsers/proprietaryHandler.js';
@@ -1451,9 +1455,197 @@ test('Zero-Python D1-D5 regressions: binary v4.1 $Entities, numeric group sort, 
   assert.ok((warnParsed.warnings ?? []).some((w) => /unsupported Gmsh element/i.test(w)));
 
   // D5: unknown XDMF TopologyType rejects clearly instead of silently misinterpreting as Triangle
-  const badXdmf = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="M" GridType="Uniform"><Topology TopologyType="Hexahedron_27" NumberOfElements="1"><DataItem Format="XML" Dimensions="1 3">0 1 2</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="XML" Dimensions="3 3">0 0 0 1 0 0 0 1 0</DataItem></Geometry></Grid></Domain></Xdmf>`;
+  const badXdmf = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="M" GridType="Uniform"><Topology TopologyType="UnknownPoly_99" NumberOfElements="1"><DataItem Format="XML" Dimensions="1 3">0 1 2</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="XML" Dimensions="3 3">0 0 0 1 0 0 0 1 0</DataItem></Geometry></Grid></Domain></Xdmf>`;
   await assert.rejects(
     () => parseXdmfBuffer(Buffer.from(badXdmf, 'utf8'), 'bad.xdmf', async () => new Uint8Array(0)),
     /Unsupported XDMF TopologyType/i
   );
+});
+
+test('v0.2.1 element coverage matrix: Abaqus, ANSYS, VTK higher-order/strip, Gmsh, XDMF, MED', async () => {
+  // 1. Abaqus resolveAbaqusElementType across 0D/1D/2D/3D families & suffixes
+  const abqExpect: Array<[string, number]> = [
+    ['MASS', 1], ['ROTARYI', 1], ['SPRING1', 1],
+    ['B21', 3], ['B31OS', 3], ['B33', 3], ['PIPE31', 3], ['T3D2T', 3], ['CONN3D2', 3], ['SPRINGA', 3],
+    ['B22', 21], ['B32H', 21], ['PIPE32', 21], ['T3D3', 21], ['SAX2', 21],
+    ['S3RT', 5], ['STRI3', 5], ['M3D3', 5], ['R3D3', 5], ['CPS3', 5], ['CPE3H', 5], ['CAX3T', 5], ['DC2D3', 5],
+    ['S4R5', 9], ['M3D4R', 9], ['R3D4', 9], ['CPE4RHT', 9], ['CPEG4I', 9], ['CAX4RP', 9], ['COH2D4', 9], ['SFM3D4R', 9],
+    ['STRI65', 22], ['CPE6M', 22], ['CAX6MT', 22], ['M3D6', 22],
+    ['S8R5', 23], ['CPE8RHT', 23], ['CAX8RP', 23], ['M3D8R', 23], ['DC2D8', 23],
+    ['S9R5', 28], ['M3D9R', 28],
+    ['C3D4T', 10], ['DC3D4', 10], ['AC3D4', 10],
+    ['C3D5', 14], ['C3D6', 13], ['SC6R', 13], ['COH3D6', 13],
+    ['C3D8RT', 12], ['C3D8RH', 12], ['C3D8I', 12], ['SC8R', 12], ['COH3D8', 12], ['DC3D8', 12], ['CIN3D8', 12],
+    ['C3D10MT', 24], ['C3D10HS', 24], ['C3D13', 27], ['C3D15', 26], ['C3D20RT', 25], ['C3D27', 29],
+  ];
+  for (const [etype, expectedVtk] of abqExpect) {
+    const resolved = resolveAbaqusElementType(etype);
+    assert.ok(resolved, `Abaqus ${etype} should resolve`);
+    assert.equal(resolved[0], expectedVtk, `Abaqus ${etype} should map to VTK ${expectedVtk}`);
+  }
+  assert.deepEqual(resolveAbaqusElementType('COH2D4P'), [9, 6]);
+  assert.deepEqual(resolveAbaqusElementType('COH3D6P'), [13, 9]);
+  assert.deepEqual(resolveAbaqusElementType('COH3D8P'), [12, 12]);
+  assert.equal(resolveAbaqusElementType('C3D42'), null);
+
+  // 2. Full multi-family Abaqus .inp deck (0D + 1D + 2D + 3D including C3D8RT, C3D10MT, C3D13, C3D27, SC8R, S9R5, COH3D8, B31OS, PIPE31, MASS)
+  const nodes27: string[] = [];
+  for (let i = 1; i <= 27; i++) {
+    const x = (i - 1) % 3;
+    const y = Math.floor((i - 1) / 3) % 3;
+    const z = Math.floor((i - 1) / 9);
+    nodes27.push(`${i}, ${x}.0, ${y}.0, ${z}.0`);
+  }
+  const abqDeck = [
+    '*HEADING',
+    'Multi-family element matrix test',
+    '*NODE',
+    ...nodes27,
+    '*ELEMENT, TYPE=MASS, ELSET=E_MASS',
+    '1, 1',
+    '*ELEMENT, TYPE=B31OS, ELSET=E_BEAM',
+    '2, 1, 2',
+    '*ELEMENT, TYPE=PIPE31, ELSET=E_PIPE',
+    '3, 2, 3',
+    '*ELEMENT, TYPE=CONN3D2, ELSET=E_CONN',
+    '4, 1, 4',
+    '*ELEMENT, TYPE=S4R5, ELSET=E_SHELL4',
+    '5, 1, 2, 5, 4',
+    '*ELEMENT, TYPE=S9R5, ELSET=E_SHELL9',
+    '6, 1, 3, 9, 7, 2, 6, 8, 4, 5',
+    '*ELEMENT, TYPE=M3D4R, ELSET=E_MEMB',
+    '7, 4, 5, 8, 7',
+    '*ELEMENT, TYPE=R3D3, ELSET=E_RIGID',
+    '8, 1, 2, 4',
+    '*ELEMENT, TYPE=CPE4RHT, ELSET=E_CPE',
+    '9, 2, 3, 6, 5',
+    '*ELEMENT, TYPE=COH2D4, ELSET=E_COH2D',
+    '10, 5, 6, 9, 8',
+    '*ELEMENT, TYPE=C3D8RT, ELSET=E_HEX8',
+    '11, 1, 2, 5, 4, 10, 11, 14, 13',
+    '*ELEMENT, TYPE=SC8R, ELSET=E_CSHELL',
+    '12, 2, 3, 6, 5, 11, 12, 15, 14',
+    '*ELEMENT, TYPE=COH3D8, ELSET=E_COH3D',
+    '13, 4, 5, 8, 7, 13, 14, 17, 16',
+    '*ELEMENT, TYPE=C3D10MT, ELSET=E_TET10',
+    '14, 1, 3, 7, 19, 2, 5, 4, 10, 11, 13',
+    '*ELEMENT, TYPE=C3D13, ELSET=E_PYR13',
+    '15, 1, 3, 9, 7, 23, 2, 6, 8, 4, 10, 12, 18, 16',
+    '*ELEMENT, TYPE=C3D27, ELSET=E_HEX27',
+    '16, 1, 3, 9, 7, 19, 21, 27, 25, 2, 6, 8, 4, 20, 24, 26, 22, 10, 12, 18, 16, 5, 23, 11, 15, 17, 13, 14',
+  ].join('\n');
+  const abqParsed = await parseAbaqusInpText(abqDeck, 'matrix.inp');
+  const abqTotalCells = Object.values(abqParsed.timesteps[0].cellTypesSummary).reduce((a, b) => a + b, 0);
+  assert.equal(abqTotalCells, 16);
+  assert.equal(abqParsed.timesteps[0].numVolumeCells, 6);
+  assert.ok(abqParsed.timesteps[0].numSurfaceCells > 10);
+  assert.ok((abqParsed.warnings ?? []).every((w) => !/unsupported/i.test(w)));
+
+  // 3. ANSYS .cdb with MASS21, BEAM189, PLANE183, SOLID186 (20-node hex)
+  const cdbLines = [
+    '/PREP7',
+    'ET,1,21',
+    'ET,2,189',
+    'ET,3,183',
+    'ET,4,186',
+    'NBLOCK,3',
+    '(1i8,3e20.13)',
+    ...Array.from({ length: 20 }, (_, i) => {
+      const id = i + 1;
+      const x = i % 3;
+      const y = Math.floor(i / 3) % 3;
+      const z = Math.floor(i / 9);
+      return `${String(id).padStart(8)}${x.toFixed(13).padStart(20)}${y.toFixed(13).padStart(20)}${z.toFixed(13).padStart(20)}`;
+    }),
+    '-1',
+    'EBLOCK,19,SOLID',
+    '(19i8)',
+    ...[
+      [1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 1],
+      [1, 2, 1, 1, 0, 0, 0, 0, 3, 0, 2, 1, 2, 3],
+      [1, 3, 1, 1, 0, 0, 0, 0, 8, 0, 3, 1, 2, 5, 4, 6, 7, 8, 9],
+      [1, 4, 1, 1, 0, 0, 0, 0, 20, 0, 4, 1, 2, 5, 4, 10, 11, 14, 13],
+      [6, 7, 8, 9, 12, 15, 16, 17, 18, 19, 20, 3],
+    ].map((row) => row.map((v) => String(v).padStart(8)).join('')),
+    '-1',
+  ].join('\n');
+  const cdbParsed = parseAnsysCdbText(cdbLines, 'matrix.cdb');
+  const cdbTotalCells = Object.values(cdbParsed.timesteps[0].cellTypesSummary).reduce((a, b) => a + b, 0);
+  assert.equal(cdbTotalCells, 4);
+  assert.equal(cdbParsed.timesteps[0].numVolumeCells, 1);
+  assert.ok(cdbParsed.timesteps[0].numSurfaceCells >= 6);
+
+  // 4. VTK .vtu with VTK_TRIANGLE_STRIP (6), BIQUADRATIC_QUAD (28), TRIQUADRATIC_HEX (29), BIQUAD_WEDGE (32), BIQUAD_TRI (34), CUBIC_LINE (35)
+  const pts27 = [];
+  for (let i = 0; i < 27; i++) pts27.push(i % 3, Math.floor(i / 3) % 3, Math.floor(i / 9));
+  const vtuCells = [
+    [0, 1, 3, 4, 6], // type 6 (triangle strip -> 3 tris)
+    [0, 2, 8, 6, 1, 5, 7, 3, 4], // type 28 (biquad quad -> 1 quad)
+    [0, 2, 8, 6, 18, 20, 26, 24, 1, 5, 7, 3, 19, 23, 25, 21, 9, 11, 17, 15, 4, 22, 10, 14, 16, 12, 13], // type 29 (triquad hex -> 6 quads)
+    [0, 2, 6, 18, 20, 24, 1, 4, 3, 19, 22, 21, 9, 11, 15, 10, 14, 12], // type 32 (biquad wedge -> 5 faces)
+    [0, 2, 6, 1, 4, 3, 5], // type 34 (biquad tri -> 1 tri)
+    [0, 1, 2, 3], // type 35 (cubic line -> 1 edge)
+  ];
+  const connFlat = vtuCells.flat();
+  const offsets: number[] = [];
+  let acc = 0;
+  for (const c of vtuCells) { acc += c.length; offsets.push(acc); }
+  const vtuXml = `<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="27" NumberOfCells="6">
+      <Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">${pts27.join(' ')}</DataArray></Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">${connFlat.join(' ')}</DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">${offsets.join(' ')}</DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">6 28 29 32 34 35</DataArray>
+      </Cells>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>`;
+  const vtuParsed = parseVtkFileBuffer(Buffer.from(vtuXml, 'utf8'), 'higher_order.vtu');
+  const vtuTotalCells = Object.values(vtuParsed.timesteps[0].cellTypesSummary).reduce((a, b) => a + b, 0);
+  assert.equal(vtuTotalCells, 6);
+  assert.equal(vtuParsed.timesteps[0].numVolumeCells, 2);
+  // 3 (strip) + 7 (hex27 + wedge18 non-shared faces) + non-coincident 2D faces >= 10
+  assert.ok(vtuParsed.timesteps[0].numSurfaceCells >= 10);
+  assert.ok(vtuParsed.timesteps[0].lines.length > 0);
+
+  // 5. Gmsh .msh v2.2 with higher-order types 10 (quad9), 12 (hex27), 13 (prism18), 21 (tri10), 26 (cubic line)
+  const mshNodes = Array.from({ length: 27 }, (_, i) => `${i + 1} ${i % 3} ${Math.floor(i / 3) % 3} ${Math.floor(i / 9)}`);
+  const mshHigher = [
+    '$MeshFormat', '2.2 0 8', '$EndMeshFormat',
+    '$Nodes', '27', ...mshNodes, '$EndNodes',
+    '$Elements', '5',
+    '1 26 2 1 1 1 2 3 4',
+    '2 10 2 1 1 1 3 9 7 2 6 8 4 5',
+    '3 21 2 1 1 1 3 7 2 5 4 6 8 9 10',
+    '4 13 2 1 1 1 3 7 19 21 25 2 5 4 20 23 22 10 12 16 11 14 13',
+    '5 12 2 1 1 1 3 9 7 19 21 27 25 2 6 8 4 20 24 26 22 10 12 18 16 5 23 11 15 17 13 14',
+    '$EndElements',
+  ].join('\n');
+  const mshParsed = parseGmshMshBuffer(Buffer.from(mshHigher, 'utf8'), 'higher.msh');
+  assert.equal(mshParsed.timesteps[0].numVolumeCells, 2); // 3D max_dim keeps hex27 + prism18
+  assert.equal(mshParsed.timesteps[0].numSurfaceCells, 7);
+  assert.ok((mshParsed.warnings ?? []).every((w) => !/unsupported/i.test(w)));
+
+  // 6. XDMF with Hexahedron_27 & real Mixed stream (codes 35=Quad9, 39=Pyr13, 40=Wedge15, 41=Wedge18, 49=Hex24, 50=Hex27)
+  const xdmfHex27 = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="H27" GridType="Uniform"><Topology TopologyType="Hexahedron_27" NumberOfElements="1"><DataItem Format="XML" Dimensions="1 27">0 2 8 6 18 20 26 24 1 5 7 3 19 23 25 21 9 11 17 15 4 22 10 14 16 12 13</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="XML" Dimensions="27 3">${pts27.join(' ')}</DataItem></Geometry></Grid></Domain></Xdmf>`;
+  const xdmfParsed = await parseXdmfBuffer(Buffer.from(xdmfHex27, 'utf8'), 'h27.xdmf', async () => new Uint8Array(0));
+  assert.equal(xdmfParsed.timesteps[0].numVolumeCells, 1);
+  assert.equal(xdmfParsed.timesteps[0].numSurfaceCells, 6);
+
+  const mixedStream = [
+    35, 0, 2, 8, 6, 1, 5, 7, 3, 4,
+    39, 0, 2, 8, 6, 22, 1, 5, 7, 3, 9, 11, 17, 15,
+    40, 0, 2, 6, 18, 20, 24, 1, 4, 3, 19, 22, 21, 9, 11, 15,
+    41, 0, 2, 6, 18, 20, 24, 1, 4, 3, 19, 22, 21, 9, 11, 15, 10, 14, 12,
+    49, 0, 2, 8, 6, 18, 20, 26, 24, 1, 5, 7, 3, 19, 23, 25, 21, 9, 11, 17, 15, 4, 22, 10, 14,
+    50, 0, 2, 8, 6, 18, 20, 26, 24, 1, 5, 7, 3, 19, 23, 25, 21, 9, 11, 17, 15, 4, 22, 10, 14, 16, 12, 13,
+  ];
+  const xdmfMixed = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="MIX" GridType="Uniform"><Topology TopologyType="Mixed" NumberOfElements="6"><DataItem Format="XML" Dimensions="${mixedStream.length}">${mixedStream.join(' ')}</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="XML" Dimensions="27 3">${pts27.join(' ')}</DataItem></Geometry></Grid></Domain></Xdmf>`;
+  const xdmfMixedParsed = await parseXdmfBuffer(Buffer.from(xdmfMixed, 'utf8'), 'mixed.xdmf', async () => new Uint8Array(0));
+  const xdmfMixedTotal = Object.values(xdmfMixedParsed.timesteps[0].cellTypesSummary).reduce((a, b) => a + b, 0);
+  assert.equal(xdmfMixedTotal, 6);
+  assert.equal(xdmfMixedParsed.timesteps[0].numVolumeCells, 5);
 });

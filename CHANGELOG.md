@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.1] - 2026-12-29
+
+### Fixed & Added (Complete Multi-Format FEM Element Coverage Parity — Field REX)
+- **Abaqus `.inp` & `.odb` Full Element-Family Resolver (`src/parsers/inpCdbParser.ts`, `python/fem_workbench_core/readers/inp_reader.py`, `python/fem_workbench_core/readers/odb_reader.py`)**:
+  - Replaced the narrow ~25-element hardcoded map with a unified `resolveAbaqusElementType()` / `resolve_abq_vtype()` resolver covering 0D (`MASS`, `ROTARYI`, `SPRING1`, `DASHPOT1`, `HEATCAP`, `AC1D1`, `JOINTC`), 1D (`B21/22/23/31/32/33`, `PIPE21/22/31/32`, `T2D2/3`, `T3D2/3`, `DC1D2/3`, `SAX1/2`, `SAXA1/2`, `ELBOW31/32`, `CONN2D2/3D2`, `SPRINGA/2`, `DASHPOTA/2`, `GAPUNI`, `FRAME2D/3D`, `RB2D2`, `R2D2`, `RAX2`), 2D (`S3/4/6/8/9`, `STRI3/65`, `CPS/CPE/CPEG/CAX/CGAX/DC2D/DCAX/AC2D/COH2D/COHAX/CINPE/CINPS/CINAX/M3D/R3D/SFM3D/DS/F3D/Q2D` with all reduced/hybrid/thermal/modified/incompatible/pore-pressure suffixes), and 3D (`C3D/DC3D/AC3D/Q3D/EMC3D/CIN3D/COH3D/SC` x `4/5/6/8/10/13/15/20/27`), plus `C3D13`, `C3D27`, and `S9R5` face extraction.
+- **VTK Core Higher-Order Cells & Triangle Strips (`src/parsers/vtkParser.ts`, `src/parsers/qualityTs.ts`, `python/fem_workbench_core/surface.py`)**:
+  - Added `VTK_TRIANGLE_STRIP (6)` triangulation, `VTK_BIQUADRATIC_QUAD (28)`, `VTK_TRIQUADRATIC_HEXAHEDRON (29)`, `VTK_QUADRATIC_LINEAR_QUAD (30)`, `VTK_QUADRATIC_LINEAR_WEDGE (31)`, `VTK_BIQUADRATIC_QUADRATIC_WEDGE (32)`, `VTK_BIQUADRATIC_QUADRATIC_HEXAHEDRON (33)`, `VTK_BIQUADRATIC_TRIANGLE (34)`, `VTK_CUBIC_LINE (35)`, and `VTK_HIGHER_ORDER_* (60..67)` across both TS and Python surface/wireframe/quality pipelines.
+- **ANSYS `.cdb`, MED/RMED, Gmsh `.msh`, and XDMF Parity (`src/parsers/medParser.ts`, `mshParser.ts`, `xdmfParser.ts`, `python/fem_workbench_core/readers/*.py`, `gmsh_runner.py`)**:
+  - **ANSYS `.cdb`**: Added `MASS21`, 1D beam/link/pipe/spring routines (`3, 4, 8, 10, 14, 44, 180, 188, 189, 288, 289`), 2D shell/plane/contact routines, and `1/3/9/13/15/18/27`-node cells.
+  - **MED/RMED**: Added `SE4` (cubic edge -> `35`), `TR7` (7-node tri -> `34`), `P18` (18-node wedge -> `32`), and exact `QU9 -> 28`, `H27 -> 29` mapping.
+  - **Gmsh `.msh`**: Added cubic/higher-order types `20, 21, 26, 29, 36, 92` and updated `vtkDim` / `surfaceFacePhys` corner extraction.
+  - **XDMF**: Added `Hexahedron_24`, `Hexahedron_27`, `Wedge_15`, `Wedge_18`, `Pyramid_13`, official short aliases (`tri_6`, `quad_8`, `quad_9`, `tet_10`, `hex_20`, `hex_24`, `hex_27`), and mixed codes `35, 39, 40, 41, 49, 50`.
+- **Element-Matrix Regression Suite (`test/vtkParser.test.ts`, `python/tests/test_element_coverage.py`)**: Locked full TS + Python parity tests across all 6 formats.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added (Zero-Python First-Priority File Reading Architecture)
