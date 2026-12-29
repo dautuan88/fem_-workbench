@@ -1,7 +1,5 @@
-import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { FemViewerProvider } from '../editors/femViewerProvider.js';
@@ -13,38 +11,11 @@ import {
   snapshotFemOutputDir,
 } from './femScriptDetector.js';
 import { FenicsxRunner } from './fenicsxRunner.js';
-import { resolveDefaultDockerPlatform } from './onboardingHelpers.js';
-
-const execFileAsync = promisify(execFile);
-
-async function commandExistsOnPath(cmd: string): Promise<boolean> {
-  if (!cmd) return false;
-  if (cmd.includes('/') || cmd.includes('\\')) {
-    try {
-      await fs.access(cmd);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  const locator = process.platform === 'win32' ? 'where' : 'which';
-  try {
-    await execFileAsync(locator, [cmd], { timeout: 3000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function dockerImageExists(imageTag: string): Promise<boolean> {
-  if (!imageTag) return false;
-  try {
-    await execFileAsync('docker', ['image', 'inspect', imageTag], { timeout: 2500 });
-    return true;
-  } catch {
-    return false;
-  }
-}
+import {
+  commandExistsOnPath,
+  resolveCodeAsterExecution,
+  resolveSalomeExecution,
+} from './solverRuntimeAdapter.js';
 
 export class FemScriptCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly changeEmitter = new vscode.EventEmitter<void>();
@@ -169,6 +140,7 @@ export class SmartScriptRunner {
       solverId: det.kind,
       executable: execSpec.executable,
       args: execSpec.args,
+      shellCommandLine: execSpec.shellCommandLine,
       failMessage: (code) =>
         `${det.label} script '${scriptName}' exited with code ${code ?? 'unknown'}. Check the terminal output.`,
       emptyResultMessage: `${det.label} script '${scriptName}' completed cleanly (no new mesh/result file detected in folder).`,
@@ -227,11 +199,14 @@ export class SmartScriptRunner {
     solverId: string;
     executable: string;
     args: string[];
+    shellCommandLine?: string;
     failMessage: (code: number | undefined) => string;
     emptyResultMessage: string;
   }): Promise<void> {
     const beforeSnap = await snapshotFemOutputDir(opts.scriptDir);
-    const shellExec = new vscode.ShellExecution(opts.executable, opts.args, { cwd: opts.scriptDir });
+    const shellExec = opts.shellCommandLine
+      ? new vscode.ShellExecution(opts.shellCommandLine, { cwd: opts.scriptDir })
+      : new vscode.ShellExecution(opts.executable, opts.args, { cwd: opts.scriptDir });
     const taskScope =
       vscode.workspace.getWorkspaceFolder(opts.targetUri) ??
       (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
@@ -309,50 +284,48 @@ export class SmartScriptRunner {
   private async resolveTaskCommand(
     det: FemScriptDetection,
     uri: vscode.Uri
-  ): Promise<{ executable: string; args: string[] } | null> {
+  ): Promise<{ executable: string; args: string[]; shellCommandLine?: string } | null> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const scriptDir = path.dirname(uri.fsPath);
     const scriptName = path.basename(uri.fsPath);
 
     if (det.kind === 'code_aster_py') {
-      const runnerCfg = cfg.get<string>('codeAster.runner', 'auto').trim() || 'auto';
-      const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest').trim();
-      const dockerPlatform = resolveDefaultDockerPlatform(
-        process.platform,
-        process.arch,
-        cfg.get<string>('codeAster.dockerPlatform', '')
-      );
-
-      if (runnerCfg !== 'docker') {
-        const directBin = runnerCfg === 'auto' ? 'run_aster' : runnerCfg;
-        if (await commandExistsOnPath(directBin)) {
-          return { executable: directBin, args: [scriptName] };
-        }
-      }
-
-      if ((runnerCfg === 'auto' || runnerCfg === 'docker') && dockerImage && (await dockerImageExists(dockerImage))) {
-        const dockerArgs = ['run', '--rm'];
-        if (dockerPlatform) dockerArgs.push('--platform', dockerPlatform);
-        dockerArgs.push('-v', `${scriptDir}:/work`, '-w', '/work', dockerImage, 'run_aster', scriptName);
-        return { executable: 'docker', args: dockerArgs };
+      const resolved = await resolveCodeAsterExecution({
+        runner: cfg.get<string>('codeAster.runner', 'auto').trim() || 'auto',
+        singularityImage: cfg.get<string>('codeAster.singularityImage', '').trim(),
+        dockerImage: cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest').trim(),
+        dockerPlatform: cfg.get<string>('codeAster.dockerPlatform', ''),
+        workDir: scriptDir,
+        targetFile: scriptName,
+        mode: 'script',
+      });
+      if (resolved) {
+        return { executable: resolved.executable, args: resolved.args, shellCommandLine: resolved.shellCommandLine };
       }
 
       void this.promptMissingRunner(
-        `Code_Aster runner ('run_aster' or Docker image '${dockerImage}') was not found.`,
+        `Code_Aster runner (native 'run_aster', Singularity/Apptainer .sif, or Docker/Podman image) was not found.`,
         'femWorkbench.codeAster.runner'
       );
       return null;
     }
 
     if (det.kind === 'salome') {
-      const salomeCfg = cfg.get<string>('salome.runner', 'auto').trim() || 'auto';
-      const salomeBin = salomeCfg === 'auto' ? 'salome' : salomeCfg;
-      if (await commandExistsOnPath(salomeBin)) {
-        return { executable: salomeBin, args: ['-t', scriptName] };
+      const resolved = await resolveSalomeExecution({
+        runner: cfg.get<string>('salome.runner', 'auto').trim() || 'auto',
+        singularityImage: cfg.get<string>('salome.singularityImage', '').trim(),
+        fallbackSingularityImage: cfg.get<string>('codeAster.singularityImage', '').trim(),
+        dockerImage: cfg.get<string>('salome.dockerImage', '').trim(),
+        dockerPlatform: cfg.get<string>('codeAster.dockerPlatform', ''),
+        workDir: scriptDir,
+        scriptName,
+      });
+      if (resolved) {
+        return { executable: resolved.executable, args: resolved.args, shellCommandLine: resolved.shellCommandLine };
       }
       void this.promptMissingRunner(
-        `Salome executable ('${salomeBin}') was not found on PATH. Configure 'femWorkbench.salome.runner' or run on a Remote SSH Linux host with Salome-Meca installed.`,
-        'femWorkbench.salome.runner'
+        `Salome runner (native 'salome', Singularity/Apptainer Salome-Meca .sif, or Docker/Podman image) was not found. Configure 'femWorkbench.salome.runner' or 'femWorkbench.salome.singularityImage'.`,
+        'femWorkbench.salome.singularityImage'
       );
       return null;
     }

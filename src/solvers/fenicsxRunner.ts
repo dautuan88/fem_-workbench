@@ -6,6 +6,7 @@ import { FemViewerProvider } from '../editors/femViewerProvider.js';
 import { FemProjectManifest } from '../types/fem.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
 import { resolveMpiExecutable } from './onboardingHelpers.js';
+import { resolveFenicsxExecution, ResolvedSolverCommand } from './solverRuntimeAdapter.js';
 
 export class FenicsxRunner {
   constructor(
@@ -69,44 +70,17 @@ export class FenicsxRunner {
   }
 
   public async runSimulation(scriptUri: vscode.Uri, useMpi: boolean): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const py = await this.pythonBridge.resolvePythonPath();
     const probe = await this.pythonBridge.probeEnvironment(py).catch(() => null);
     const scriptName = path.basename(scriptUri.fsPath);
+    const cwd = path.dirname(scriptUri.fsPath);
+    const runner = cfg.get<string>('fenicsx.runner', 'auto').trim();
+    const customCommand = cfg.get<string>('fenicsx.customCommand', '').trim();
+    const singularityImage = cfg.get<string>('fenicsx.singularityImage', '').trim();
+    const dockerImage = cfg.get<string>('fenicsx.dockerImage', 'dolfinx/dolfinx:stable').trim();
 
-    if (!probe || !probe.fenicsxReady) {
-      if (this.onboarding) {
-        await this.onboarding.promptMissingDependency('fenicsx', scriptName, {
-          onSelectPython: () => this.selectEnvironmentInteractive().then(() => undefined),
-          onRunAnyway: () => this.executeSimulationTask(scriptUri, py, useMpi),
-        });
-        return;
-      }
-      const action = await vscode.window.showWarningMessage(
-        `DOLFINx was not detected in '${probe?.pythonExecutable ?? py}'. Run anyway or select another environment?`,
-        'Run Anyway',
-        'Select Environment',
-        'Cancel'
-      );
-      if (action === 'Select Environment') {
-        await this.selectEnvironmentInteractive();
-        return;
-      }
-      if (action !== 'Run Anyway') return;
-    }
-
-    await this.executeSimulationTask(scriptUri, py, useMpi);
-  }
-
-  private async executeSimulationTask(
-    scriptUri: vscode.Uri,
-    py: string,
-    useMpi: boolean
-  ): Promise<void> {
-    const cfg = vscode.workspace.getConfiguration('femWorkbench');
     let ranks = cfg.get<number>('fenicsx.mpiProcesses', 4);
-    const configuredMpi = cfg.get<string>('fenicsx.mpiCommand', 'mpirun');
-    const mpiCmd = useMpi ? await resolveMpiExecutable(py, configuredMpi) : configuredMpi;
-
     if (useMpi) {
       const entered = await vscode.window.showInputBox({
         prompt: 'Number of MPI processes',
@@ -117,37 +91,121 @@ export class FenicsxRunner {
       ranks = parseInt(entered.trim(), 10);
     }
 
+    const configuredMpi = cfg.get<string>('fenicsx.mpiCommand', 'mpirun');
+    const mpiCmd = useMpi ? await resolveMpiExecutable(py, configuredMpi) : configuredMpi;
+    const resolved = await resolveFenicsxExecution({
+      runner,
+      customCommand,
+      singularityImage,
+      dockerImage,
+      pythonExecutable: py,
+      nativeDolfinxReady: Boolean(probe?.fenicsxReady),
+      useMpi,
+      ranks,
+      mpiCommand: mpiCmd,
+      workDir: cwd,
+      scriptName,
+    });
+
+    if (!resolved) {
+      const fallbackNative: ResolvedSolverCommand = {
+        runtimeKind: 'native',
+        label: useMpi ? `Native FEniCSx (MPI x${ranks})` : 'Native FEniCSx',
+        executable: useMpi ? mpiCmd : py,
+        args: useMpi ? ['-np', String(ranks), py, scriptName] : [scriptName],
+      };
+      if (this.onboarding) {
+        await this.onboarding.promptMissingDependency('fenicsx', scriptName, {
+          onSelectPython: () => this.selectEnvironmentInteractive().then(() => undefined),
+          onRunAnyway: () => this.executeSimulationTask(scriptUri, fallbackNative, useMpi, ranks),
+        });
+        return;
+      }
+      const action = await vscode.window.showWarningMessage(
+        `DOLFINx was not detected in '${probe?.pythonExecutable ?? py}' (and no Singularity/Docker DOLFINx runtime found). Run anyway or select another environment?`,
+        'Run Anyway',
+        'Select Environment',
+        'Cancel'
+      );
+      if (action === 'Select Environment') {
+        await this.selectEnvironmentInteractive();
+        return;
+      }
+      if (action !== 'Run Anyway') return;
+      await this.executeSimulationTask(scriptUri, fallbackNative, useMpi, ranks);
+      return;
+    }
+
+    await this.executeSimulationTask(scriptUri, resolved, useMpi, ranks);
+  }
+
+  private async executeSimulationTask(
+    scriptUri: vscode.Uri,
+    resolved: ResolvedSolverCommand,
+    useMpi: boolean,
+    ranks: number
+  ): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const cwd = path.dirname(scriptUri.fsPath);
     const scriptName = path.basename(scriptUri.fsPath);
-    const exec = useMpi
-      ? new vscode.ShellExecution(mpiCmd, ['-np', String(ranks), py, scriptName], { cwd })
-      : new vscode.ShellExecution(py, [scriptName], { cwd });
+    const exec = resolved.shellCommandLine
+      ? new vscode.ShellExecution(resolved.shellCommandLine, { cwd })
+      : new vscode.ShellExecution(resolved.executable, resolved.args, { cwd });
 
+    const taskScope =
+      vscode.workspace.getWorkspaceFolder(scriptUri) ??
+      (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
     const task = new vscode.Task(
       { type: 'femWorkbench', solver: 'fenicsx', script: scriptUri.fsPath },
-      vscode.TaskScope.Workspace,
+      taskScope,
       useMpi ? `FEniCSx (MPI x${ranks}): ${scriptName}` : `FEniCSx: ${scriptName}`,
       'FEM Workbench',
       exec
     );
 
     const startTime = Date.now();
-    const execution = await vscode.tasks.executeTask(task);
+    let execution: vscode.TaskExecution | undefined;
+    let settled = false;
+    let endGraceTimer: ReturnType<typeof setTimeout> | undefined;
+    const isOurExecution = (ex: vscode.TaskExecution): boolean =>
+      ex.task === task || (Boolean(execution) && ex === execution);
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      if (endGraceTimer) {
+        clearTimeout(endGraceTimer);
+        endGraceTimer = undefined;
+      }
+      sub.dispose();
+      taskSub.dispose();
+    };
 
     const sub = vscode.tasks.onDidEndTaskProcess(async (e) => {
-      if (e.execution !== execution) return;
-      sub.dispose();
+      if (!isOurExecution(e.execution)) return;
+      cleanup();
       if (e.exitCode !== 0) {
         vscode.window.showErrorMessage(
           `FEniCSx simulation '${scriptName}' exited with code ${e.exitCode ?? 'unknown'}.`
         );
         return;
       }
-      vscode.window.showInformationMessage(`FEniCSx simulation '${scriptName}' completed.`);
+      vscode.window.showInformationMessage(`FEniCSx simulation '${scriptName}' completed (${resolved.label}).`);
       if (cfg.get<boolean>('autoOpenResults', true)) {
         await this.autoOpenGeneratedResults(scriptUri, startTime);
       }
     });
+
+    const taskSub = vscode.tasks.onDidEndTask((e) => {
+      if (!isOurExecution(e.execution) || settled || endGraceTimer) return;
+      endGraceTimer = setTimeout(cleanup, 1000);
+    });
+
+    try {
+      execution = await vscode.tasks.executeTask(task);
+    } catch (err) {
+      cleanup();
+      vscode.window.showErrorMessage(`Failed to start FEniCSx task: ${String(err)}`);
+    }
   }
 
   private async autoOpenGeneratedResults(scriptUri: vscode.Uri, sinceMs: number): Promise<void> {

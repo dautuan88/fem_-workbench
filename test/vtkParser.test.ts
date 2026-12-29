@@ -34,6 +34,14 @@ import {
   pickNewestGeneratedFemFile,
   snapshotFemOutputDir,
 } from '../src/solvers/femScriptDetector.js';
+import {
+  expandCommandTemplate,
+  resolveCodeAsterExecution,
+  resolveFenicsxExecution,
+  resolveSalomeExecution,
+  RuntimeProbes,
+  toWslPath,
+} from '../src/solvers/solverRuntimeAdapter.js';
 import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
 import { parseXdmfBuffer } from '../src/parsers/xdmfParser.js';
 import {
@@ -2623,4 +2631,148 @@ test('v0.4.0 Z-set (ZéBuLoN) Zero-Python parser (.geof, .ut/.node/.ctnod/.integ
     }).backend,
     'zero-python-extended'
   );
+});
+
+test('v0.5.0 SolverRuntimeAdapter: Native/.deb, Singularity/Apptainer .sif, Docker/Podman & Custom Templates', async () => {
+  // 1. WSL path conversion & template expansion
+  assert.equal(toWslPath('C:\\Users\\eng\\case_1'), '/mnt/c/Users/eng/case_1');
+  assert.equal(toWslPath('/home/eng/case_1'), '/home/eng/case_1');
+  assert.equal(
+    expandCommandTemplate('wsl -d Ubuntu -- bash -lc "cd \'{wslDir}\' && mpirun -n {ranks} python3 {file}"', {
+      file: 'beam.py',
+      stem: 'beam',
+      dir: 'D:\\FEM\\run1',
+      ranks: 8,
+    }),
+    'wsl -d Ubuntu -- bash -lc "cd \'/mnt/d/FEM/run1\' && mpirun -n 8 python3 beam.py"'
+  );
+  // Ensure `$` characters in paths/filenames never trigger String.replace special patterns ($&, $1, etc.)
+  assert.equal(
+    expandCommandTemplate('python3 "{dir}/{file}"', {
+      file: 'case_$&_1.py',
+      stem: 'case_$&_1',
+      dir: '/work/$HOME',
+    }),
+    'python3 "/work/$HOME/case_$&_1.py"'
+  );
+
+  const mkProbes = (opts: Partial<RuntimeProbes> = {}): RuntimeProbes => ({
+    commandExists: async () => false,
+    fileExists: async () => false,
+    detectSingularityEngine: async () => null,
+    detectContainerEngine: async () => null,
+    containerImageExists: async () => false,
+    ...opts,
+  });
+
+  // 2. Code_Aster: Native -> Apptainer .sif -> Podman -> Custom Template
+  const caSing = await resolveCodeAsterExecution(
+    {
+      runner: 'auto',
+      singularityImage: '/opt/salome_meca/salome_meca.sif',
+      dockerImage: 'local/code-aster:latest',
+      dockerPlatform: '',
+      workDir: '/work/study',
+      targetFile: 'pipe.export',
+      mode: 'export',
+    },
+    mkProbes({
+      detectSingularityEngine: async () => 'apptainer',
+      fileExists: async (p) => p === '/opt/salome_meca/salome_meca.sif',
+    })
+  );
+  assert.equal(caSing?.runtimeKind, 'singularity');
+  assert.equal(caSing?.executable, 'apptainer');
+  assert.deepEqual(caSing?.args, [
+    'exec',
+    '--bind',
+    '/work/study:/work',
+    '--pwd',
+    '/work',
+    '/opt/salome_meca/salome_meca.sif',
+    'run_aster',
+    'pipe.export',
+  ]);
+
+  const caPodman = await resolveCodeAsterExecution(
+    {
+      runner: 'auto',
+      singularityImage: '',
+      dockerImage: 'local/code-aster:latest',
+      dockerPlatform: '',
+      workDir: '/work/study',
+      targetFile: 'pipe.export',
+      mode: 'export',
+      platform: 'linux',
+      arch: 'x64',
+    },
+    mkProbes({
+      detectContainerEngine: async () => 'podman',
+      containerImageExists: async (eng, img) => eng === 'podman' && img === 'local/code-aster:latest',
+    })
+  );
+  assert.equal(caPodman?.runtimeKind, 'podman');
+  assert.equal(caPodman?.executable, 'podman');
+
+  // 3. Salome automatically shares Code_Aster's Salome-Meca .sif when salome.singularityImage is empty
+  const salShared = await resolveSalomeExecution(
+    {
+      runner: 'auto',
+      singularityImage: '',
+      fallbackSingularityImage: '/opt/salome_meca/salome_meca.sif',
+      dockerImage: '',
+      workDir: '/work/mesh',
+      scriptName: 'build_pipe.py',
+    },
+    mkProbes({
+      detectSingularityEngine: async () => 'singularity',
+      fileExists: async (p) => p === '/opt/salome_meca/salome_meca.sif',
+    })
+  );
+  assert.equal(salShared?.runtimeKind, 'singularity');
+  assert.equal(salShared?.executable, 'singularity');
+  assert.deepEqual(salShared?.args.slice(-3), ['salome', '-t', 'build_pipe.py']);
+
+  // 4. FEniCSx MPI in Docker container (dolfinx/dolfinx:stable) when native DOLFINx absent
+  const fxDockerMpi = await resolveFenicsxExecution(
+    {
+      runner: 'auto',
+      customCommand: '',
+      singularityImage: '',
+      dockerImage: 'dolfinx/dolfinx:stable',
+      pythonExecutable: 'python3',
+      nativeDolfinxReady: false,
+      useMpi: true,
+      ranks: 4,
+      mpiCommand: 'mpirun',
+      workDir: '/work/fx',
+      scriptName: 'elasticity.py',
+    },
+    mkProbes({
+      detectContainerEngine: async () => 'docker',
+      containerImageExists: async (eng, img) => eng === 'docker' && img === 'dolfinx/dolfinx:stable',
+    })
+  );
+  assert.equal(fxDockerMpi?.runtimeKind, 'docker');
+  assert.deepEqual(fxDockerMpi?.args.slice(-5), ['mpirun', '-n', '4', 'python3', 'elasticity.py']);
+
+  // 5. FEniCSx Custom Command Template overrides everything
+  const fxCustom = await resolveFenicsxExecution(
+    {
+      runner: 'auto',
+      customCommand: 'module load fenicsx && mpirun -n {ranks} python3 {file}',
+      singularityImage: '',
+      dockerImage: '',
+      pythonExecutable: 'python3',
+      nativeDolfinxReady: false,
+      useMpi: true,
+      ranks: 6,
+      mpiCommand: 'mpirun',
+      workDir: '/hpc/job',
+      scriptName: 'solve.py',
+    },
+    mkProbes()
+  );
+  assert.equal(fxCustom?.runtimeKind, 'custom-template');
+  assert.equal(fxCustom?.shellCommandLine, 'module load fenicsx && mpirun -n 6 python3 solve.py');
 });

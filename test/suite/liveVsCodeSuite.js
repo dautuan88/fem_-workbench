@@ -1716,6 +1716,40 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       console.log(`[kaizen-stage] 6e. zsetLiveE2E done (${zGeofStats}, cbTitle=${zUtRes.cbTitle})`);
     }
 
+    // 6f) v0.5.0 Live Electron VS Code E2E for SolverRuntimeAdapter Custom Command Template (FEniCSx customCommand -> writes .vtu)
+    if (PY_EXE) {
+      const customDir = path.join(fDir, 'custom_runtime_fx');
+      fs.mkdirSync(customDir, { recursive: true });
+      const customScriptPath = path.join(customDir, 'custom_tpl_fx.py');
+      const customOutPath = path.join(customDir, 'custom_tpl_out.vtu');
+      if (fs.existsSync(customOutPath)) fs.unlinkSync(customOutPath);
+      fs.writeFileSync(
+        customScriptPath,
+        [
+          'try:',
+          '    import dolfinx',
+          'except ImportError:',
+          '    dolfinx = None',
+          'with open("custom_tpl_out.vtu", "w", encoding="utf-8") as f:',
+          '    f.write("OK_CUSTOM_TPL")',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      const cfgCustom = vscode.workspace.getConfiguration('femWorkbench');
+      const prevCustomCmd = cfgCustom.inspect('fenicsx.customCommand')?.globalValue;
+      try {
+        await cfgCustom.update('fenicsx.customCommand', `"${PY_EXE}" "{file}"`, vscode.ConfigurationTarget.Global);
+        await vscode.commands.executeCommand('femWorkbench.runFenicsx', vscode.Uri.file(customScriptPath));
+        const customRanOk = await waitUntil(() => fs.existsSync(customOutPath), 15000);
+        assert.equal(customRanOk, true, 'v0.5.0: Expected femWorkbench.fenicsx.customCommand template to execute and create custom_tpl_out.vtu');
+        await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+      } finally {
+        await cfgCustom.update('fenicsx.customCommand', prevCustomCmd, vscode.ConfigurationTarget.Global);
+      }
+      console.log('[kaizen-stage] 6f. customRuntimeTemplate done');
+    }
+
     // 7) Live setting toggle: femWorkbench.subdivideQuadraticElements (C3D10/TET10 curved tetrahedron: 4 surf -> 16 surf)
     const tet10Path = path.join(fDir, 'live_curved_tet10.inp');
     fs.writeFileSync(

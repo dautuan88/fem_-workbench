@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0] - 2026-12-29
+
+### Added (Unified `SolverRuntimeAdapter`: Native/`.deb`/Conda + Singularity/Apptainer `.sif` + Docker/Podman + Custom Templates)
+- **Unified Multi-Runtime Solver Execution (`src/solvers/solverRuntimeAdapter.ts`)**:
+  - **Code_Aster**: Automatically resolves **Native / `.deb` / Conda** (`run_aster`, `as_run`, `cave`) → **Singularity / Apptainer `.sif`** (official Salome-Meca container via `femWorkbench.codeAster.singularityImage`) → **Docker / Podman** → **Custom Command Template** (`{file}`, `{stem}`, `{dir}`, `{wslDir}`).
+  - **Salome / Salome-Meca**: Supports Native `salome -t`, **Singularity / Apptainer `.sif`** (automatically reusing `femWorkbench.codeAster.singularityImage` when `femWorkbench.salome.singularityImage` is unset), **Docker / Podman**, and **Custom Command Templates**.
+  - **FEniCSx / DOLFINx (Serial & MPI)**: Supports Native / `.deb` (`python3-dolfinx`) / Conda / Venv, **Singularity / Apptainer `.sif`** (`femWorkbench.fenicsx.singularityImage`), **Docker / Podman** (`dolfinx/dolfinx:stable` with `mpirun -n N`), and **Custom Command Templates** (`femWorkbench.fenicsx.customCommand`, e.g. `module load fenicsx && mpirun -n {ranks} python3 {file}`).
+- **Task Lifecycle Hardening (`src/solvers/fenicsxRunner.ts`, `src/solvers/codeAsterRunner.ts`)**: Upgraded `FenicsxRunner` to race-free `e.execution.task === task` completion matching with 1s `onDidEndTask` grace cleanup and `vscode.TaskScope.Global` fallback for workspace-less scripts.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added (Full Zero-Python Z-set / ZéBuLoN Support: `.geof`, `.ut`/`.node`/`.ctnod`/`.integ`, Z-set `.inp` & `Zrun` Runner)
