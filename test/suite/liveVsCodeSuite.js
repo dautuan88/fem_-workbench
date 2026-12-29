@@ -325,6 +325,7 @@ exports.run = async () => {
     'femWorkbench.openSetupGuide',
     'femWorkbench.runFenicsx',
     'femWorkbench.runFenicsxMpi',
+    'femWorkbench.runFemScript',
     'femWorkbench.runCodeAster',
     'femWorkbench.validateCodeAsterStudy',
     'femWorkbench.extractCodeAsterCatalog',
@@ -1451,6 +1452,31 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         /pressure_vessel\.vtp,vtp,544,512,0,1,.*,OK/.test(multiCsvText),
       `Unexpected Multi-Case Summary CSV: ${multiCsvText.slice(0, 500)}`
     );
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+    // 6c) v0.3.0 Live CodeLens + Smart FEM Script Auto-Detection (Salome / Code_Aster / Gmsh / Abaqus) & Auto-Visualize Beside
+    const salomePy = path.join(fDir, 'demo_salome_mesh.py');
+    fs.writeFileSync(salomePy, 'import salome\nfrom salome.smesh import smeshBuilder\nprint("salome mesh")\n', 'utf8');
+    const salomeDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(salomePy));
+    await vscode.window.showTextDocument(salomeDoc);
+    const salomeLenses = await vscode.commands.executeCommand(
+      'vscode.executeCodeLensProvider',
+      vscode.Uri.file(salomePy)
+    );
+    assert.ok(
+      Array.isArray(salomeLenses) &&
+        salomeLenses.some((l) => (l.command?.title || '').includes('Run Salome Mesh & Visualize')),
+      `Expected Salome CodeLens on demo_salome_mesh.py, got: ${JSON.stringify(salomeLenses)}`
+    );
+    // Test live femWorkbench.runFemScript on Gmsh script -> opens Gmsh 3D Studio beside editor!
+    if (hasGmsh) {
+      const pIdsSmart = await listIframeIds();
+      const smartCdp = await openNewWebviewTarget(pIdsSmart, () =>
+        vscode.commands.executeCommand('femWorkbench.runFemScript', vscode.Uri.file(path.join(WS_DIR, 'gmsh_pipe_flange.py')))
+      );
+      await waitForViewerReady(smartCdp, 'gmsh_pipe_flange.py', 20000);
+      smartCdp.ws.close();
+    }
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
     // 7) Live setting toggle: femWorkbench.subdivideQuadraticElements (C3D10/TET10 curved tetrahedron: 4 surf -> 16 surf)

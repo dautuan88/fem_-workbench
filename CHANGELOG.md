@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0] - 2026-12-29
+
+### Added (Smart FEM Python Script Auto-Detection, 1-Click CodeLens & Side-by-Side Auto-Visualize)
+- **Automatic FEM Script Classification & CodeLens (`src/solvers/femScriptDetector.ts`, `src/solvers/smartScriptRunner.ts`)**:
+  - Automatically detects the purpose of any open Python script from its imports (`gmsh`, `salome` / `salome.smesh` / `SMESH`, `code_aster` / `CA.init()`, `dolfinx` / `fenics`, `abaqus` / `odbAccess` / `caeModules`, `ansys.mapdl` / `ansys.dpf`).
+  - Displays a 1-click **CodeLens** at the top of the file (`▶ Run ... & Visualize`) and a **Run FEM Script & Visualize** button (`femWorkbench.runFemScript`) on the editor title bar.
+- **Side-by-Side Auto-Visualize After Run**:
+  - Snapshots the script directory (and `results/`/`output/`/`mesh/` subdirs) before execution, runs the matching solver/mesher (`Gmsh Studio`, `salome -t`, `run_aster` / Docker, `dolfinx`, `abaqus cae noGUI=` / `abaqus python`, or PyMAPDL/PyDPF), and automatically opens the newest generated result or mesh (`.rmed`, `.vtu`, `.pvd`, `.xdmf`, `.med`, `.msh`, `.inp`, `.fil`, `.frd`, `.cdb`) in **FEM 3D Viewer beside the editor**.
+- **REX Fix (`src/solvers/codeAsterRunner.ts`)**: Guarded `refreshConvergencePanel` against `Error: Webview is disposed` when closing `.mess` monitor mid-poll.
+
 ## [0.2.11] - 2026-12-29
 
 ### Added (Multi-Case FEM Summary CSV + Updated Marketplace Guide)

@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.2.11",
+  "version": "0.3.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -244,6 +244,12 @@
         "icon": "$(server-process)"
       },
       {
+        "command": "femWorkbench.runFemScript",
+        "title": "Run FEM Script & Visualize (Auto-Detect)",
+        "category": "FEM Workbench",
+        "icon": "$(play-circle)"
+      },
+      {
         "command": "femWorkbench.runCodeAster",
         "title": "Run Code_Aster Study (.export)",
         "category": "FEM Workbench",
@@ -393,6 +399,11 @@
           "group": "navigation"
         },
         {
+          "command": "femWorkbench.runFemScript",
+          "when": "resourceExtname == .py",
+          "group": "navigation"
+        },
+        {
           "command": "femWorkbench.runFenicsx",
           "when": "resourceExtname == .py",
           "group": "navigation"
@@ -429,6 +440,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "femWorkbench.runFemScript",
+          "when": "resourceExtname == .py && femWorkbench.activePyIsSmartFem",
+          "group": "navigation"
+        },
         {
           "command": "femWorkbench.openInGmshStudio",
           "when": "resourceExtname =~ /\\.(geo|step|stp|brep|iges|igs)$/i || (resourceExtname == .py && femWorkbench.activePyIsGmsh)",
@@ -555,6 +571,11 @@
           "type": "string",
           "default": "",
           "description": "Optional Docker --platform override for Code_Aster containers (empty = auto, which uses linux/amd64 on Apple Silicon macOS)."
+        },
+        "femWorkbench.salome.runner": {
+          "type": "string",
+          "default": "auto",
+          "description": "Salome / Salome-Meca executable or wrapper script used when running Python Salome meshing scripts ('auto' searches for 'salome' on PATH)."
         },
         "femWorkbench.autoOpenResults": {
           "type": "boolean",

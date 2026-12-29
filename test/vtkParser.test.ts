@@ -29,6 +29,11 @@ import {
   buildMultiCaseSummaryCsv,
   summarizeParsedDatasetForCase,
 } from '../src/solvers/multiCaseSummary.js';
+import {
+  detectFemPythonScript,
+  pickNewestGeneratedFemFile,
+  snapshotFemOutputDir,
+} from '../src/solvers/femScriptDetector.js';
 import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
 import { parseXdmfBuffer } from '../src/parsers/xdmfParser.js';
 import {
@@ -2490,4 +2495,44 @@ test('v0.2.11 Multi-Case Parametric Summary CSV (displacement, Von Mises, princi
   const csv2 = buildMultiCaseSummaryCsv([rowSieq, rowEmpty]);
   assert.ok(csv2.includes(`"' =case, ""B"".rmed",rmed,2,0,0,1,,275.5000,,,,1,OK`));
   assert.ok(csv2.includes('empty.vtu,vtu,0,0,0,0,,,,,,0,Empty dataset (0 timesteps)'));
+});
+
+test('v0.3.0 Smart FEM Python Script Detector (gmsh/salome/code_aster/fenicsx/abaqus/ansys) & output snapshot picker', async () => {
+  // 1. Auto-detect each solver/mesher cleanly and ignore commented-out imports & docstrings
+  assert.equal(detectFemPythonScript('# import salome\nprint("hello")'), null);
+  assert.equal(detectFemPythonScript('"""\nimport salome\nimport gmsh\n"""\nprint("plain script")'), null);
+  assert.equal(detectFemPythonScript('import gmsh\ngmsh.initialize()')?.kind, 'gmsh');
+  assert.equal(detectFemPythonScript('import salome\nfrom salome.smesh import smeshBuilder')?.kind, 'salome');
+  assert.equal(detectFemPythonScript('import code_aster\nfrom code_aster.Commands import *')?.kind, 'code_aster_py');
+  assert.equal(detectFemPythonScript('from dolfinx import mesh, fem')?.kind, 'fenicsx');
+  const abqCae = detectFemPythonScript('from abaqus import *\nmdb.models["Model-1"]');
+  assert.equal(abqCae?.kind, 'abaqus_py');
+  assert.equal(abqCae?.abaqusUsesCae, true);
+  const abqOdb = detectFemPythonScript('from odbAccess import openOdb\nodb = openOdb("a.odb")');
+  assert.equal(abqOdb?.kind, 'abaqus_py');
+  assert.equal(abqOdb?.abaqusUsesCae, false);
+  assert.equal(detectFemPythonScript('from ansys.mapdl.core import launch_mapdl')?.kind, 'ansys_py');
+  // Priority: solver wins over helper gmsh import
+  assert.equal(detectFemPythonScript('import gmsh\nfrom dolfinx import mesh')?.kind, 'fenicsx');
+
+  // 2. Output snapshot diff prioritizes results (.rmed/.vtu) over meshes (.med/.msh) and ignores untouched pre-existing files
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-smart-snap-'));
+  try {
+    const oldRmed = path.join(tmpDir, 'old.rmed');
+    fs.writeFileSync(oldRmed, 'old_data');
+    const before = await snapshotFemOutputDir(tmpDir);
+
+    const newMesh = path.join(tmpDir, 'generated.med');
+    const resDir = path.join(tmpDir, 'results');
+    fs.mkdirSync(resDir, { recursive: true });
+    const newRes = path.join(resDir, 'solution.vtu');
+    fs.writeFileSync(newMesh, 'mesh_bytes');
+    fs.writeFileSync(newRes, 'vtu_result_bytes');
+    const after = await snapshotFemOutputDir(tmpDir);
+
+    const picked = pickNewestGeneratedFemFile(before, after);
+    assert.equal(picked, newRes, 'Must prioritize newly generated result (.vtu) over mesh (.med) and ignore untouched old.rmed');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

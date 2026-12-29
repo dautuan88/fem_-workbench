@@ -14,8 +14,10 @@ import {
   summarizeNormalizedCase,
 } from './solvers/multiCaseSummary.js';
 import { isFemPythonSource, isFenicsxPythonSource, isGmshPythonSource } from './solvers/onboardingHelpers.js';
+import { detectFemPythonScript } from './solvers/femScriptDetector.js';
 import { FenicsxRunner } from './solvers/fenicsxRunner.js';
 import { buildStandaloneOdbToVtuScript } from './solvers/odbToVtuTemplate.js';
+import { FemScriptCodeLensProvider, SmartScriptRunner } from './solvers/smartScriptRunner.js';
 import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
 import { FemProjectExplorer } from './views/femProjectExplorer.js';
 
@@ -45,23 +47,46 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const viewerProvider = new FemViewerProvider(context, pythonBridge, onboarding);
   const fenicsxRunner = new FenicsxRunner(pythonBridge, viewerProvider, onboarding);
+  const smartScriptRunner = new SmartScriptRunner(pythonBridge, fenicsxRunner, viewerProvider);
+  const scriptCodeLensProvider = new FemScriptCodeLensProvider();
   const commSupport = new CodeAsterLanguageSupport(context);
   const explorer = new FemProjectExplorer(context.extensionUri);
 
   // Trigger non-blocking initial probe so Status Bar displays Visualizer Mode vs Solver Ready cleanly
   void onboarding.refreshStatusBar(false);
 
+  const lastPyCtx = { fem: false, gmsh: false, fenicsx: false, smart: false };
+  const setPyCtx = (fem: boolean, gmsh: boolean, fenicsx: boolean, smart: boolean) => {
+    if (lastPyCtx.fem !== fem) {
+      lastPyCtx.fem = fem;
+      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFem', fem);
+    }
+    if (lastPyCtx.gmsh !== gmsh) {
+      lastPyCtx.gmsh = gmsh;
+      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsGmsh', gmsh);
+    }
+    if (lastPyCtx.fenicsx !== fenicsx) {
+      lastPyCtx.fenicsx = fenicsx;
+      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFenicsx', fenicsx);
+    }
+    if (lastPyCtx.smart !== smart) {
+      lastPyCtx.smart = smart;
+      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsSmartFem', smart);
+    }
+  };
   const syncActivePyContext = (editor: vscode.TextEditor | undefined) => {
     if (!editor || path.extname(editor.document.uri.fsPath).toLowerCase() !== '.py') {
-      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFem', false);
-      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsGmsh', false);
-      void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFenicsx', false);
+      setPyCtx(false, false, false, false);
       return;
     }
-    const sample = editor.document.getText().slice(0, 4000);
-    void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFem', isFemPythonSource(sample));
-    void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsGmsh', isGmshPythonSource(sample));
-    void vscode.commands.executeCommand('setContext', 'femWorkbench.activePyIsFenicsx', isFenicsxPythonSource(sample));
+    const sample = editor.document.getText(new vscode.Range(0, 0, 120, 0)).slice(0, 8000);
+    const det = detectFemPythonScript(sample);
+    setPyCtx(
+      isFemPythonSource(sample) || Boolean(det),
+      isGmshPythonSource(sample),
+      isFenicsxPythonSource(sample),
+      Boolean(det)
+    );
   };
   syncActivePyContext(vscode.window.activeTextEditor);
 
@@ -81,6 +106,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     ...FemViewerProvider.register(context, pythonBridge, viewerProvider),
     ExportFormEditorProvider.register(context),
+    vscode.languages.registerCodeLensProvider({ language: 'python' }, scriptCodeLensProvider),
     vscode.window.registerTreeDataProvider('femWorkbench.explorer', explorer),
 
     vscode.window.onDidChangeActiveTextEditor((editor) => {
@@ -249,6 +275,15 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await codeAsterRunner.runStudy(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.runFemScript', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri) {
+        vscode.window.showWarningMessage('Open or select a FEM Python script (.py) first.');
+        return;
+      }
+      await smartScriptRunner.runScriptAndVisualize(uri);
     }),
 
     vscode.commands.registerCommand('femWorkbench.validateCodeAsterStudy', async (arg?: unknown) => {

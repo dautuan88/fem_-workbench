@@ -288,19 +288,30 @@ export class CodeAsterRunner {
   }
 
   private async refreshConvergencePanel(panel: vscode.WebviewPanel, messPath: string): Promise<void> {
+    if (this.convergencePanels.get(messPath) !== panel) return;
     let text = '';
     try {
       text = await fs.readFile(messPath, 'utf8');
     } catch {
-      panel.webview.html = renderConvergenceHtml(path.basename(messPath), [], 'Waiting for .mess log output...');
+      if (this.convergencePanels.get(messPath) !== panel) return;
+      try {
+        panel.webview.html = renderConvergenceHtml(path.basename(messPath), [], 'Waiting for .mess log output...');
+      } catch {
+        // Panel disposed while reading
+      }
       return;
     }
+    if (this.convergencePanels.get(messPath) !== panel) return;
     const pts = parseCodeAsterMessConvergence(text);
     const note =
       pts.length === 0
         ? 'No Newton nonlinear (STAT_NON_LINE / THER_NON_LINE) convergence rows found yet in .mess.'
         : `Parsed ${pts.length} Newton iteration(s) from ${path.basename(messPath)}.`;
-    panel.webview.html = renderConvergenceHtml(path.basename(messPath), pts, note);
+    try {
+      panel.webview.html = renderConvergenceHtml(path.basename(messPath), pts, note);
+    } catch {
+      // Panel disposed concurrently
+    }
   }
 
   public async publishMessDiagnostics(messPath: string): Promise<void> {
