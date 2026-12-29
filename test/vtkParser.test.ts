@@ -71,6 +71,7 @@ import {
   normalizeVtkRelativePath,
   resolveDefaultDockerPlatform,
   resolveMpiExecutable,
+  selectViewerBackend,
   shouldFallbackToZeroPythonMed,
   summarizeOperatingStatus,
 } from '../src/solvers/onboardingHelpers.js';
@@ -2343,4 +2344,51 @@ test('v0.2.9 WEDGE15/PYR13/HEX27 subdivision, Principal Stresses + Triaxiality, 
   const svg = renderLineProfileSvg(offsetSamples, (n) => n.toFixed(1), offsetScl);
   // padL=52, W=640, padR=14 -> xStart = 52 + (5/10)*(640-52-14) = 52 + 287 = 339.0
   assert.ok(svg.includes('x1="339.0"') && svg.includes('stroke="#f59e0b"'), `Expected aligned x1="339.0" in SVG: ${svg}`);
+});
+
+test('v0.2.10 Physics-based backend routing priority, manifest thresholds, and full Zero-Python fallback', () => {
+  const base = {
+    maxDirectFileSizeMB: 64,
+    operatingMode: 'auto' as const,
+    backendMode: 'auto' as const,
+    pythonNumpyReady: true,
+    pythonH5pyReady: true,
+    pythonWorkerWarm: false,
+  };
+
+  // 1. VTU/VTP/VTK/PVTU: <= 32 MB stays Zero-Python TS; > 32 MB offloads to Python with fallback
+  assert.equal(selectViewerBackend({ ...base, ext: '.vtu', effectiveSizeMB: 10 }).backend, 'zero-python-vtk');
+  const vtuBig = selectViewerBackend({ ...base, ext: '.vtu', effectiveSizeMB: 40 });
+  assert.equal(vtuBig.backend, 'python');
+  assert.equal(vtuBig.allowZeroPythonFallback, true);
+  assert.equal(selectViewerBackend({ ...base, ext: '.vtu', effectiveSizeMB: 40, pythonNumpyReady: false }).backend, 'zero-python-vtk');
+
+  // 2. PVD preserves Zero-Python Lazy Streaming unless step 0 > 32 MB
+  assert.equal(selectViewerBackend({ ...base, ext: '.pvd', effectiveSizeMB: 5 }).reason, 'pvd-lazy-ts');
+  assert.equal(selectViewerBackend({ ...base, ext: '.pvd', effectiveSizeMB: 40 }).backend, 'python');
+
+  // 3. HDF5 (.med/.rmed/.xdmf): > 8 MB cold (> 2 MB warm) offloads to native h5py when ready, else h5wasm
+  assert.equal(selectViewerBackend({ ...base, ext: '.rmed', effectiveSizeMB: 5 }).backend, 'zero-python-extended');
+  assert.equal(selectViewerBackend({ ...base, ext: '.rmed', effectiveSizeMB: 5, pythonWorkerWarm: true }).backend, 'python');
+  const xdmfBig = selectViewerBackend({ ...base, ext: '.xdmf', effectiveSizeMB: 12 });
+  assert.equal(xdmfBig.backend, 'python');
+  assert.equal(xdmfBig.allowZeroPythonFallback, true);
+  assert.equal(selectViewerBackend({ ...base, ext: '.rmed', effectiveSizeMB: 12, pythonH5pyReady: false }).backend, 'zero-python-extended');
+
+  // 4. ASCII decks (.inp/.msh/.frd/.cdb): > 16 MB offloads to Python when numpy ready, else TS
+  assert.equal(selectViewerBackend({ ...base, ext: '.inp', effectiveSizeMB: 10 }).backend, 'zero-python-extended');
+  const inpBig = selectViewerBackend({ ...base, ext: '.inp', effectiveSizeMB: 20 });
+  assert.equal(inpBig.backend, 'python');
+  assert.equal(inpBig.allowZeroPythonFallback, true);
+  assert.equal(selectViewerBackend({ ...base, ext: '.inp', effectiveSizeMB: 20, pythonNumpyReady: false }).backend, 'zero-python-extended');
+
+  // 5. Explicit modes & Python-only formats
+  const prefVtu = selectViewerBackend({ ...base, ext: '.vtu', effectiveSizeMB: 1, backendMode: 'python-preferred' });
+  assert.equal(prefVtu.backend, 'python');
+  assert.equal(prefVtu.allowZeroPythonFallback, true);
+  assert.equal(selectViewerBackend({ ...base, ext: '.rmed', effectiveSizeMB: 50, operatingMode: 'visualizer-only' }).backend, 'zero-python-extended');
+  assert.equal(selectViewerBackend({ ...base, ext: '.rmed', effectiveSizeMB: 50, backendMode: 'typescript-only' }).backend, 'zero-python-extended');
+  const gmshPy = selectViewerBackend({ ...base, ext: '.py', effectiveSizeMB: 0.01 });
+  assert.equal(gmshPy.backend, 'python');
+  assert.equal(gmshPy.allowZeroPythonFallback, false);
 });

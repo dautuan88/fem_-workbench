@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.10] - 2026-12-29
+
+### Improved (Physics-Based Backend Routing, Manifest Effective Sizing & Zero-Python Full Fallback)
+- **Physics-Based Backend Priority (`selectViewerBackend`, `src/solvers/onboardingHelpers.ts`, `src/editors/femViewerProvider.ts`, `src/backend/pythonBridge.ts`)**:
+  - Replaced the flat 64 MB threshold with data-physics thresholds using non-blocking cached Python capabilities (`getCachedPythonCapabilities`, 0 ms check on open):
+    - VTK/PVTU (`<= 32 MB`) and Lazy `.pvd` (`step 0 <= 32 MB`): Zero-Python TS first (0.7–2.2 ms, preserves lazy timestep streaming).
+    - HDF5 (`.med`/`.rmed`/`.xdmf`): Zero-Python `h5wasm` for `<= 8 MB` (`<= 2 MB` when worker warm), automatic native `h5py` Python offload above threshold when Python+h5py is ready (avoids 2× WASM MEMFS copy and Extension Host stalls).
+    - ASCII decks (`.inp`/`.dat`/`.fil`/`.frd`/`.cdb`/`.msh`): Zero-Python TS for `<= 16 MB`, automatic Python offload above 16 MB when Python+NumPy is ready.
+- **Manifest Effective Size Inspection (`estimateEffectiveSizeMB`)**: `.xdmf` (referenced `.h5`), `.pvtu` (referenced `.vtu` pieces), and `.pvd` (step 0 datasets) now sum referenced binary data sizes before routing instead of only `stat`-ing the 5 KB XML manifest.
+- **Complete Zero-Python Fallback & Local IPC Speedup**:
+  - Any Python failure on readable formats (including `.vtu`/`.pvtu`/`.vtp`/`.vtk`/`.pvd` under `python-preferred`) now automatically falls back to Zero-Python instead of failing.
+  - Disabled wasteful `zlib(level=6)` compression on local `/tmp` IPC when `!vscode.env.remoteName` (keeping `FWBZ` wire compression active over Remote SSH).
+
 ## [0.2.9] - 2026-12-29
 
 ### Added (Full Order-2 Subdivision + Principal/Triaxiality Invariants + ASME SCL + Zero-Dep WebM Video)

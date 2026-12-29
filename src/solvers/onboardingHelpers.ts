@@ -255,6 +255,99 @@ export function shouldFallbackToZeroPythonMed(
   );
 }
 
+export interface ViewerBackendDecision {
+  backend: 'python' | 'zero-python-extended' | 'zero-python-vtk';
+  reason: string;
+  allowZeroPythonFallback: boolean;
+}
+
+const PYTHON_ONLY_EXTS = new Set([
+  '.bp',
+  '.npz',
+  '.geo',
+  '.brep',
+  '.step',
+  '.stp',
+  '.iges',
+  '.igs',
+  '.py',
+]);
+const HDF5_EXTS = new Set(['.med', '.rmed', '.xdmf', '.xmf']);
+const ASCII_EXTS = new Set(['.msh', '.inp', '.dat', '.fil', '.frd', '.cdb']);
+
+/**
+ * First-principles backend routing based on data physics (HDF5 double-copy vs V8 ASCII GC vs
+ * zero-IPC VTK typed arrays vs Lazy PVD streaming) and cached non-blocking Python readiness.
+ */
+export function selectViewerBackend(input: {
+  ext: string;
+  effectiveSizeMB: number;
+  maxDirectFileSizeMB: number;
+  operatingMode: 'auto' | 'visualizer-only';
+  backendMode: 'auto' | 'typescript-only' | 'python-preferred';
+  pythonNumpyReady: boolean;
+  pythonH5pyReady: boolean;
+  pythonWorkerWarm?: boolean;
+}): ViewerBackendDecision {
+  const ext = input.ext.toLowerCase();
+  const maxMB = Math.max(1, Number.isFinite(input.maxDirectFileSizeMB) ? input.maxDirectFileSizeMB : 64);
+
+  if (PYTHON_ONLY_EXTS.has(ext)) {
+    return { backend: 'python', reason: 'format-requires-python', allowZeroPythonFallback: false };
+  }
+
+  const isHdf5 = HDF5_EXTS.has(ext);
+  const isAscii = ASCII_EXTS.has(ext);
+  const isExtended = isHdf5 || isAscii;
+
+  if (input.operatingMode === 'visualizer-only' || input.backendMode === 'typescript-only') {
+    return {
+      backend: isExtended ? 'zero-python-extended' : 'zero-python-vtk',
+      reason: input.operatingMode === 'visualizer-only' ? 'visualizer-only' : 'typescript-only',
+      allowZeroPythonFallback: false,
+    };
+  }
+
+  if (input.backendMode === 'python-preferred') {
+    return {
+      backend: 'python',
+      reason: 'python-preferred',
+      allowZeroPythonFallback: true,
+    };
+  }
+
+  // backendMode === 'auto': route by data physics
+  if (isHdf5) {
+    const hdf5Thresh = Math.min(input.pythonWorkerWarm ? 2 : 8, maxMB);
+    if (input.effectiveSizeMB > hdf5Thresh && input.pythonH5pyReady) {
+      return { backend: 'python', reason: 'hdf5-native-h5py', allowZeroPythonFallback: true };
+    }
+    return { backend: 'zero-python-extended', reason: 'hdf5-fast-wasm', allowZeroPythonFallback: false };
+  }
+
+  if (isAscii) {
+    const asciiThresh = Math.min(16, maxMB);
+    if (input.effectiveSizeMB > asciiThresh && input.pythonNumpyReady) {
+      return { backend: 'python', reason: 'ascii-offload-python', allowZeroPythonFallback: true };
+    }
+    return { backend: 'zero-python-extended', reason: 'ascii-fast-ts', allowZeroPythonFallback: false };
+  }
+
+  // .pvd preserves Zero-Python Lazy Timestep Streaming unless step 0 itself is huge
+  const vtkThresh = Math.min(32, maxMB);
+  if (ext === '.pvd') {
+    if (input.effectiveSizeMB > vtkThresh && input.pythonNumpyReady) {
+      return { backend: 'python', reason: 'pvd-large-step-python', allowZeroPythonFallback: true };
+    }
+    return { backend: 'zero-python-vtk', reason: 'pvd-lazy-ts', allowZeroPythonFallback: false };
+  }
+
+  if (input.effectiveSizeMB > vtkThresh && input.pythonNumpyReady) {
+    return { backend: 'python', reason: 'vtk-large-python', allowZeroPythonFallback: true };
+  }
+  return { backend: 'zero-python-vtk', reason: 'vtk-fast-ts', allowZeroPythonFallback: false };
+}
+
 export function summarizeOperatingStatus(
   probe: EnvironmentProbe | null,
   operatingMode: OperatingMode,

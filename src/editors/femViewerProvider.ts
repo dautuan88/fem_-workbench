@@ -15,7 +15,7 @@ import { parseXdmfBuffer } from '../parsers/xdmfParser.js';
 import { EnvironmentOnboardingManager } from '../solvers/environmentOnboarding.js';
 import {
   normalizeVtkRelativePath,
-  shouldFallbackToZeroPythonMed,
+  selectViewerBackend,
 } from '../solvers/onboardingHelpers.js';
 import {
   FwbGroupMeta,
@@ -963,6 +963,80 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     }
   }
 
+  private async estimateEffectiveSizeMB(uri: vscode.Uri, ext: string, baseSizeMB: number): Promise<number> {
+    if (baseSizeMB > 4) return baseSizeMB;
+    const baseDir = vscode.Uri.file(path.dirname(uri.fsPath));
+    try {
+      if (ext === '.xdmf' || ext === '.xmf') {
+        const xml = new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
+        const seen = new Set<string>();
+        let totalMB = baseSizeMB;
+        const re = /([^\s"'<>]+\.h(?:5|df5?))(?=:|\s|<|"|')/gi;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(xml)) !== null) {
+          const rel = normalizeVtkRelativePath(m[1]);
+          if (seen.has(rel)) continue;
+          seen.add(rel);
+          try {
+            const st = await vscode.workspace.fs.stat(vscode.Uri.joinPath(baseDir, rel));
+            totalMB += st.size / (1024 * 1024);
+          } catch {
+            // Missing referenced .h5 handled later by reader
+          }
+        }
+        return totalMB;
+      }
+      if (ext === '.pvtu') {
+        const xml = new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
+        const pieces = parsePvtuPieces(xml);
+        const seen = new Set<string>();
+        let totalMB = baseSizeMB;
+        for (const piece of pieces) {
+          const rel = normalizeVtkRelativePath(piece);
+          if (seen.has(rel)) continue;
+          seen.add(rel);
+          try {
+            const st = await vscode.workspace.fs.stat(vscode.Uri.joinPath(baseDir, rel));
+            totalMB += st.size / (1024 * 1024);
+          } catch {
+            // Missing piece handled later
+          }
+        }
+        return totalMB;
+      }
+      if (ext === '.pvd') {
+        const xml = new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
+        const entries = parsePvdEntries(xml);
+        if (entries.length === 0) return baseSizeMB;
+        const t0 = entries[0].timestep;
+        const seen = new Set<string>();
+        let step0MB = baseSizeMB;
+        for (const entry of entries) {
+          if (Math.abs(entry.timestep - t0) > 1e-12) break;
+          const rel = normalizeVtkRelativePath(entry.file);
+          if (seen.has(rel)) continue;
+          seen.add(rel);
+          try {
+            const entryUri = vscode.Uri.joinPath(baseDir, rel);
+            const st = await vscode.workspace.fs.stat(entryUri);
+            const entryMB = st.size / (1024 * 1024);
+            if (/\.pvtu$/i.test(rel)) {
+              step0MB += await this.estimateEffectiveSizeMB(entryUri, '.pvtu', entryMB);
+            } else {
+              step0MB += entryMB;
+            }
+          } catch {
+            // Ignore missing
+          }
+        }
+        return step0MB;
+      }
+    } catch {
+      // Stat/read optional
+    }
+    return baseSizeMB;
+  }
+
   private async buildFwbPayload(
     uri: vscode.Uri,
     panel: vscode.WebviewPanel,
@@ -970,13 +1044,16 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
   ): Promise<Uint8Array> {
     const ext = path.extname(uri.fsPath).toLowerCase();
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
-    const backendMode = cfg.get<string>('backendMode', 'auto');
+    const backendMode = cfg.get<'auto' | 'typescript-only' | 'python-preferred'>('backendMode', 'auto');
     const maxDirectMB = cfg.get<number>('maxDirectFileSizeMB', 64);
 
     let fileSizeMB = 0;
     try {
       const stat = await vscode.workspace.fs.stat(uri);
       fileSizeMB = stat.size / (1024 * 1024);
+      if (stat.type !== vscode.FileType.Directory) {
+        fileSizeMB = await this.estimateEffectiveSizeMB(uri, ext, fileSizeMB);
+      }
       if (fileSizeMB > maxDirectMB && stat.type !== vscode.FileType.Directory) {
         await this.postMsg(panel, {
           type: 'status',
@@ -1220,12 +1297,17 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       });
       const xdmfBytes = await vscode.workspace.fs.readFile(uri);
       const baseDir = vscode.Uri.file(path.dirname(uri.fsPath));
-      let cumulativeH5MB = fileSizeMB;
+      let cumulativeH5MB = xdmfBytes.byteLength / (1024 * 1024);
+      const seenH5 = new Set<string>();
       const parsedXdmf = await parseXdmfBuffer(xdmfBytes, uri.fsPath, async (relH5) => {
-        const targetUri = vscode.Uri.joinPath(baseDir, normalizeVtkRelativePath(relH5));
+        const normRel = normalizeVtkRelativePath(relH5);
+        const targetUri = vscode.Uri.joinPath(baseDir, normRel);
         try {
-          const h5Stat = await vscode.workspace.fs.stat(targetUri);
-          cumulativeH5MB += h5Stat.size / (1024 * 1024);
+          if (!seenH5.has(normRel)) {
+            seenH5.add(normRel);
+            const h5Stat = await vscode.workspace.fs.stat(targetUri);
+            cumulativeH5MB += h5Stat.size / (1024 * 1024);
+          }
           if (cumulativeH5MB > MAX_ZERO_PYTHON_HARD_MB) {
             throw new Error(
               `XDMF dataset '${fileName}' references ${cumulativeH5MB.toFixed(0)} MB of HDF5 data (exceeds ${MAX_ZERO_PYTHON_HARD_MB} MB Zero-Python WASM safety limit). Select a Python environment (femWorkbench.selectPythonEnvironment) or set femWorkbench.backendMode to 'python-preferred'.`
@@ -1241,20 +1323,23 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       return encodeFwb1(parsedXdmf);
     };
 
-    const preferPython = operatingMode !== 'visualizer-only' && backendMode === 'python-preferred';
-    const offloadLargeToPython =
-      operatingMode !== 'visualizer-only' && backendMode === 'auto' && fileSizeMB > maxDirectMB;
+    const pyCaps = this.pythonBridge.getCachedPythonCapabilities();
+    const decision = selectViewerBackend({
+      ext,
+      effectiveSizeMB: fileSizeMB,
+      maxDirectFileSizeMB: maxDirectMB,
+      operatingMode: operatingMode === 'visualizer-only' ? 'visualizer-only' : 'auto',
+      backendMode,
+      pythonNumpyReady: pyCaps.numpyReady,
+      pythonH5pyReady: pyCaps.h5pyReady,
+      pythonWorkerWarm: pyCaps.workerWarm,
+    });
 
-    if (zeroPythonExtendedExts.has(ext) && !preferPython && !offloadLargeToPython) {
+    if (decision.backend === 'zero-python-extended') {
       return runZeroPythonExtended();
     }
 
-    const usePython =
-      pythonScriptOrComputeExts.has(ext) ||
-      preferPython ||
-      offloadLargeToPython;
-
-    if (usePython) {
+    if (decision.backend === 'python') {
       if (backendMode === 'typescript-only' && pythonScriptOrComputeExts.has(ext)) {
         throw new Error(
           `Format '${ext}' requires the Python FEM backend, but femWorkbench.backendMode is set to 'typescript-only'.`
@@ -1279,11 +1364,14 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         return res.bytes;
       } catch (err: unknown) {
         if (token?.isCancellationRequested) throw err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (zeroPythonExtendedExts.has(ext) && shouldFallbackToZeroPythonMed(msg, '.rmed')) {
-          return runZeroPythonExtended();
+        if (decision.allowZeroPythonFallback) {
+          if (zeroPythonExtendedExts.has(ext)) {
+            return runZeroPythonExtended();
+          }
+          // Fall through cleanly to Pure-TypeScript VTK/PVTU/PVD loader below
+        } else {
+          throw err;
         }
-        throw err;
       }
     }
 

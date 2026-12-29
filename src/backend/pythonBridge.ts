@@ -28,6 +28,9 @@ interface WorkerResponse {
 export class PythonBridge implements vscode.Disposable {
   private selectedPythonPath: string | undefined;
   private cachedResolvedPython: string | undefined;
+  private cachedNumpyReady = false;
+  private cachedH5pyReady = false;
+  private probeEpoch = 0;
   private workerProc: ChildProcess | null = null;
   private workerPyPath: string | undefined;
   private workerPending = new Map<
@@ -47,8 +50,35 @@ export class PythonBridge implements vscode.Disposable {
   }
 
   public invalidatePythonCache(): void {
+    this.probeEpoch++;
     this.cachedResolvedPython = undefined;
+    this.cachedNumpyReady = false;
+    this.cachedH5pyReady = false;
     this.killWorker();
+    this.startBackgroundProbe();
+  }
+
+  public getCachedPythonCapabilities(): { numpyReady: boolean; h5pyReady: boolean; workerWarm: boolean } {
+    return {
+      numpyReady: this.cachedNumpyReady,
+      h5pyReady: this.cachedH5pyReady,
+      workerWarm: Boolean(this.workerProc && !this.workerProc.killed && this.workerProc.exitCode === null),
+    };
+  }
+
+  public startBackgroundProbe(): void {
+    const epoch = ++this.probeEpoch;
+    void this.probeEnvironment()
+      .then((probe) => {
+        if (epoch !== this.probeEpoch) return;
+        this.cachedNumpyReady = Boolean(probe.packages?.numpy?.installed);
+        this.cachedH5pyReady = Boolean(probe.packages?.numpy?.installed && probe.packages?.h5py?.installed);
+      })
+      .catch(() => {
+        if (epoch !== this.probeEpoch) return;
+        this.cachedNumpyReady = false;
+        this.cachedH5pyReady = false;
+      });
   }
 
   private killWorker(): void {
@@ -69,8 +99,11 @@ export class PythonBridge implements vscode.Disposable {
   }
 
   public async setSelectedPython(pythonPath: string): Promise<void> {
+    this.probeEpoch++;
     this.selectedPythonPath = pythonPath;
     this.cachedResolvedPython = pythonPath;
+    this.cachedNumpyReady = false;
+    this.cachedH5pyReady = false;
     this.killWorker();
     if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
       await this.context.workspaceState.update('femWorkbench.selectedPython', pythonPath);
@@ -87,6 +120,7 @@ export class PythonBridge implements vscode.Disposable {
           : vscode.ConfigurationTarget.Global;
       await cfg.update('pythonPath', pythonPath, target);
     }
+    this.startBackgroundProbe();
   }
 
   public async resolvePythonPath(): Promise<string> {
@@ -265,8 +299,14 @@ export class PythonBridge implements vscode.Disposable {
   }
 
   public async probeEnvironment(pythonOverride?: string): Promise<EnvironmentProbe> {
+    const epoch = this.probeEpoch;
     const stdout = await this.runCoreCli(['probe-env'], undefined, pythonOverride);
-    return JSON.parse(stdout) as EnvironmentProbe;
+    const probe = JSON.parse(stdout) as EnvironmentProbe;
+    if (!pythonOverride && epoch === this.probeEpoch) {
+      this.cachedNumpyReady = Boolean(probe.packages?.numpy?.installed);
+      this.cachedH5pyReady = Boolean(probe.packages?.numpy?.installed && probe.packages?.h5py?.installed);
+    }
+    return probe;
   }
 
   public async extractCodeAsterCatalog(): Promise<{
@@ -448,6 +488,11 @@ export class PythonBridge implements vscode.Disposable {
   }
 
   private shouldCompressWire(): boolean {
+    // Only zlib-compress FWBZ payloads when running over Remote SSH / remote host (where wire bandwidth matters);
+    // on local disk IPC, raw FWB1 avoids burning CPU on zlib level-6 compression.
+    if (!vscode.env.remoteName) {
+      return false;
+    }
     return vscode.workspace.getConfiguration('femWorkbench').get<boolean>('compressWirePayload', true);
   }
 

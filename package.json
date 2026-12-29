@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -507,7 +507,7 @@
             "python-preferred"
           ],
           "default": "auto",
-          "description": "auto: use fast TypeScript parser for VTU/VTP/VTK/PVD and Python backend for MED/RMED/XDMF/BP/NPZ or huge meshes; typescript-only: never invoke Python for viewing; python-preferred: always delegate to Python backend when available."
+          "description": "auto: physics-based routing — Zero-Python TS/WASM for fast small/medium meshes (<=32MB VTK & lazy PVD, <=8MB HDF5/MED/XDMF, <=16MB ASCII INP/MSH/FRD) and automatic Python offload for larger decks (including referenced .h5/.vtu manifest sizes) when Python+NumPy/h5py are ready, with full Zero-Python fallback; typescript-only: never invoke Python for viewing; python-preferred: prefer Python backend first with automatic Zero-Python fallback."
         },
         "femWorkbench.maxDirectFileSizeMB": {
           "type": "number",
