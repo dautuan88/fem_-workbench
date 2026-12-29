@@ -271,14 +271,46 @@ export async function parseXdmfBuffer(
         let offsets: Int32Array;
         let types: Int32Array;
         let numCells = 0;
+        let polyFaces: Int32Array | null = null;
+        let polyFaceOffsets: Int32Array | null = null;
 
         if (ttype === 'mixed') {
           const flatConnTmp: number[] = [];
           const offsetsTmp: number[] = [];
           const typesTmp: number[] = [];
+          const pFaceVals: number[] = [];
+          const pFaceOffMap = new Map<number, number>();
           let k = 0;
           while (k < flatTopo.length) {
             const code = flatTopo[k++] | 0;
+            if (code === 3) {
+              // XDMF_POLYGON: [3, nv, v0..v_{nv-1}]
+              const nv = k < flatTopo.length ? (flatTopo[k++] | 0) : 0;
+              for (let j = 0; j < nv && k < flatTopo.length; j++, k++) flatConnTmp.push(flatTopo[k] | 0);
+              offsetsTmp.push(flatConnTmp.length);
+              typesTmp.push(7);
+              continue;
+            }
+            if (code === 16) {
+              // XDMF_POLYHEDRON: [16, nFaces, nv0, v0.., nv1, ...]
+              const nFaces = k < flatTopo.length ? (flatTopo[k++] | 0) : 0;
+              pFaceVals.push(nFaces);
+              const uniq = new Set<number>();
+              for (let fi = 0; fi < nFaces && k < flatTopo.length; fi++) {
+                const nv = flatTopo[k++] | 0;
+                pFaceVals.push(nv);
+                for (let j = 0; j < nv && k < flatTopo.length; j++, k++) {
+                  const v = flatTopo[k] | 0;
+                  pFaceVals.push(v);
+                  uniq.add(v);
+                }
+              }
+              for (const v of uniq) flatConnTmp.push(v);
+              pFaceOffMap.set(typesTmp.length, pFaceVals.length);
+              offsetsTmp.push(flatConnTmp.length);
+              typesTmp.push(42);
+              continue;
+            }
             const mspec = XDMF_MIXED_TO_VTK[code];
             if (!mspec) throw new Error(`Unsupported XDMF mixed topology cell code ${code} in zero-Python reader.`);
             const [vt, nn] = mspec;
@@ -292,6 +324,52 @@ export async function parseXdmfBuffer(
           offsets = Int32Array.from(offsetsTmp);
           types = Int32Array.from(typesTmp);
           numCells = types.length;
+          if (pFaceVals.length > 0) {
+            polyFaces = Int32Array.from(pFaceVals);
+            polyFaceOffsets = new Int32Array(numCells);
+            polyFaceOffsets.fill(-1);
+            for (const [ci, fOff] of pFaceOffMap.entries()) polyFaceOffsets[ci] = fOff;
+          }
+        } else if (ttype === 'polygon') {
+          const npe = parseInt(topoEl.attrs.NodesPerElement ?? '0', 10) || (topoLoaded.shape.length >= 2 ? topoLoaded.shape[1] : 0);
+          if (npe < 3) throw new Error('XDMF Polygon topology missing NodesPerElement >= 3.');
+          numCells = Math.floor(flatTopo.length / npe);
+          const totalConn = numCells * npe;
+          conn = flatTopo instanceof Int32Array && flatTopo.length === totalConn ? flatTopo : Int32Array.from(flatTopo.subarray(0, totalConn));
+          offsets = new Int32Array(numCells);
+          types = new Int32Array(numCells);
+          types.fill(7);
+          for (let ci = 0; ci < numCells; ci++) offsets[ci] = (ci + 1) * npe;
+        } else if (ttype === 'polyhedron') {
+          const flatConnTmp: number[] = [];
+          const offsetsTmp: number[] = [];
+          const pFaceVals: number[] = [];
+          const pFaceOffs: number[] = [];
+          let k = 0;
+          while (k < flatTopo.length) {
+            const nFaces = flatTopo[k++] | 0;
+            pFaceVals.push(nFaces);
+            const uniq = new Set<number>();
+            for (let fi = 0; fi < nFaces && k < flatTopo.length; fi++) {
+              const nv = flatTopo[k++] | 0;
+              pFaceVals.push(nv);
+              for (let j = 0; j < nv && k < flatTopo.length; j++, k++) {
+                const v = flatTopo[k] | 0;
+                pFaceVals.push(v);
+                uniq.add(v);
+              }
+            }
+            for (const v of uniq) flatConnTmp.push(v);
+            offsetsTmp.push(flatConnTmp.length);
+            pFaceOffs.push(pFaceVals.length);
+          }
+          conn = Int32Array.from(flatConnTmp);
+          offsets = Int32Array.from(offsetsTmp);
+          numCells = offsets.length;
+          types = new Int32Array(numCells);
+          types.fill(42);
+          polyFaces = Int32Array.from(pFaceVals);
+          polyFaceOffsets = Int32Array.from(pFaceOffs);
         } else {
           const spec = XDMF_TO_VTK[ttype];
           if (!spec) {
@@ -313,7 +391,7 @@ export async function parseXdmfBuffer(
           types.fill(vt);
           for (let ci = 0; ci < numCells; ci++) offsets[ci] = (ci + 1) * nn;
         }
-        const surf = extractSurfaceAndWireframeFlat(conn, offsets, types, numCells);
+        const surf = extractSurfaceAndWireframeFlat(conn, offsets, types, numCells, 10, polyFaces, polyFaceOffsets);
         cachedGeom = { pts, conn, offsets, types, numCells, surf };
       } else if (!cachedGeom) {
         throw new Error('XDMF Grid missing Geometry/Topology');

@@ -39,6 +39,7 @@ VTK_CELL_NAMES: dict[int, str] = {
     33: "VTK_BIQUADRATIC_QUADRATIC_HEXAHEDRON",
     34: "VTK_BIQUADRATIC_TRIANGLE",
     35: "VTK_CUBIC_LINE",
+    42: "VTK_POLYHEDRON",
     60: "VTK_HIGHER_ORDER_EDGE",
     61: "VTK_HIGHER_ORDER_TRIANGLE",
     62: "VTK_HIGHER_ORDER_QUAD",
@@ -249,10 +250,53 @@ def _dedup_vol_against_direct(
     return ~dup_surv, direct_partners
 
 
+def _extract_polyhedron_outer_faces(
+    types: np.ndarray,
+    poly_faces: np.ndarray,
+    poly_face_offsets: np.ndarray,
+) -> tuple[dict[tuple[int, ...], tuple[list[int], int] | None], int]:
+    """Build face-dedup map for VTK_POLYHEDRON (42) cells."""
+    face_map: dict[tuple[int, ...], tuple[list[int], int] | None] = {}
+    prev_end = 0
+    num_polyhedra = 0
+    n_cells = int(types.size)
+    n_foff = int(poly_face_offsets.size)
+    pf = poly_faces.tolist()
+    fo = poly_face_offsets.tolist()
+    ty = types.tolist()
+    for ci in range(n_cells):
+        f_end = int(fo[ci]) if ci < n_foff else -1
+        if int(ty[ci]) != 42 or f_end < 0 or f_end <= prev_end:
+            continue
+        num_polyhedra += 1
+        p = prev_end
+        n_faces = int(pf[p])
+        p += 1
+        for _ in range(n_faces):
+            if p >= f_end:
+                break
+            nv = int(pf[p])
+            p += 1
+            if nv < 3 or p + nv > f_end:
+                p += max(0, nv)
+                continue
+            verts = [int(pf[p + k]) for k in range(nv)]
+            p += nv
+            key = tuple(sorted(verts))
+            if key not in face_map:
+                face_map[key] = (verts, ci)
+            else:
+                face_map[key] = None
+        prev_end = f_end
+    return face_map, num_polyhedra
+
+
 def _extract_surface_core(
     conn: np.ndarray,
     offsets: np.ndarray,
     types: np.ndarray,
+    poly_faces: np.ndarray | None = None,
+    poly_face_offsets: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int, np.ndarray]:
     """Core vectorized extractor returning surface geometry, cell mapping, and coincident volume partners."""
     offsets_arr = np.asarray(offsets, dtype=np.int64)
@@ -520,6 +564,70 @@ def _extract_surface_core(
         num_surf = 0
         vol_partner_out = np.zeros((0,), dtype=np.int64)
 
+    if poly_faces is not None and poly_face_offsets is not None and poly_faces.size > 0 and poly_face_offsets.size > 0:
+        p_face_map, n_polyhedra = _extract_polyhedron_outer_faces(types, poly_faces, poly_face_offsets)
+        if n_polyhedra > 0:
+            num_volume += n_polyhedra
+            # Cross-deduplicate standard 2D direct faces & 3D volume faces against polyhedron faces
+            n_direct_std = int(direct_partners.size)
+            if num_surf > 0 and p_face_map:
+                keep_std = np.ones((num_surf,), dtype=bool)
+                p_list = polys_out.tolist()
+                sp = 0
+                for si in range(num_surf):
+                    nv = int(p_list[sp])
+                    key = tuple(sorted(int(p_list[sp + 1 + k]) for k in range(nv)))
+                    match = p_face_map.get(key)
+                    if match is not None:
+                        p_face_map[key] = None
+                        if si < n_direct_std:
+                            vol_partner_out[si] = match[1]
+                        else:
+                            keep_std[si] = False
+                    sp += 1 + nv
+                if not bool(keep_std.all()):
+                    kept_polys: list[int] = []
+                    sp = 0
+                    for si in range(num_surf):
+                        nv = int(p_list[sp])
+                        if keep_std[si]:
+                            kept_polys.extend(p_list[sp : sp + 1 + nv])
+                        sp += 1 + nv
+                    polys_out = np.asarray(kept_polys, dtype=np.uint32)
+                    surf_map_out = surf_map_out[keep_std]
+                    vol_partner_out = vol_partner_out[keep_std]
+                    num_surf = int(surf_map_out.size)
+
+            poly_buf: list[int] = []
+            src_buf: list[int] = []
+            edge_set: set[tuple[int, int]] = set()
+            edge_buf: list[int] = []
+            for val in p_face_map.values():
+                if val is None:
+                    continue
+                verts, src_ci = val
+                nv = len(verts)
+                poly_buf.append(nv)
+                poly_buf.extend(verts)
+                src_buf.append(src_ci)
+                for k in range(nv):
+                    u = verts[k]
+                    v = verts[(k + 1) % nv]
+                    ek = (u, v) if u < v else (v, u)
+                    if ek not in edge_set:
+                        edge_set.add(ek)
+                        edge_buf.extend((2, ek[0], ek[1]))
+            if src_buf:
+                p_polys = np.asarray(poly_buf, dtype=np.uint32)
+                p_src = np.asarray(src_buf, dtype=np.uint32)
+                polys_out = np.concatenate((polys_out, p_polys)) if polys_out.size > 0 else p_polys
+                surf_map_out = np.concatenate((surf_map_out, p_src)) if surf_map_out.size > 0 else p_src
+                vol_partner_out = np.concatenate((vol_partner_out, np.full((p_src.size,), -1, dtype=np.int64)))
+                num_surf = int(surf_map_out.size)
+            if edge_buf:
+                p_edges = np.asarray(edge_buf, dtype=np.uint32)
+                lines_out = np.concatenate((lines_out, p_edges)) if lines_out.size > 0 else p_edges
+
     return polys_out, lines_out, surf_map_out, summary, num_volume, num_surf, vol_partner_out
 
 
@@ -527,9 +635,13 @@ def extract_surface_and_wireframe_flat(
     conn: np.ndarray,
     offsets: np.ndarray,
     types: np.ndarray,
+    poly_faces: np.ndarray | None = None,
+    poly_face_offsets: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int]:
     """Vectorized extraction of boundary polygons, wireframe lines, and cell maps from flat VTK arrays."""
-    polys, lines, surf_map, summary, num_vol, num_surf, _ = _extract_surface_core(conn, offsets, types)
+    polys, lines, surf_map, summary, num_vol, num_surf, _ = _extract_surface_core(
+        conn, offsets, types, poly_faces=poly_faces, poly_face_offsets=poly_face_offsets
+    )
     return polys, lines, surf_map, summary, num_vol, num_surf
 
 
@@ -570,13 +682,15 @@ def extract_surface_and_wireframe(
 
 def extract_surface_and_wireframe_with_partners(
     cells: list[tuple[int, np.ndarray]] | Iterable[tuple[int, list[int]]],
+    poly_faces: np.ndarray | None = None,
+    poly_face_offsets: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int, np.ndarray]:
     """Extract surface/wireframe plus coincident 3D volume cell partners for 2D boundary faces."""
     prepared = _prepare_flat_cell_arrays(cells)
     if prepared is None:
         empty_u32 = np.zeros((0,), dtype=np.uint32)
         return empty_u32, empty_u32, empty_u32, {}, 0, 0, np.zeros((0,), dtype=np.int64)
-    return _extract_surface_core(*prepared)
+    return _extract_surface_core(*prepared, poly_faces=poly_faces, poly_face_offsets=poly_face_offsets)
 
 
 def _cell_to_tetrahedra(ctype: int, nodes: list[int]) -> list[tuple[int, int, int, int]]:

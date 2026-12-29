@@ -13,11 +13,22 @@ import {
 } from './vtkParser.js';
 
 const ABAQUS_EXACT_TO_VTK: Record<string, [number, number]> = {
-  MASS: [1, 1], ROTARYI: [1, 1], SPRING1: [1, 1], DASHPOT1: [1, 1], HEATCAP: [1, 1], AC1D1: [1, 1], JOINTC: [1, 1],
+  MASS: [1, 1], ROTARYI: [1, 1], SPRING1: [1, 1], DASHPOT1: [1, 1], HEATCAP: [1, 1], AC1D1: [1, 1], JOINTC: [1, 1], PC3D: [1, 1],
   SPRINGA: [3, 2], SPRING2: [3, 2], DASHPOTA: [3, 2], DASHPOT2: [3, 2], GAPUNI: [3, 2],
   FRAME2D: [3, 2], FRAME3D: [3, 2], ITSCYL: [3, 2], FLUID2: [3, 2], FP2D2: [3, 2], FP3D2: [3, 2],
   RB2D2: [3, 2], R2D2: [3, 2], RAX2: [3, 2], CONN2D2: [3, 2], CONN3D2: [3, 2],
+  GK3D2: [3, 2], GK3D2N: [3, 2], GK2D2: [3, 2], GK2D2N: [3, 2],
+  DCC1D2: [3, 2], DCC1D2D: [3, 2],
+  MAX1: [3, 2], MGAX1: [3, 2], SFMAX1: [3, 2], SFMGAX1: [3, 2],
+  MAX2: [21, 3], MGAX2: [21, 3], SFMAX2: [21, 3], SFMGAX2: [21, 3],
   STRI3: [5, 3], STRI65: [22, 6],
+  GK3D4L: [9, 4], GK3D4LN: [9, 4], GKPS4: [9, 4], GKPS4N: [9, 4], GKPE4: [9, 4], GKPE4N: [9, 4], GKAX4: [9, 4], GKAX4N: [9, 4],
+  GK3D6L: [9, 6], GK3D6LN: [9, 6], GKPS6: [9, 6], GKPS6N: [9, 6], GKPE6: [9, 6], GKPE6N: [9, 6], GKAX6: [9, 6], GKAX6N: [9, 6],
+  DCC2D4: [9, 4], DCC2D4D: [9, 4], DCCAX4: [9, 4], DCCAX4D: [9, 4],
+  GK3D6: [13, 6], GK3D6N: [13, 6], GK3D8: [12, 8], GK3D8N: [12, 8],
+  GK3D12M: [26, 12], GK3D12MN: [26, 12], GK3D18: [25, 18], GK3D18N: [25, 18],
+  DCC3D8: [12, 8], DCC3D8D: [12, 8],
+  CCL9: [13, 9], CCL12: [12, 12], CCL18: [26, 18], CCL24: [25, 24],
   CIN3D8: [12, 8], CIN3D12R: [26, 12], CIN3D18R: [25, 18],
   COH2D4P: [9, 6], COHAX4P: [9, 6], COH3D6P: [13, 9], COH3D8P: [12, 12],
 };
@@ -78,11 +89,33 @@ export function normalizeCollapsedAbaqusCell(vtype: number, nids: number[]): [nu
   if (unique.length === nids.length) return [vtype, nids];
   if (vtype === 12) {
     if (unique.length === 4) return [10, unique];
-    if (unique.length === 5) return [14, unique];
+    if (unique.length === 5) {
+      const hexFaces: number[][] = [
+        [0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7],
+      ];
+      for (const f of hexFaces) {
+        const base = f.map((idx) => nids[idx]);
+        if (new Set(base).size === 4) {
+          const apex = unique.find((u) => !base.includes(u));
+          if (apex !== undefined) return [14, [...base, apex]];
+        }
+      }
+      return [14, unique];
+    }
     if (unique.length === 6) return [13, unique];
   } else if (vtype === 13) {
     if (unique.length === 4) return [10, unique];
-    if (unique.length === 5) return [14, unique];
+    if (unique.length === 5) {
+      const wedgeQuads: number[][] = [[0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]];
+      for (const f of wedgeQuads) {
+        const base = f.map((idx) => nids[idx]);
+        if (new Set(base).size === 4) {
+          const apex = unique.find((u) => !base.includes(u));
+          if (apex !== undefined) return [14, [...base, apex]];
+        }
+      }
+      return [14, unique];
+    }
   } else if (vtype === 9 && unique.length === 3) {
     return [5, unique];
   }
@@ -1012,8 +1045,8 @@ function sliceFortranLine(line: string, spec: Array<[number, string, number]>): 
   return out;
 }
 
-const ANSYS_1D_ROUTINES = new Set([3, 4, 8, 10, 14, 44, 180, 188, 189, 288, 289]);
-const ANSYS_2D_ROUTINES = new Set([42, 55, 63, 77, 82, 93, 154, 170, 174, 181, 182, 183, 281]);
+const ANSYS_1D_ROUTINES = new Set([3, 4, 8, 10, 14, 44, 116, 180, 188, 189, 288, 289]);
+const ANSYS_2D_ROUTINES = new Set([42, 47, 55, 63, 77, 82, 93, 110, 141, 152, 154, 170, 174, 181, 182, 183, 281]);
 
 function inferAnsysVtkCell(nodeIds: number[], etRoutine: number | undefined): [number, number[]] {
   const unique: number[] = [];

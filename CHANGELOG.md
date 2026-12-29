@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.3] - 2026-12-29
+
+### Added (100% Multi-Format FEM & CFD Element Coverage — Polyhedra, Gaskets, Order-4/5)
+- **Shared `VTK_POLYHEDRON (42)` Outer-Skin Engine (`src/parsers/vtkParser.ts`, `python/fem_workbench_core/surface.py`, `groups.py`, `readers/vtk_reader.py`)**: Added full XML `.vtu` `faces`/`faceoffsets` parsing and arbitrary `n`-gon polyhedral outer-skin deduplication + wireframe edge extraction (supporting OpenFOAM/CFD polyhedral meshes in both Zero-Python TS and Python).
+- **MED/RMED Variable-Topology `POG` (Polygon) & `POE` (Polyhedron) (`src/parsers/medParser.ts`, `python/fem_workbench_core/readers/med_reader.py`)**: Added HDF5 `IND`/`INF`/`NOD` decoding for `POG -> VTK_POLYGON (7)` and `POE -> VTK_POLYHEDRON (42)`, completing 100% of `med.h` geometric types.
+- **XDMF `Polygon` (`3`) & `Polyhedron` (`16`) (`src/parsers/xdmfParser.ts`, `python/fem_workbench_core/readers/xdmf_reader.py`)**: Added uniform and `Mixed` stream support for arbitrary polygons and polyhedra in both TS and Python.
+- **Abaqus Specialized Families & Non-Canonical Pyramid Apex Fix (`src/parsers/inpCdbParser.ts`, `python/fem_workbench_core/readers/inp_reader.py`, `odb_reader.py`)**: Added Gasket (`GK3D6/8/12M/18`, `GKPS4/6`, `GKPE4/6`, `GKAX4/6`, `GK3D2/4L/6L`), Convection/Diffusion (`DCC3D8`, `DCC2D4`, `DCCAX4`, `DCC1D2`), Axisymmetric Membranes (`MAX1/2`, `MGAX1/2`, `SFMAX1/2`, `SFMGAX1/2`), SPH (`PC3D`), Cylindrical Continuum (`CCL9/12/18/24`), plus face-aware apex ordering for non-canonical collapsed hex/wedge-to-pyramid cells.
+- **Gmsh Order-4/5 & ANSYS `FLUID`/`INFIN` (`src/parsers/mshParser.ts`, `python/fem_workbench_core/readers/msh_reader.py`, `gmsh_runner.py`, `cdb_reader.py`)**: Added Gmsh types `22, 23, 24, 25, 27, 28, 30, 31, 37, 38, 90, 91, 93` (up to 125-node 4th-order hex & 56-node 5th-order tet) and ANSYS `FLUID116/141`, `INFIN47/110`, `SURF152`.
+
 ## [0.2.2] - 2026-12-29
 
 ### Fixed & Improved (Kaizen Deep Hardening — Zero-Copy XDMF, Large-File Guard, Collapsed Abaqus Cells)

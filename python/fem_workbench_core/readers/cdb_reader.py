@@ -56,8 +56,8 @@ def _slice_fortran_line(line: str, spec: list[tuple[int, str, int]]) -> list[str
     return fields
 
 
-_ANSYS_1D_ROUTINES = frozenset((3, 4, 8, 10, 14, 44, 180, 188, 189, 288, 289))
-_ANSYS_2D_ROUTINES = frozenset((42, 55, 63, 77, 82, 93, 154, 170, 174, 181, 182, 183, 281))
+_ANSYS_1D_ROUTINES = frozenset((3, 4, 8, 10, 14, 44, 116, 180, 188, 189, 288, 289))
+_ANSYS_2D_ROUTINES = frozenset((42, 47, 55, 63, 77, 82, 93, 110, 141, 152, 154, 170, 174, 181, 182, 183, 281))
 
 
 def _infer_vtk_cell(node_ids: list[int], et_routine: int | None) -> tuple[int, list[int]]:

@@ -1732,3 +1732,145 @@ test('v0.2.2 Kaizen: Abaqus collapsed cells (C3D8->wedge/pyr/tet, S4->tri) and z
   assert.equal(rexMats[0]?.E, 210000);
   assert.ok((rexParsed.warnings ?? []).every((w) => !/unsupported|skipped/i.test(w)));
 });
+
+test('v0.2.3 100% coverage: Abaqus GK/DCC/MAX/PC3D, non-canonical pyramid apex, VTK_POLYHEDRON (42), Gmsh order-4, XDMF Polygon/Polyhedron', async () => {
+  // 1. Abaqus specialized families & non-canonical collapsed hex->pyramid apex ordering
+  const specMap: Array<[string, [number, number]]> = [
+    ['GK3D6', [13, 6]], ['GK3D8', [12, 8]], ['GK3D12M', [26, 12]], ['GK3D18', [25, 18]],
+    ['GKPS4', [9, 4]], ['GKPS6', [9, 6]], ['GK3D6L', [9, 6]], ['GK3D2', [3, 2]],
+    ['DCC3D8', [12, 8]], ['DCC2D4', [9, 4]], ['DCC1D2', [3, 2]],
+    ['MAX1', [3, 2]], ['MAX2', [21, 3]], ['MGAX1', [3, 2]], ['SFMAX2', [21, 3]],
+    ['PC3D', [1, 1]], ['CCL12', [12, 12]],
+  ];
+  for (const [etype, expected] of specMap) {
+    assert.deepEqual(resolveAbaqusElementType(etype), expected, `Abaqus ${etype}`);
+  }
+  assert.deepEqual(normalizeCollapsedAbaqusCell(12, [5, 5, 5, 5, 1, 2, 3, 4]), [14, [1, 2, 3, 4, 5]]);
+
+  // 2. VTK_POLYHEDRON (42): 2 adjacent cube polyhedra sharing 1 internal face (6+6-2 = 10 outer faces)
+  const polyPts = [
+    0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+    0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+    2, 0, 0, 2, 1, 0, 2, 0, 1, 2, 1, 1,
+  ];
+  const cell0Faces = [6, 4, 0, 3, 2, 1, 4, 4, 5, 6, 7, 4, 0, 1, 5, 4, 4, 1, 2, 6, 5, 4, 2, 3, 7, 6, 4, 3, 0, 4, 7];
+  const cell1Faces = [6, 4, 1, 2, 9, 8, 4, 5, 10, 11, 6, 4, 1, 8, 10, 5, 4, 8, 9, 11, 10, 4, 9, 2, 6, 11, 4, 2, 1, 5, 6];
+  const allFaces = [...cell0Faces, ...cell1Faces];
+  const vtuPoly = `<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="12" NumberOfCells="2">
+      <Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">${polyPts.join(' ')}</DataArray></Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7 1 8 9 2 5 10 11 6</DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">8 16</DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">42 42</DataArray>
+        <DataArray type="Int32" Name="faces" format="ascii">${allFaces.join(' ')}</DataArray>
+        <DataArray type="Int32" Name="faceoffsets" format="ascii">${cell0Faces.length} ${allFaces.length}</DataArray>
+      </Cells>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>`;
+  const parsedPoly = parseVtkFileBuffer(Buffer.from(vtuPoly, 'utf8'), 'polyhedra.vtu');
+  assert.equal(parsedPoly.timesteps[0].numVolumeCells, 2);
+  assert.equal(parsedPoly.timesteps[0].numSurfaceCells, 10);
+  assert.equal(parsedPoly.timesteps[0].cellTypesSummary.VTK_POLYHEDRON, 2);
+  assert.ok(parsedPoly.timesteps[0].lines.length > 0);
+
+  // 3. XDMF Polygon & Polyhedron & Mixed (code 3 + code 16)
+  const xdmfPoly = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="P" GridType="Uniform"><Topology TopologyType="Polyhedron" NumberOfElements="2"><DataItem Format="XML" Dimensions="${allFaces.length}">${allFaces.join(' ')}</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="XML" Dimensions="12 3">${polyPts.join(' ')}</DataItem></Geometry></Grid></Domain></Xdmf>`;
+  const parsedXPoly = await parseXdmfBuffer(Buffer.from(xdmfPoly, 'utf8'), 'poly.xdmf', async () => new Uint8Array(0));
+  assert.equal(parsedXPoly.timesteps[0].numVolumeCells, 2);
+  assert.equal(parsedXPoly.timesteps[0].numSurfaceCells, 10);
+
+  const mixedPoly = [3, 5, 0, 1, 2, 3, 4, 16, ...cell0Faces];
+  const xdmfMixedP = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="MP" GridType="Uniform"><Topology TopologyType="Mixed" NumberOfElements="2"><DataItem Format="XML" Dimensions="${mixedPoly.length}">${mixedPoly.join(' ')}</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="XML" Dimensions="12 3">${polyPts.join(' ')}</DataItem></Geometry></Grid></Domain></Xdmf>`;
+  const parsedXMP = await parseXdmfBuffer(Buffer.from(xdmfMixedP, 'utf8'), 'mixed_poly.xdmf', async () => new Uint8Array(0));
+  assert.equal(parsedXMP.timesteps[0].numVolumeCells, 1);
+  assert.equal(parsedXMP.timesteps[0].numSurfaceCells, 7); // 1 pentagon + 6 polyhedron faces
+
+  // 4. Gmsh order-4 types (23=15-node tri, 27=5-node edge)
+  const mshNodes15 = Array.from({ length: 15 }, (_, idx) => `${idx + 1} ${idx % 4} ${Math.floor(idx / 4)} 0`);
+  const mshOrd4 = [
+    '$MeshFormat', '2.2 0 8', '$EndMeshFormat',
+    '$Nodes', '15', ...mshNodes15, '$EndNodes',
+    '$Elements', '2',
+    '1 27 2 1 1 1 2 3 4 5',
+    '2 23 2 1 1 1 4 13 2 3 5 6 7 8 9 10 11 12 14 15',
+    '$EndElements',
+  ].join('\n');
+  const parsedOrd4 = parseGmshMshBuffer(Buffer.from(mshOrd4, 'utf8'), 'order4.msh');
+  assert.equal(parsedOrd4.timesteps[0].numSurfaceCells, 1);
+  assert.ok((parsedOrd4.warnings ?? []).every((w) => !/unsupported/i.test(w)));
+
+  // 5. Hybrid VTK_HEXAHEDRON (12) + VTK_POLYHEDRON (42) sharing 1 internal face + 2D boundary face on polyhedron
+  const hybridVtu = `<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="12" NumberOfCells="3">
+      <Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">${polyPts.join(' ')}</DataArray></Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7 1 8 9 2 5 10 11 6 8 9 11 10</DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">8 16 20</DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">12 42 9</DataArray>
+        <DataArray type="Int32" Name="faces" format="ascii">${cell1Faces.join(' ')}</DataArray>
+        <DataArray type="Int32" Name="faceoffsets" format="ascii">-1 ${cell1Faces.length} -1</DataArray>
+      </Cells>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>`;
+  const parsedHybrid = parseVtkFileBuffer(Buffer.from(hybridVtu, 'utf8'), 'hybrid_hex_poly.vtu');
+  assert.equal(parsedHybrid.timesteps[0].numVolumeCells, 2);
+  // 6 (hex) + 6 (poly) - 2 (shared interface) = 10 outer faces (the 2D quad replaces 1 outer poly face -> still 10!)
+  assert.equal(parsedHybrid.timesteps[0].numSurfaceCells, 10);
+
+  // 6. XDMF Temporal Collection with Polyhedron (step 1 reuses cached geometry)
+  const xdmfTempPoly = `<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="TimeSeries" GridType="Collection" CollectionType="Temporal"><Grid Name="T0" GridType="Uniform"><Time Value="0.0"/><Topology TopologyType="Polyhedron" NumberOfElements="2"><DataItem Format="XML" Dimensions="${allFaces.length}">${allFaces.join(' ')}</DataItem></Topology><Geometry GeometryType="XYZ"><DataItem Format="XML" Dimensions="12 3">${polyPts.join(' ')}</DataItem></Geometry></Grid><Grid Name="T1" GridType="Uniform"><Time Value="1.0"/></Grid></Grid></Domain></Xdmf>`;
+  const parsedXTemp = await parseXdmfBuffer(Buffer.from(xdmfTempPoly, 'utf8'), 'temp_poly.xdmf', async () => new Uint8Array(0));
+  assert.equal(parsedXTemp.timesteps.length, 2);
+  assert.equal(parsedXTemp.timesteps[0].numVolumeCells, 2);
+  assert.equal(parsedXTemp.timesteps[0].numSurfaceCells, 10);
+  assert.equal(parsedXTemp.timesteps[1].numVolumeCells, 2);
+  assert.equal(parsedXTemp.timesteps[1].numSurfaceCells, 10);
+
+  // 7. Zero-Python TS MED POG + POE end-to-end test via h5wasm
+  const h5wasm = (await import('h5wasm')).default;
+  const mod = await h5wasm.ready;
+  const tmpMedPoly = `/tmp_pog_poe_${Date.now()}.med`;
+  let medPolyBytes: Uint8Array;
+  try {
+    const f = new h5wasm.File(tmpMedPoly, 'w');
+    const ens = f.create_group('ENS_MAA').create_group('M').create_group('-0000000000000000001-0000000000000000001');
+    const coo = ens.create_group('NOE').create_dataset({
+      name: 'COO',
+      data: Float64Array.from(polyPts),
+      dtype: '<f8',
+    });
+    coo.create_attribute('ILC', 0, null, '<i4');
+    const mai = ens.create_group('MAI');
+    const pog = mai.create_group('POG');
+    pog.create_dataset({ name: 'IND', data: new Int32Array([1, 6]), dtype: '<i4' });
+    pog.create_dataset({ name: 'NOD', data: new Int32Array([1, 2, 3, 4, 5]), dtype: '<i4' });
+    const poe = mai.create_group('POE');
+    const f1b = [
+      [1, 4, 3, 2], [5, 6, 7, 8], [1, 2, 6, 5], [2, 3, 7, 6], [3, 4, 8, 7], [4, 1, 5, 8],
+      [2, 3, 10, 9], [6, 11, 12, 7], [2, 9, 11, 6], [9, 10, 12, 11], [10, 3, 7, 12], [3, 2, 6, 7],
+    ];
+    const infArr = [1];
+    const nodArr: number[] = [];
+    for (const fv of f1b) {
+      nodArr.push(...fv);
+      infArr.push(nodArr.length + 1);
+    }
+    poe.create_dataset({ name: 'IND', data: new Int32Array([1, 7, 13]), dtype: '<i4' });
+    poe.create_dataset({ name: 'INF', data: Int32Array.from(infArr), dtype: '<i4' });
+    poe.create_dataset({ name: 'NOD', data: Int32Array.from(nodArr), dtype: '<i4' });
+    f.close();
+    medPolyBytes = mod.FS.readFile(tmpMedPoly);
+  } finally {
+    try { mod.FS.unlink(tmpMedPoly); } catch {}
+  }
+  const tsMedPoly = await parseMedRmedBuffer(medPolyBytes, 'ts_pog_poe.med');
+  assert.equal(tsMedPoly.timesteps[0].numVolumeCells, 2);
+  assert.equal(tsMedPoly.timesteps[0].numSurfaceCells, 11);
+});

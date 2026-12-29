@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 from ..derived import append_derived_von_mises
 from ..groups import extract_vtk_style_groups
 from ..schema import FemDataset, FemField, FemTimeStep
-from ..surface import _prepare_flat_cell_arrays, extract_surface_and_wireframe
+from ..surface import _prepare_flat_cell_arrays, extract_surface_and_wireframe, extract_surface_and_wireframe_flat
 
 _XDMF_TO_VTK: dict[str, tuple[int, int]] = {
     "polyvertex": (1, 1),
@@ -112,9 +112,13 @@ def _parse_grid(
     h5_cache: dict[Path, h5py.File],
     step_idx: int,
     warnings: list[str],
-    cached_geom: tuple[np.ndarray, list[tuple[int, np.ndarray]]] | None = None,
+    cached_geom: tuple[np.ndarray, list[tuple[int, np.ndarray]], tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int]] | None = None,
     include_volume: bool = True,
-) -> tuple[FemTimeStep, tuple[np.ndarray, list[tuple[int, np.ndarray]]], list[dict[str, Any]]]:
+) -> tuple[
+    FemTimeStep,
+    tuple[np.ndarray, list[tuple[int, np.ndarray]], tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int], int, int]],
+    list[dict[str, Any]],
+]:
     time_elem = grid.find("Time")
     tval = float(time_elem.attrib.get("Value", step_idx)) if time_elem is not None else float(step_idx)
 
@@ -140,28 +144,115 @@ def _parse_grid(
         ttype = topo_elem.attrib.get("TopologyType", "").strip().lower()
 
         cells: list[tuple[int, np.ndarray]] = []
+        poly_faces: np.ndarray | None = None
+        poly_face_offsets: np.ndarray | None = None
         if ttype == "mixed":
             flat = topo_arr.reshape(-1)
             k = 0
+            p_face_vals: list[int] = []
+            p_face_map: dict[int, int] = {}
             while k < len(flat):
                 code = int(flat[k])
                 k += 1
+                if code == 3:
+                    nv = int(flat[k]) if k < len(flat) else 0
+                    k += 1
+                    cells.append((7, flat[k : k + nv]))
+                    k += nv
+                    continue
+                if code == 16:
+                    n_faces = int(flat[k]) if k < len(flat) else 0
+                    k += 1
+                    p_face_vals.append(n_faces)
+                    uniq: list[int] = []
+                    seen: set[int] = set()
+                    for _ in range(n_faces):
+                        if k >= len(flat):
+                            break
+                        nv = int(flat[k])
+                        k += 1
+                        p_face_vals.append(nv)
+                        for _ in range(nv):
+                            if k >= len(flat):
+                                break
+                            v = int(flat[k])
+                            k += 1
+                            p_face_vals.append(v)
+                            if v not in seen:
+                                seen.add(v)
+                                uniq.append(v)
+                    p_face_map[len(cells)] = len(p_face_vals)
+                    cells.append((42, np.asarray(uniq, dtype=np.int64)))
+                    continue
                 vtype, n_nodes = _XDMF_MIXED_CODE_TO_VTK.get(code, (7, 3))
                 cells.append((vtype, flat[k : k + n_nodes]))
                 k += n_nodes
+            if p_face_vals:
+                poly_faces = np.asarray(p_face_vals, dtype=np.int64)
+                poly_face_offsets = np.full((len(cells),), -1, dtype=np.int64)
+                for ci, foff in p_face_map.items():
+                    poly_face_offsets[ci] = foff
+        elif ttype == "polygon":
+            npe = int(topo_elem.attrib.get("NodesPerElement", "0") or 0) or (topo_arr.shape[1] if topo_arr.ndim >= 2 else 0)
+            if npe < 3:
+                raise ValueError("XDMF Polygon topology missing NodesPerElement >= 3")
+            if topo_arr.ndim == 1:
+                topo_arr = topo_arr.reshape(-1, npe)
+            for row in topo_arr:
+                cells.append((7, row))
+        elif ttype == "polyhedron":
+            flat = topo_arr.reshape(-1)
+            k = 0
+            p_face_vals = []
+            p_face_offs: list[int] = []
+            while k < len(flat):
+                n_faces = int(flat[k])
+                k += 1
+                p_face_vals.append(n_faces)
+                uniq = []
+                seen = set()
+                for _ in range(n_faces):
+                    if k >= len(flat):
+                        break
+                    nv = int(flat[k])
+                    k += 1
+                    p_face_vals.append(nv)
+                    for _ in range(nv):
+                        if k >= len(flat):
+                            break
+                        v = int(flat[k])
+                        k += 1
+                        p_face_vals.append(v)
+                        if v not in seen:
+                            seen.add(v)
+                            uniq.append(v)
+                p_face_offs.append(len(p_face_vals))
+                cells.append((42, np.asarray(uniq, dtype=np.int64)))
+            poly_faces = np.asarray(p_face_vals, dtype=np.int64)
+            poly_face_offsets = np.asarray(p_face_offs, dtype=np.int64)
         else:
             vtype, n_nodes = _XDMF_TO_VTK.get(ttype, (5, 3))
             if topo_arr.ndim == 1:
                 topo_arr = topo_arr.reshape(-1, n_nodes)
             for row in topo_arr:
                 cells.append((vtype, row))
-        cached_geom = (pts, cells)
+        if poly_faces is not None and poly_face_offsets is not None:
+            prepared = _prepare_flat_cell_arrays(cells)
+            if prepared is not None:
+                surf_tuple = extract_surface_and_wireframe_flat(
+                    *prepared, poly_faces=poly_faces, poly_face_offsets=poly_face_offsets
+                )
+            else:
+                surf_tuple = extract_surface_and_wireframe(cells)
+        else:
+            surf_tuple = extract_surface_and_wireframe(cells)
+        cached_geom = (pts, cells, surf_tuple)
     elif cached_geom is not None:
-        pts, cells = cached_geom
+        pts, cells, surf_tuple = cached_geom
     else:
         raise ValueError("XDMF Grid missing Geometry/Topology")
 
-    polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe(cells)
+    polys, lines, surf_to_cell, summary, num_vol, num_surf = surf_tuple
     fields: dict[str, FemField] = {}
     raw_vol_cell_fields: dict[str, np.ndarray] = {}
     raw_pt_groups_src: dict[str, np.ndarray] = {}

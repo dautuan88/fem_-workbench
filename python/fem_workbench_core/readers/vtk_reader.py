@@ -302,6 +302,7 @@ def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
     conn_parts: list[np.ndarray] = []
     offset_parts: list[np.ndarray] = []
     type_parts: list[np.ndarray] = []
+    poly_face_chunks: list[tuple[np.ndarray | None, np.ndarray | None, int, int]] = []
     piece_cell_ranges: list[tuple[str, int, int]] = []
     point_offset = 0
     conn_offset = 0
@@ -329,6 +330,9 @@ def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
                 conn_parts.append(conn + point_offset if point_offset else conn)
                 offset_parts.append(offsets + conn_offset if conn_offset else offsets)
                 type_parts.append(types)
+                pf = _parse_data_array(arrays["faces"], appended, endian_char, header_type, compressor).astype(np.int64, copy=False) if "faces" in arrays else None
+                pfo = _parse_data_array(arrays["faceoffsets"], appended, endian_char, header_type, compressor).astype(np.int64, copy=False) if "faceoffsets" in arrays else None
+                poly_face_chunks.append((pf, pfo, point_offset, int(offsets.size)))
                 conn_offset += int(offsets[-1])
                 running_cell_count += int(offsets.size)
         elif container.tag == "PolyData":
@@ -371,8 +375,57 @@ def read_vtk_xml(path: Path, include_volume: bool = True) -> FemDataset:
         else np.zeros((0,), dtype=np.int32)
     )
     total_cells = int(vol_offsets.shape[0])
+    merged_poly_faces: np.ndarray | None = None
+    merged_poly_face_offsets: np.ndarray | None = None
+    if (
+        len(poly_face_chunks) == 1
+        and poly_face_chunks[0][2] == 0
+        and poly_face_chunks[0][0] is not None
+        and poly_face_chunks[0][1] is not None
+        and poly_face_chunks[0][0].size > 0
+    ):
+        merged_poly_faces = poly_face_chunks[0][0]
+        merged_poly_face_offsets = poly_face_chunks[0][1]
+    elif any(pf is not None and pfo is not None and pf.size > 0 for pf, pfo, _, _ in poly_face_chunks):
+        face_vals: list[int] = []
+        f_offs = np.full((total_cells,), -1, dtype=np.int64)
+        c_cursor = 0
+        for pf, pfo, p_off, n_piece_cells in poly_face_chunks:
+            if pf is not None and pfo is not None and pf.size > 0:
+                prev_end = 0
+                pf_list = pf.tolist()
+                pfo_list = pfo.tolist()
+                for ci in range(n_piece_cells):
+                    end = int(pfo_list[ci]) if ci < len(pfo_list) else -1
+                    if end >= 0 and end > prev_end:
+                        p = prev_end
+                        nf = int(pf_list[p])
+                        p += 1
+                        face_vals.append(nf)
+                        for _ in range(nf):
+                            if p >= end:
+                                break
+                            nv = int(pf_list[p])
+                            p += 1
+                            face_vals.append(nv)
+                            for _ in range(nv):
+                                if p >= end:
+                                    break
+                                face_vals.append(int(pf_list[p]) + p_off)
+                                p += 1
+                        f_offs[c_cursor + ci] = len(face_vals)
+                        prev_end = end
+            c_cursor += n_piece_cells
+        if face_vals:
+            merged_poly_faces = np.asarray(face_vals, dtype=np.int64)
+            merged_poly_face_offsets = f_offs
+
     polys, lines, surf_to_cell, summary, num_vol, num_surf = extract_surface_and_wireframe_flat(
-        vol_conn, vol_offsets, vol_types
+        vol_conn,
+        vol_offsets,
+        vol_types,
+        poly_faces=merged_poly_faces,
+        poly_face_offsets=merged_poly_face_offsets,
     )
 
     warnings: list[str] = []

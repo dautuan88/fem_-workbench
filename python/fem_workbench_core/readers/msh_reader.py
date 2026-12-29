@@ -33,12 +33,25 @@ _GMSH_TO_VTK: dict[int, tuple[int, int]] = {
     17: (25, 20), # 20-node second order hexahedron
     18: (26, 15), # 15-node second order prism
     19: (27, 13), # 13-node second order pyramid
-    20: (69, 9),  # 9-node third order incomplete triangle
-    21: (69, 10), # 10-node third order triangle
-    26: (35, 4),  # 4-node third order edge (cubic line)
-    29: (71, 20), # 20-node third order tetrahedron
-    36: (70, 16), # 16-node third order quadrangle
-    92: (72, 64), # 64-node third order hexahedron
+    20: (69, 9),   # 9-node third order incomplete triangle
+    21: (69, 10),  # 10-node third order triangle
+    22: (69, 12),  # 12-node fourth order incomplete triangle
+    23: (69, 15),  # 15-node fourth order triangle
+    24: (69, 15),  # 15-node fifth order incomplete triangle
+    25: (69, 21),  # 21-node fifth order triangle
+    26: (35, 4),   # 4-node third order edge (cubic line)
+    27: (68, 5),   # 5-node fourth order edge
+    28: (68, 6),   # 6-node fifth order edge
+    29: (71, 20),  # 20-node third order tetrahedron
+    30: (71, 35),  # 35-node fourth order tetrahedron
+    31: (71, 56),  # 56-node fifth order tetrahedron
+    36: (70, 16),  # 16-node third order quadrangle
+    37: (70, 25),  # 25-node fourth order quadrangle
+    38: (70, 36),  # 36-node fifth order quadrangle
+    90: (73, 40),  # 40-node third order prism
+    91: (73, 75),  # 75-node fourth order prism
+    92: (72, 64),  # 64-node third order hexahedron
+    93: (72, 125), # 125-node fourth order hexahedron
 }
 
 

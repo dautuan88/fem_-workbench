@@ -312,3 +312,142 @@ def test_abaqus_user_element_u1_and_multiline_cpe8r_rex(tmp_path: Path) -> None:
     assert resolve_odb("U1", 4, True) == 9
     assert resolve_odb("U1", 4, False) == 10
     assert resolve_odb("CPE8R", 8, True) == 23
+
+
+def test_v023_full_100pct_coverage_polyhedron_med_pog_poe_abaqus_gk_gmsh_order4(tmp_path: Path) -> None:
+    from fem_workbench_core.readers.inp_reader import _normalize_collapsed_abaqus_cell
+    from fem_workbench_core.readers.vtk_reader import read_vtk_xml
+
+    # 1. Abaqus specialized Gasket / DCC / MAX / PC3D / CCL + non-canonical pyramid apex
+    for etype, exp in [
+        ("GK3D6", (13, 6)), ("GK3D8", (12, 8)), ("GK3D12M", (26, 12)), ("GK3D18", (25, 18)),
+        ("GKPS4", (9, 4)), ("GKPS6", (9, 6)), ("GK3D6L", (9, 6)), ("DCC3D8", (12, 8)), ("DCC2D4", (9, 4)),
+        ("MAX1", (3, 2)), ("MAX2", (21, 3)), ("PC3D", (1, 1)), ("CCL12", (12, 12)),
+    ]:
+        assert resolve_abaqus_element_type(etype) == exp
+    assert _normalize_collapsed_abaqus_cell(12, [5, 5, 5, 5, 1, 2, 3, 4]) == (14, [1, 2, 3, 4, 5])
+    assert _infer_vtk_cell([1, 2, 3, 4], 141)[0] == 9
+    assert _infer_vtk_cell([1, 2], 116)[0] == 3
+
+    # 2. VTK_POLYHEDRON (42): 2 adjacent cube polyhedra -> 10 exposed outer faces
+    poly_pts = [
+        0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+        0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+        2, 0, 0, 2, 1, 0, 2, 0, 1, 2, 1, 1,
+    ]
+    c0 = [6, 4, 0, 3, 2, 1, 4, 4, 5, 6, 7, 4, 0, 1, 5, 4, 4, 1, 2, 6, 5, 4, 2, 3, 7, 6, 4, 3, 0, 4, 7]
+    c1 = [6, 4, 1, 2, 9, 8, 4, 5, 10, 11, 6, 4, 1, 8, 10, 5, 4, 8, 9, 11, 10, 4, 9, 2, 6, 11, 4, 2, 1, 5, 6]
+    all_faces = c0 + c1
+    vtu_file = tmp_path / "polyhedra.vtu"
+    vtu_file.write_text(
+        f'<?xml version="1.0"?><VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">'
+        f'<UnstructuredGrid><Piece NumberOfPoints="12" NumberOfCells="2">'
+        f'<Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">{" ".join(map(str, poly_pts))}</DataArray></Points>'
+        f'<Cells>'
+        f'<DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7 1 8 9 2 5 10 11 6</DataArray>'
+        f'<DataArray type="Int32" Name="offsets" format="ascii">8 16</DataArray>'
+        f'<DataArray type="UInt8" Name="types" format="ascii">42 42</DataArray>'
+        f'<DataArray type="Int32" Name="faces" format="ascii">{" ".join(map(str, all_faces))}</DataArray>'
+        f'<DataArray type="Int32" Name="faceoffsets" format="ascii">{len(c0)} {len(all_faces)}</DataArray>'
+        f'</Cells></Piece></UnstructuredGrid></VTKFile>',
+        encoding="utf-8",
+    )
+    ds_vtu = read_vtk_xml(vtu_file)
+    assert ds_vtu.timesteps[0].num_volume_cells == 2
+    assert ds_vtu.timesteps[0].num_surface_cells == 10
+    assert ds_vtu.timesteps[0].cell_types_summary.get("VTK_POLYHEDRON") == 2
+
+    # 3. MED POG (pentagon) & POE (2 adjacent polyhedra -> 10 outer faces + 1 pentagon = 11)
+    med_poly = tmp_path / "pog_poe.med"
+    pts_arr = np.asarray(poly_pts, dtype=np.float64).reshape(-1, 3)
+    with h5py.File(med_poly, "w") as f:
+        ens = f.create_group("ENS_MAA/M/-0000000000000000001-0000000000000000001")
+        ens.create_group("NOE").create_dataset("COO", data=pts_arr.T.reshape(-1))
+        mai = ens.create_group("MAI")
+        pog = mai.create_group("POG")
+        pog.create_dataset("IND", data=np.array([1, 6], dtype=np.int32))
+        pog.create_dataset("NOD", data=np.array([1, 2, 3, 4, 5], dtype=np.int32))
+        poe = mai.create_group("POE")
+        faces_1based = [
+            [1, 4, 3, 2], [5, 6, 7, 8], [1, 2, 6, 5], [2, 3, 7, 6], [3, 4, 8, 7], [4, 1, 5, 8],
+            [2, 3, 10, 9], [6, 11, 12, 7], [2, 9, 11, 6], [9, 10, 12, 11], [10, 3, 7, 12], [3, 2, 6, 7],
+        ]
+        inf = [1]
+        nod_poe = []
+        for fv in faces_1based:
+            nod_poe.extend(fv)
+            inf.append(len(nod_poe) + 1)
+        poe.create_dataset("IND", data=np.array([1, 7, 13], dtype=np.int32))
+        poe.create_dataset("INF", data=np.array(inf, dtype=np.int32))
+        poe.create_dataset("NOD", data=np.array(nod_poe, dtype=np.int32))
+    ds_med = read_med_rmed(med_poly)
+    assert ds_med.timesteps[0].num_volume_cells == 2
+    assert ds_med.timesteps[0].num_surface_cells == 11
+
+    # 4. XDMF Polyhedron & Mixed (code 3 + code 16)
+    xdmf_poly = tmp_path / "poly.xdmf"
+    xdmf_poly.write_text(
+        f'<?xml version="1.0"?><Xdmf Version="3.0"><Domain><Grid Name="P" GridType="Uniform">'
+        f'<Topology TopologyType="Polyhedron" NumberOfElements="2">'
+        f'<DataItem Format="XML" Dimensions="{len(all_faces)}">{" ".join(map(str, all_faces))}</DataItem>'
+        f'</Topology><Geometry GeometryType="XYZ">'
+        f'<DataItem Format="XML" Dimensions="12 3">{" ".join(map(str, poly_pts))}</DataItem>'
+        f'</Geometry></Grid></Domain></Xdmf>',
+        encoding="utf-8",
+    )
+    ds_xpoly = read_xdmf(xdmf_poly)
+    assert ds_xpoly.timesteps[0].num_volume_cells == 2
+    assert ds_xpoly.timesteps[0].num_surface_cells == 10
+
+    # 5. Gmsh order-4 types (23=15-node tri, 27=5-node edge)
+    msh_nodes = [f"{idx + 1} {idx % 4} {idx // 4} 0" for idx in range(15)]
+    msh_ord4 = tmp_path / "order4.msh"
+    msh_ord4.write_text("\n".join([
+        "$MeshFormat", "2.2 0 8", "$EndMeshFormat",
+        "$Nodes", "15", *msh_nodes, "$EndNodes",
+        "$Elements", "2",
+        "1 27 2 1 1 1 2 3 4 5",
+        "2 23 2 1 1 1 4 13 2 3 5 6 7 8 9 10 11 12 14 15",
+        "$EndElements",
+    ]), encoding="utf-8")
+    ds_ord4 = read_gmsh_msh(msh_ord4)
+    assert ds_ord4.timesteps[0].num_surface_cells == 1
+
+    # 6. Hybrid VTK_HEXAHEDRON (12) + VTK_POLYHEDRON (42) sharing 1 internal face + 2D boundary face on polyhedron
+    hybrid_vtu = tmp_path / "hybrid_hex_poly.vtu"
+    hybrid_vtu.write_text(
+        f'<?xml version="1.0"?><VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">'
+        f'<UnstructuredGrid><Piece NumberOfPoints="12" NumberOfCells="3">'
+        f'<Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">{" ".join(map(str, poly_pts))}</DataArray></Points>'
+        f'<Cells>'
+        f'<DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7 1 8 9 2 5 10 11 6 8 9 11 10</DataArray>'
+        f'<DataArray type="Int32" Name="offsets" format="ascii">8 16 20</DataArray>'
+        f'<DataArray type="UInt8" Name="types" format="ascii">12 42 9</DataArray>'
+        f'<DataArray type="Int32" Name="faces" format="ascii">{" ".join(map(str, c1))}</DataArray>'
+        f'<DataArray type="Int32" Name="faceoffsets" format="ascii">-1 {len(c1)} -1</DataArray>'
+        f'</Cells></Piece></UnstructuredGrid></VTKFile>',
+        encoding="utf-8",
+    )
+    ds_hybrid = read_vtk_xml(hybrid_vtu)
+    assert ds_hybrid.timesteps[0].num_volume_cells == 2
+    assert ds_hybrid.timesteps[0].num_surface_cells == 10
+
+    # 7. XDMF Temporal Collection with Polyhedron (step 1 reuses cached surf_tuple)
+    xdmf_temp = tmp_path / "temp_poly.xdmf"
+    xdmf_temp.write_text(
+        f'<?xml version="1.0"?><Xdmf Version="3.0"><Domain>'
+        f'<Grid Name="TS" GridType="Collection" CollectionType="Temporal">'
+        f'<Grid Name="T0" GridType="Uniform"><Time Value="0.0"/>'
+        f'<Topology TopologyType="Polyhedron" NumberOfElements="2">'
+        f'<DataItem Format="XML" Dimensions="{len(all_faces)}">{" ".join(map(str, all_faces))}</DataItem>'
+        f'</Topology><Geometry GeometryType="XYZ">'
+        f'<DataItem Format="XML" Dimensions="12 3">{" ".join(map(str, poly_pts))}</DataItem>'
+        f'</Geometry></Grid>'
+        f'<Grid Name="T1" GridType="Uniform"><Time Value="1.0"/></Grid>'
+        f'</Grid></Domain></Xdmf>',
+        encoding="utf-8",
+    )
+    ds_xtemp = read_xdmf(xdmf_temp)
+    assert len(ds_xtemp.timesteps) == 2
+    assert ds_xtemp.timesteps[0].num_volume_cells == 2 and ds_xtemp.timesteps[0].num_surface_cells == 10
+    assert ds_xtemp.timesteps[1].num_volume_cells == 2 and ds_xtemp.timesteps[1].num_surface_cells == 10

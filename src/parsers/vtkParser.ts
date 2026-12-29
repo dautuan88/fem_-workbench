@@ -40,6 +40,7 @@ const VTK_CELL_NAMES: Record<number, string> = {
   33: 'VTK_BIQUADRATIC_QUADRATIC_HEXAHEDRON',
   34: 'VTK_BIQUADRATIC_TRIANGLE',
   35: 'VTK_CUBIC_LINE',
+  42: 'VTK_POLYHEDRON',
   60: 'VTK_HIGHER_ORDER_EDGE',
   61: 'VTK_HIGHER_ORDER_TRIANGLE',
   62: 'VTK_HIGHER_ORDER_QUAD',
@@ -204,7 +205,9 @@ export function extractSurfaceAndWireframeFlat(
   offsets: IndexArray,
   types: TypeArray | null,
   numCells: number = offsets.length,
-  defaultType = 7
+  defaultType = 7,
+  polyFaces?: IndexArray | null,
+  polyFaceOffsets?: IndexArray | null
 ): SurfaceExtractResult {
   const summary: Record<string, number> = {};
   if (numCells === 0) {
@@ -546,6 +549,137 @@ export function extractSurfaceAndWireframeFlat(
     lines[i * 3] = 2;
     lines[i * 3 + 1] = edgeLo[i];
     lines[i * 3 + 2] = edgeHi[i];
+  }
+
+  // Optional VTK_POLYHEDRON (42) explicit face-stream outer-skin extraction (shared by VTU, MED POE, XDMF Polyhedron)
+  if (polyFaces && polyFaceOffsets && polyFaces.length > 0 && polyFaceOffsets.length > 0) {
+    const pFaceMap = new Map<string, { verts: number[]; srcCell: number; active: boolean }>();
+    let prevEnd = 0;
+    let numPolyhedra = 0;
+    for (let ci = 0; ci < numCells; ci++) {
+      const rawType = types ? Number(types[ci]) : defaultType;
+      const fEnd = ci < polyFaceOffsets.length ? Number(polyFaceOffsets[ci]) : -1;
+      if (rawType !== 42 || fEnd < 0 || fEnd <= prevEnd) continue;
+      numPolyhedra++;
+      let p = prevEnd;
+      const nFaces = Number(polyFaces[p++]);
+      for (let fi = 0; fi < nFaces && p < fEnd; fi++) {
+        const nv = Number(polyFaces[p++]);
+        if (nv < 3 || p + nv > fEnd) {
+          p += Math.max(0, nv);
+          continue;
+        }
+        const verts = new Array<number>(nv);
+        for (let vi = 0; vi < nv; vi++) verts[vi] = Number(polyFaces[p++]) >>> 0;
+        const key = [...verts].sort((a, b) => a - b).join(',');
+        const existing = pFaceMap.get(key);
+        if (!existing) {
+          pFaceMap.set(key, { verts, srcCell: ci, active: true });
+        } else {
+          existing.active = false;
+        }
+      }
+      prevEnd = fEnd;
+    }
+
+    if (numPolyhedra > 0) {
+      // Cross-deduplicate standard 2D direct faces & 3D volume faces against polyhedron faces
+      const keepStdMask = new Uint8Array(totalSurfaceCells);
+      keepStdMask.fill(1);
+      let keptStdCount = totalSurfaceCells;
+      let keptStdPolyLen = polys.length;
+      if (totalSurfaceCells > 0 && pFaceMap.size > 0) {
+        let sp = 0;
+        for (let si = 0; si < totalSurfaceCells && sp < polys.length; si++) {
+          const nv = polys[sp];
+          const verts = new Array<number>(nv);
+          for (let k = 0; k < nv; k++) verts[k] = polys[sp + 1 + k];
+          const key = verts.sort((a, b) => a - b).join(',');
+          const match = pFaceMap.get(key);
+          if (match && match.active) {
+            match.active = false;
+            if (si < directIdx) {
+              // Direct 2D face sits on polyhedron boundary -> keep 2D face & record 3D partner
+              surfaceVolumePartners[si] = match.srcCell;
+            } else {
+              // Shared internal interface between standard 3D volume cell & polyhedron -> cancel both
+              keepStdMask[si] = 0;
+              keptStdCount--;
+              keptStdPolyLen -= 1 + nv;
+            }
+          }
+          sp += 1 + nv;
+        }
+      }
+
+      let extraPolyLen = 0;
+      let extraSurfCount = 0;
+      const pEdges = new Set<string>();
+      const pEdgeList: number[] = [];
+      for (const entry of pFaceMap.values()) {
+        if (!entry.active) continue;
+        extraPolyLen += 1 + entry.verts.length;
+        extraSurfCount++;
+        const nv = entry.verts.length;
+        for (let k = 0; k < nv; k++) {
+          const u = entry.verts[k];
+          const v = entry.verts[(k + 1) % nv];
+          const lo = u < v ? u : v;
+          const hi = u < v ? v : u;
+          const ek = `${lo},${hi}`;
+          if (!pEdges.has(ek)) {
+            pEdges.add(ek);
+            pEdgeList.push(2, lo, hi);
+          }
+        }
+      }
+      if (extraSurfCount > 0 || keptStdCount !== totalSurfaceCells) {
+        const mergedPolys = new Uint32Array(keptStdPolyLen + extraPolyLen);
+        const mergedSrc = new Uint32Array(keptStdCount + extraSurfCount);
+        const mergedPartners = new Int32Array(keptStdCount + extraSurfCount);
+        mergedPartners.fill(-1);
+        let mp = 0;
+        let ms = 0;
+        if (keptStdCount === totalSurfaceCells) {
+          mergedPolys.set(polys, 0);
+          mergedSrc.set(surfaceToCell, 0);
+          mergedPartners.set(surfaceVolumePartners, 0);
+          mp = polys.length;
+          ms = totalSurfaceCells;
+        } else {
+          let sp = 0;
+          for (let si = 0; si < totalSurfaceCells && sp < polys.length; si++) {
+            const nv = polys[sp];
+            if (keepStdMask[si]) {
+              for (let k = 0; k <= nv; k++) mergedPolys[mp++] = polys[sp + k];
+              mergedSrc[ms] = surfaceToCell[si];
+              mergedPartners[ms] = surfaceVolumePartners[si];
+              ms++;
+            }
+            sp += 1 + nv;
+          }
+        }
+        for (const entry of pFaceMap.values()) {
+          if (!entry.active) continue;
+          mergedPolys[mp++] = entry.verts.length;
+          for (const v of entry.verts) mergedPolys[mp++] = v;
+          mergedSrc[ms++] = entry.srcCell;
+        }
+        const mergedLines = new Uint32Array(lines.length + pEdgeList.length);
+        mergedLines.set(lines, 0);
+        for (let k = 0; k < pEdgeList.length; k++) mergedLines[lines.length + k] = pEdgeList[k];
+        return {
+          polys: mergedPolys,
+          lines: mergedLines,
+          surfaceToCell: mergedSrc,
+          surfaceVolumePartners: mergedPartners,
+          summary,
+          numVolumeCells: numVolume + numPolyhedra,
+          numSurfaceCells: keptStdCount + extraSurfCount,
+        };
+      }
+      numVolume += numPolyhedra;
+    }
   }
 
   return {
@@ -967,6 +1101,8 @@ interface FlatCellChunk {
   types: TypeArray | null;
   pointOffset: number;
   defaultType: number;
+  polyFaces?: IndexArray | null;
+  polyFaceOffsets?: IndexArray | null;
 }
 
 export interface RawTagField {
@@ -982,7 +1118,7 @@ const EXPLICIT_TAG_FIELD_RE =
   /(?:^elset[_:\s]|^nset[_:\s]|^group[_:\s]|^set[_:\s]|^mask[_:\s]|entityid|physical|geometrical|material|subdomain|region|part|facettag|celltag|nodetag|marker|family|domain|boundary)/i;
 const MASK_PREFIX_RE = /^(?:elset|nset|group|set|mask|boundary)[_:\s]+/i;
 const LINE_VTK_TYPES = new Set([3, 4, 21, 35, 60, 68, 75]);
-const VOL_VTK_TYPES = new Set([10, 11, 12, 13, 14, 24, 25, 26, 27, 29, 31, 32, 33, 64, 65, 66, 67, 71, 72, 73, 74, 78, 79, 80, 81]);
+const VOL_VTK_TYPES = new Set([10, 11, 12, 13, 14, 24, 25, 26, 27, 29, 31, 32, 33, 42, 64, 65, 66, 67, 71, 72, 73, 74, 78, 79, 80, 81]);
 const ZERO_D_VTK_TYPES = new Set([1, 2]);
 
 function isIntegerTypedArray(arr: NumericTypedArray | Float64Array | number[]): boolean {
@@ -1973,7 +2109,13 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
       const conn = parseXmlDataArray(byName.connectivity, appended, littleEndian, headerType, compressor).values;
       const offsets = parseXmlDataArray(byName.offsets, appended, littleEndian, headerType, compressor).values;
       const types = parseXmlDataArray(byName.types, appended, littleEndian, headerType, compressor).values;
-      cellChunks.push({ conn, offsets, types, pointOffset, defaultType: 10 });
+      const polyFaces = byName.faces
+        ? parseXmlDataArray(byName.faces, appended, littleEndian, headerType, compressor).values
+        : null;
+      const polyFaceOffsets = byName.faceoffsets
+        ? parseXmlDataArray(byName.faceoffsets, appended, littleEndian, headerType, compressor).values
+        : null;
+      cellChunks.push({ conn, offsets, types, pointOffset, defaultType: 10, polyFaces, polyFaceOffsets });
       runningCells += offsets.length;
     } else if (container.tag === 'PolyData') {
       const sections: Array<[string, number]> = [
@@ -2015,12 +2157,61 @@ export function parseVtkXml(raw: Uint8Array, sourcePath: string): ParsedDatasetI
   }
 
   const mergedCells = mergeFlatCellChunks(cellChunks);
+  let mergedPolyFaces: IndexArray | null = null;
+  let mergedPolyFaceOffsets: IndexArray | null = null;
+  if (
+    cellChunks.length === 1 &&
+    cellChunks[0].pointOffset === 0 &&
+    cellChunks[0].polyFaces &&
+    cellChunks[0].polyFaceOffsets &&
+    cellChunks[0].polyFaces.length > 0
+  ) {
+    mergedPolyFaces = cellChunks[0].polyFaces;
+    mergedPolyFaceOffsets = cellChunks[0].polyFaceOffsets;
+  } else if (cellChunks.some((ch) => ch.polyFaces && ch.polyFaceOffsets && ch.polyFaces.length > 0)) {
+    const faceVals: number[] = [];
+    const fOffs = new Int32Array(mergedCells.totalCells);
+    fOffs.fill(-1);
+    let cCursor = 0;
+    for (const ch of cellChunks) {
+      const nCells = ch.offsets.length;
+      if (ch.polyFaces && ch.polyFaceOffsets && ch.polyFaces.length > 0) {
+        let prevEnd = 0;
+        const pOff = ch.pointOffset;
+        for (let ci = 0; ci < nCells; ci++) {
+          const end = ci < ch.polyFaceOffsets.length ? Number(ch.polyFaceOffsets[ci]) : -1;
+          if (end >= 0 && end > prevEnd) {
+            let p = prevEnd;
+            const nFaces = Number(ch.polyFaces[p++]);
+            faceVals.push(nFaces);
+            for (let fi = 0; fi < nFaces && p < end; fi++) {
+              const nv = Number(ch.polyFaces[p++]);
+              faceVals.push(nv);
+              for (let vi = 0; vi < nv && p < end; vi++) {
+                faceVals.push(Number(ch.polyFaces[p++]) + pOff);
+              }
+            }
+            fOffs[cCursor + ci] = faceVals.length;
+            prevEnd = end;
+          }
+        }
+      }
+      cCursor += nCells;
+    }
+    if (faceVals.length > 0) {
+      mergedPolyFaces = Int32Array.from(faceVals);
+      mergedPolyFaceOffsets = fOffs;
+    }
+  }
   const { polys, lines, surfaceToCell, summary, numVolumeCells, numSurfaceCells } =
     extractSurfaceAndWireframeFlat(
       mergedCells.conn,
       mergedCells.offsets,
       mergedCells.types,
-      mergedCells.totalCells
+      mergedCells.totalCells,
+      10,
+      mergedPolyFaces,
+      mergedPolyFaceOffsets
     );
 
   const fields: ParsedFieldInput[] = [];

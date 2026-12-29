@@ -39,6 +39,8 @@ _MED_TO_VTK: dict[str, int] = {
     "HE8": 12,
     "H20": 25,
     "H27": 29,
+    "POG": 7,
+    "POE": 42,
 }
 
 # MED connectivity node count per element type
@@ -189,6 +191,7 @@ def _read_med_mesh(
     # Track (start_idx, count) per MED element type so MAI.<TYPE> fields align cleanly
     type_ranges: dict[str, tuple[int, int]] = {}
     cell_families_list: list[np.ndarray] = []
+    poe_face_streams: list[tuple[int, list[int]]] = []
     if "MAI" in mesh_grp:
         mai = mesh_grp["MAI"]
         for mtype in sorted(mai.keys()):
@@ -197,6 +200,60 @@ def _read_med_mesh(
                 continue
             nod_ds = sub["NOD"]
             nod = np.asarray(nod_ds[:], dtype=np.int64)
+
+            if mtype == "POG" and "IND" in sub:
+                ind = np.asarray(sub["IND"][:], dtype=np.int64).reshape(-1)
+                nod_flat = nod.reshape(-1)
+                if ind.size < 2:
+                    continue
+                nelems = int(ind.size - 1)
+                start = len(all_cells)
+                for e in range(nelems):
+                    s0 = max(0, int(ind[e]) - 1)
+                    s1 = min(int(nod_flat.size), int(ind[e + 1]) - 1)
+                    all_cells.append((7, nod_flat[s0:s1] - 1))
+                type_ranges[mtype] = (start, nelems)
+                if "FAM" in sub:
+                    fam = np.asarray(sub["FAM"][:], dtype=np.int32).reshape(-1)
+                    cell_families_list.append(fam[:nelems])
+                else:
+                    cell_families_list.append(np.zeros(nelems, dtype=np.int32))
+                continue
+
+            if mtype == "POE" and "IND" in sub and "INF" in sub:
+                ind = np.asarray(sub["IND"][:], dtype=np.int64).reshape(-1)
+                inf = np.asarray(sub["INF"][:], dtype=np.int64).reshape(-1)
+                nod_flat = nod.reshape(-1)
+                if ind.size < 2 or inf.size < 2:
+                    continue
+                nelems = int(ind.size - 1)
+                start = len(all_cells)
+                for e in range(nelems):
+                    f0 = max(0, int(ind[e]) - 1)
+                    f1 = min(int(inf.size - 1), int(ind[e + 1]) - 1)
+                    stream: list[int] = [max(0, f1 - f0)]
+                    uniq_verts: list[int] = []
+                    seen_v: set[int] = set()
+                    for fi in range(f0, f1):
+                        n0 = max(0, int(inf[fi]) - 1)
+                        n1 = min(int(nod_flat.size), int(inf[fi + 1]) - 1)
+                        fverts = [int(nod_flat[k]) - 1 for k in range(n0, n1)]
+                        stream.append(len(fverts))
+                        stream.extend(fverts)
+                        for v in fverts:
+                            if v not in seen_v:
+                                seen_v.add(v)
+                                uniq_verts.append(v)
+                    poe_face_streams.append((start + e, stream))
+                    all_cells.append((42, np.asarray(uniq_verts, dtype=np.int64)))
+                type_ranges[mtype] = (start, nelems)
+                if "FAM" in sub:
+                    fam = np.asarray(sub["FAM"][:], dtype=np.int32).reshape(-1)
+                    cell_families_list.append(fam[:nelems])
+                else:
+                    cell_families_list.append(np.zeros(nelems, dtype=np.int32))
+                continue
+
             nod_ilc = int(nod_ds.attrs.get("ILC", 1))
             n_per_elem = _MED_NODES_PER_ELEM.get(mtype)
             if n_per_elem is None:
@@ -264,7 +321,18 @@ def _read_med_mesh(
                     }
                 )
 
-    return pts, all_cells, type_ranges, groups, cell_families, node_families
+    poly_faces: np.ndarray | None = None
+    poly_face_offsets: np.ndarray | None = None
+    if poe_face_streams:
+        f_vals: list[int] = []
+        f_offs = np.full((len(all_cells),), -1, dtype=np.int64)
+        for ci, stream in poe_face_streams:
+            f_vals.extend(stream)
+            f_offs[ci] = len(f_vals)
+        poly_faces = np.asarray(f_vals, dtype=np.int64)
+        poly_face_offsets = f_offs
+
+    return pts, all_cells, type_ranges, groups, cell_families, node_families, poly_faces, poly_face_offsets
 
 
 def read_med_rmed(path: str | Path, include_volume: bool = True) -> FemDataset:
@@ -297,12 +365,16 @@ def read_med_rmed(path: str | Path, include_volume: bool = True) -> FemDataset:
             warnings.append(f"Multiple meshes in MED file {mesh_names}; loaded '{mesh_name}'.")
 
         root_fas_grp = f["FAS"].get(mesh_name) if "FAS" in f else None
-        pts, all_cells, type_ranges, groups, cell_families, node_families = _read_med_mesh(
+        pts, all_cells, type_ranges, groups, cell_families, node_families, poly_faces, poly_face_offsets = _read_med_mesh(
             f["ENS_MAA"][mesh_name],
             root_fas_grp=root_fas_grp,
         )
         polys, lines, surf_to_cell, summary, num_vol, num_surf, surf_vol_partners = (
-            extract_surface_and_wireframe_with_partners(all_cells)
+            extract_surface_and_wireframe_with_partners(
+                all_cells,
+                poly_faces=poly_faces,
+                poly_face_offsets=poly_face_offsets,
+            )
         )
         n_points = pts.shape[0]
         n_total_cells = len(all_cells)

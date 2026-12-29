@@ -28,11 +28,21 @@ import numpy as np
 from odbAccess import openOdb
 
 ABAQUS_EXACT_MAP = {
-    "MASS": 1, "ROTARYI": 1, "SPRING1": 1, "DASHPOT1": 1, "HEATCAP": 1, "AC1D1": 1, "JOINTC": 1,
+    "MASS": 1, "ROTARYI": 1, "SPRING1": 1, "DASHPOT1": 1, "HEATCAP": 1, "AC1D1": 1, "JOINTC": 1, "PC3D": 1,
     "SPRINGA": 3, "SPRING2": 3, "DASHPOTA": 3, "DASHPOT2": 3, "GAPUNI": 3,
     "FRAME2D": 3, "FRAME3D": 3, "ITSCYL": 3, "FLUID2": 3, "FP2D2": 3, "FP3D2": 3,
     "RB2D2": 3, "R2D2": 3, "RAX2": 3, "CONN2D2": 3, "CONN3D2": 3,
+    "GK3D2": 3, "GK3D2N": 3, "GK2D2": 3, "GK2D2N": 3, "DCC1D2": 3, "DCC1D2D": 3,
+    "MAX1": 3, "MGAX1": 3, "SFMAX1": 3, "SFMGAX1": 3,
+    "MAX2": 21, "MGAX2": 21, "SFMAX2": 21, "SFMGAX2": 21,
     "STRI3": 5, "STRI65": 22, "CIN3D8": 12, "CIN3D12R": 26, "CIN3D18R": 25,
+    "GK3D4L": 9, "GK3D4LN": 9, "GKPS4": 9, "GKPS4N": 9, "GKPE4": 9, "GKPE4N": 9, "GKAX4": 9, "GKAX4N": 9,
+    "GK3D6L": 9, "GK3D6LN": 9, "GKPS6": 9, "GKPS6N": 9, "GKPE6": 9, "GKPE6N": 9, "GKAX6": 9, "GKAX6N": 9,
+    "DCC2D4": 9, "DCC2D4D": 9, "DCCAX4": 9, "DCCAX4D": 9,
+    "GK3D6": 13, "GK3D6N": 13, "GK3D8": 12, "GK3D8N": 12,
+    "GK3D12M": 26, "GK3D12MN": 26, "GK3D18": 25, "GK3D18N": 25,
+    "DCC3D8": 12, "DCC3D8D": 12,
+    "CCL9": 13, "CCL12": 12, "CCL18": 26, "CCL24": 25,
     "COH2D4P": 9, "COHAX4P": 9, "COH3D6P": 13, "COH3D8P": 12,
 }
 _MAP3 = {4: 10, 5: 14, 6: 13, 8: 12, 10: 24, 13: 27, 15: 26, 20: 25, 27: 29}

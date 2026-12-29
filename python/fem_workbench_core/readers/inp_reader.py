@@ -18,12 +18,23 @@ from ..surface import (
 
 _ABAQUS_EXACT_TO_VTK: dict[str, tuple[int, int]] = {
     "MASS": (1, 1), "ROTARYI": (1, 1), "SPRING1": (1, 1), "DASHPOT1": (1, 1),
-    "HEATCAP": (1, 1), "AC1D1": (1, 1), "JOINTC": (1, 1),
+    "HEATCAP": (1, 1), "AC1D1": (1, 1), "JOINTC": (1, 1), "PC3D": (1, 1),
     "SPRINGA": (3, 2), "SPRING2": (3, 2), "DASHPOTA": (3, 2), "DASHPOT2": (3, 2),
     "GAPUNI": (3, 2), "FRAME2D": (3, 2), "FRAME3D": (3, 2), "ITSCYL": (3, 2),
     "FLUID2": (3, 2), "FP2D2": (3, 2), "FP3D2": (3, 2),
     "RB2D2": (3, 2), "R2D2": (3, 2), "RAX2": (3, 2), "CONN2D2": (3, 2), "CONN3D2": (3, 2),
+    "GK3D2": (3, 2), "GK3D2N": (3, 2), "GK2D2": (3, 2), "GK2D2N": (3, 2),
+    "DCC1D2": (3, 2), "DCC1D2D": (3, 2),
+    "MAX1": (3, 2), "MGAX1": (3, 2), "SFMAX1": (3, 2), "SFMGAX1": (3, 2),
+    "MAX2": (21, 3), "MGAX2": (21, 3), "SFMAX2": (21, 3), "SFMGAX2": (21, 3),
     "STRI3": (5, 3), "STRI65": (22, 6),
+    "GK3D4L": (9, 4), "GK3D4LN": (9, 4), "GKPS4": (9, 4), "GKPS4N": (9, 4), "GKPE4": (9, 4), "GKPE4N": (9, 4), "GKAX4": (9, 4), "GKAX4N": (9, 4),
+    "GK3D6L": (9, 6), "GK3D6LN": (9, 6), "GKPS6": (9, 6), "GKPS6N": (9, 6), "GKPE6": (9, 6), "GKPE6N": (9, 6), "GKAX6": (9, 6), "GKAX6N": (9, 6),
+    "DCC2D4": (9, 4), "DCC2D4D": (9, 4), "DCCAX4": (9, 4), "DCCAX4D": (9, 4),
+    "GK3D6": (13, 6), "GK3D6N": (13, 6), "GK3D8": (12, 8), "GK3D8N": (12, 8),
+    "GK3D12M": (26, 12), "GK3D12MN": (26, 12), "GK3D18": (25, 18), "GK3D18N": (25, 18),
+    "DCC3D8": (12, 8), "DCC3D8D": (12, 8),
+    "CCL9": (13, 9), "CCL12": (12, 12), "CCL18": (26, 18), "CCL24": (25, 24),
     "CIN3D8": (12, 8), "CIN3D12R": (26, 12), "CIN3D18R": (25, 18),
     "COH2D4P": (9, 6), "COHAX4P": (9, 6), "COH3D6P": (13, 9), "COH3D8P": (12, 12),
 }
@@ -89,6 +100,12 @@ def _normalize_collapsed_abaqus_cell(vtype: int, nids: list[int]) -> tuple[int, 
         if len(unique) == 4:
             return 10, unique
         if len(unique) == 5:
+            for f in ((0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)):
+                base = [nids[idx] for idx in f]
+                if len(set(base)) == 4:
+                    apex = [u for u in unique if u not in base]
+                    if apex:
+                        return 14, base + [apex[0]]
             return 14, unique
         if len(unique) == 6:
             return 13, unique
@@ -96,6 +113,12 @@ def _normalize_collapsed_abaqus_cell(vtype: int, nids: list[int]) -> tuple[int, 
         if len(unique) == 4:
             return 10, unique
         if len(unique) == 5:
+            for f in ((0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)):
+                base = [nids[idx] for idx in f]
+                if len(set(base)) == 4:
+                    apex = [u for u in unique if u not in base]
+                    if apex:
+                        return 14, base + [apex[0]]
             return 14, unique
     elif vtype == 9 and len(unique) == 3:
         return 5, unique

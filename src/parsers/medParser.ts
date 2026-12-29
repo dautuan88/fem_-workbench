@@ -35,6 +35,8 @@ const MED_TO_VTK: Record<string, number> = {
   HE8: 12,
   H20: 25,
   H27: 29,
+  POG: 7,
+  POE: 42,
 };
 
 const MED_NODES_PER_ELEM: Record<string, number> = {
@@ -399,6 +401,8 @@ interface MedMeshData {
   cellFamilies: Int32Array;
   nodeFamilies: Int32Array;
   groups: RawMedGroupSpec[];
+  polyFaces?: Int32Array | null;
+  polyFaceOffsets?: Int32Array | null;
 }
 
 function readMedMesh(meshRoot: Group, rootFasGrp: Group | null): MedMeshData {
@@ -476,11 +480,13 @@ function readMedMesh(meshRoot: Group, rootFasGrp: Group | null): MedMeshData {
     nPerElem: number;
     nelems: number;
     conn: Int32Array;
+    cellLens?: Int32Array;
     fam: Int32Array | null;
   }
   const chunks: MaiChunk[] = [];
   let totalCells = 0;
   let totalConnLen = 0;
+  const poeFaceStreams: Array<{ cellIndex: number; stream: number[] }> = [];
 
   const mai = getGroupChild(meshGrp, 'MAI');
   if (mai) {
@@ -490,6 +496,70 @@ function readMedMesh(meshRoot: Group, rootFasGrp: Group | null): MedMeshData {
       if (!sub || !nodDs) continue;
 
       const nodRaw = toFlatInt32(nodDs.value);
+      const famDs = getDatasetChild(sub, 'FAM');
+      const famArr = famDs ? toFlatInt32(famDs.value) : null;
+
+      // Variable-node MED_POLYGON (POG): IND (1-based start offsets into NOD) + NOD
+      if (mtype === 'POG') {
+        const indDs = getDatasetChild(sub, 'IND');
+        if (!indDs) continue;
+        const ind = toFlatInt32(indDs.value);
+        if (ind.length < 2) continue;
+        const nelems = ind.length - 1;
+        const connVals: number[] = [];
+        const lens = new Int32Array(nelems);
+        for (let e = 0; e < nelems; e++) {
+          const s0 = Math.max(0, ind[e] - 1);
+          const s1 = Math.min(nodRaw.length, ind[e + 1] - 1);
+          lens[e] = Math.max(0, s1 - s0);
+          for (let k = s0; k < s1; k++) connVals.push(nodRaw[k] - 1);
+        }
+        typeRanges.set(mtype, [totalCells, nelems]);
+        chunks.push({ mtype, vtype: 7, nPerElem: 0, nelems, conn: Int32Array.from(connVals), cellLens: lens, fam: famArr });
+        totalCells += nelems;
+        totalConnLen += connVals.length;
+        continue;
+      }
+
+      // Variable-face MED_POLYHEDRON (POE): IND (face offsets) + INF (node offsets per face) + NOD
+      if (mtype === 'POE') {
+        const indDs = getDatasetChild(sub, 'IND');
+        const infDs = getDatasetChild(sub, 'INF');
+        if (!indDs || !infDs) continue;
+        const ind = toFlatInt32(indDs.value);
+        const inf = toFlatInt32(infDs.value);
+        if (ind.length < 2 || inf.length < 2) continue;
+        const nelems = ind.length - 1;
+        const connVals: number[] = [];
+        const lens = new Int32Array(nelems);
+        for (let e = 0; e < nelems; e++) {
+          const fStart = Math.max(0, ind[e] - 1);
+          const fEnd = Math.min(inf.length - 1, ind[e + 1] - 1);
+          const nFaces = Math.max(0, fEnd - fStart);
+          const stream: number[] = [nFaces];
+          const uniqVerts = new Set<number>();
+          for (let f = fStart; f < fEnd; f++) {
+            const n0 = Math.max(0, inf[f] - 1);
+            const n1 = Math.min(nodRaw.length, inf[f + 1] - 1);
+            const nv = Math.max(0, n1 - n0);
+            stream.push(nv);
+            for (let k = n0; k < n1; k++) {
+              const v = nodRaw[k] - 1;
+              stream.push(v);
+              uniqVerts.add(v);
+            }
+          }
+          poeFaceStreams.push({ cellIndex: totalCells + e, stream });
+          lens[e] = uniqVerts.size;
+          for (const v of uniqVerts) connVals.push(v);
+        }
+        typeRanges.set(mtype, [totalCells, nelems]);
+        chunks.push({ mtype, vtype: 42, nPerElem: 0, nelems, conn: Int32Array.from(connVals), cellLens: lens, fam: famArr });
+        totalCells += nelems;
+        totalConnLen += connVals.length;
+        continue;
+      }
+
       const nodIlc = scalarNumber(readAttrRaw(nodDs, 'ILC'), 1);
       const nPerElem = MED_NODES_PER_ELEM[mtype] ?? (scalarNumber(readAttrRaw(nodDs, 'NNO'), 0) || 3);
       if (nPerElem <= 0 || nodRaw.length < nPerElem) continue;
@@ -515,8 +585,6 @@ function readMedMesh(meshRoot: Group, rootFasGrp: Group | null): MedMeshData {
         }
       }
 
-      const famDs = getDatasetChild(sub, 'FAM');
-      const famArr = famDs ? toFlatInt32(famDs.value) : null;
       const vtype = MED_TO_VTK[mtype] ?? 7;
 
       typeRanges.set(mtype, [totalCells, nelems]);
@@ -536,12 +604,26 @@ function readMedMesh(meshRoot: Group, rootFasGrp: Group | null): MedMeshData {
   for (const ch of chunks) {
     flatConn.set(ch.conn, connCursor);
     for (let e = 0; e < ch.nelems; e++) {
-      connCursor += ch.nPerElem;
+      connCursor += ch.cellLens ? ch.cellLens[e] : ch.nPerElem;
       flatOffsets[cellCursor] = connCursor;
       flatTypes[cellCursor] = ch.vtype;
       cellFamilies[cellCursor] = ch.fam && e < ch.fam.length ? ch.fam[e] : 0;
       cellCursor++;
     }
+  }
+
+  let polyFaces: Int32Array | null = null;
+  let polyFaceOffsets: Int32Array | null = null;
+  if (poeFaceStreams.length > 0) {
+    const fVals: number[] = [];
+    const fOffs = new Int32Array(totalCells);
+    fOffs.fill(-1);
+    for (const item of poeFaceStreams) {
+      for (const v of item.stream) fVals.push(v);
+      fOffs[item.cellIndex] = fVals.length;
+    }
+    polyFaces = Int32Array.from(fVals);
+    polyFaceOffsets = fOffs;
   }
 
   const nodeFamDs = getDatasetChild(noe, 'FAM');
@@ -605,6 +687,8 @@ function readMedMesh(meshRoot: Group, rootFasGrp: Group | null): MedMeshData {
     cellFamilies,
     nodeFamilies,
     groups,
+    polyFaces,
+    polyFaceOffsets,
   };
 }
 
@@ -725,7 +809,15 @@ export async function parseMedRmedBuffer(
     const rootFasGrp = fasRoot ? getGroupChild(fasRoot, meshName) : null;
     const mesh = readMedMesh(meshGrp, rootFasGrp);
 
-    const surf = extractSurfaceAndWireframeFlat(mesh.conn, mesh.offsets, mesh.types, mesh.numCells);
+    const surf = extractSurfaceAndWireframeFlat(
+      mesh.conn,
+      mesh.offsets,
+      mesh.types,
+      mesh.numCells,
+      7,
+      mesh.polyFaces,
+      mesh.polyFaceOffsets
+    );
     const enrichedGroups = mesh.groups.map((g) =>
       enrichMedGroup(g, mesh, surf.surfaceToCell, surf.surfaceVolumePartners)
     );
