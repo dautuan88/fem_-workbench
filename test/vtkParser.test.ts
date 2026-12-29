@@ -36,14 +36,17 @@ import {
   parseVtkFileBuffer,
   subdivideQuadraticSurfaceFlat,
 } from '../src/parsers/vtkParser.js';
+import { renderLineProfileSvg } from '../src/webview/charts.js';
 import {
   buildShrunkPolysAndPoints,
   buildTechnicalReportCsv,
   chooseDefaultComponent,
+  computeAsmeStressLinearization,
   computeFieldDifference,
   computeHistogramBins,
   computeMinMaxLocations,
   computeSlicePlaneGeometry,
+  computeStressInvariantFromBuffer,
   computeSurfaceTopologyDiagnostics,
   extractTopKTuples,
   getCustomColormapPreset,
@@ -2247,4 +2250,97 @@ test('v0.2.8 Quadratic curved surface subdivision (TRIA6/QUAD8/QUAD9/TET10/HEX20
   assert.ok(csv.includes('PartialNaNVec,point,raw,3,0.000000,4.000000,5.000000,5.000000'));
   // AllNaN must emit blank stats, never fabricated zeros
   assert.ok(csv.includes('AllNaN,cell,raw,1,,,,,,,'));
+});
+
+test('v0.2.9 WEDGE15/PYR13/HEX27 subdivision, Principal Stresses + Triaxiality, and ASME VIII Div.2 Stress Linearization', () => {
+  // 1. WEDGE15 (26): 2 tri faces (x4=8) + 3 quad faces (x5=15) = 23 sub-faces
+  const connW15 = new Int32Array(Array.from({ length: 15 }, (_, i) => i));
+  const linW15 = extractSurfaceAndWireframeFlat(connW15, new Int32Array([15]), new Int32Array([26]), 1);
+  assert.equal(linW15.numSurfaceCells, 5);
+  const subW15 = subdivideQuadraticSurfaceFlat(connW15, new Int32Array([15]), new Int32Array([26]), 1, linW15);
+  assert.equal(subW15.numSurfaceCells, 23);
+
+  // 2. PYRAMID13 (27): 1 quad base (x5=5) + 4 tri sides (x4=16) = 21 sub-faces
+  const connP13 = new Int32Array(Array.from({ length: 13 }, (_, i) => i));
+  const linP13 = extractSurfaceAndWireframeFlat(connP13, new Int32Array([13]), new Int32Array([27]), 1);
+  assert.equal(linP13.numSurfaceCells, 5);
+  const subP13 = subdivideQuadraticSurfaceFlat(connP13, new Int32Array([13]), new Int32Array([27]), 1, linP13);
+  assert.equal(subP13.numSurfaceCells, 21);
+
+  // 3. HEX27 (29): 6 quad faces with face-center nodes (x4=24) = 24 sub-quads
+  const connH27 = new Int32Array(Array.from({ length: 27 }, (_, i) => i));
+  const linH27 = extractSurfaceAndWireframeFlat(connH27, new Int32Array([27]), new Int32Array([29]), 1);
+  assert.equal(linH27.numSurfaceCells, 6);
+  const subH27 = subdivideQuadraticSurfaceFlat(connH27, new Int32Array([27]), new Int32Array([29]), 1, linH27);
+  assert.equal(subH27.numSurfaceCells, 24);
+
+  // 4. Stress invariants: Uniaxial tension, pure shear, hydrostatic pressure
+  const stressBuf = new Float32Array([
+    100, 0, 0, 0, 0, 0,       // uniaxial tension: s1=100, s2=0, s3=0, sm=33.333, eta=1/3
+    0, 0, 0, 50, 0, 0,        // pure shear (XY=50): s1=50, s2=0, s3=-50, sm=0, eta=0
+    -200, -200, -200, 0, 0, 0 // pure hydrostatic: s1=s2=s3=-200, sm=-200, eta=0 (no NaN)
+  ]);
+  const cNames = ['SIXX', 'SIYY', 'SIZZ', 'SIXY', 'SIXZ', 'SIYZ'];
+  const s1 = computeStressInvariantFromBuffer(stressBuf, 6, '__principal_1__', cNames);
+  const s2 = computeStressInvariantFromBuffer(stressBuf, 6, '__principal_2__', cNames);
+  const s3 = computeStressInvariantFromBuffer(stressBuf, 6, '__principal_3__', cNames);
+  const sm = computeStressInvariantFromBuffer(stressBuf, 6, '__hydrostatic__', cNames);
+  const eta = computeStressInvariantFromBuffer(stressBuf, 6, '__triaxiality__', cNames);
+
+  assert.ok(Math.abs(s1[0] - 100) < 1e-4 && Math.abs(s2[0]) < 1e-4 && Math.abs(s3[0]) < 1e-4);
+  assert.ok(Math.abs(sm[0] - 100 / 3) < 1e-4 && Math.abs(eta[0] - 1 / 3) < 1e-4);
+  assert.ok(Math.abs(s1[1] - 50) < 1e-4 && Math.abs(s2[1]) < 1e-4 && Math.abs(s3[1] + 50) < 1e-4);
+  assert.ok(Math.abs(sm[1]) < 1e-4 && Math.abs(eta[1]) < 1e-4);
+  assert.ok(Math.abs(s1[2] + 200) < 1e-4 && Math.abs(s2[2] + 200) < 1e-4 && Math.abs(s3[2] + 200) < 1e-4);
+  assert.ok(Math.abs(sm[2] + 200) < 1e-4 && eta[2] === 0 && Number.isFinite(eta[2]));
+
+  // 5. ASME VIII Div.2 Stress Linearization (exact on linear + quadratic peak)
+  const linSamples = Array.from({ length: 11 }, (_, i) => {
+    const s = i; // t = 10
+    const u = (2 * s) / 10 - 1;
+    return { s, value: 100 + 60 * u };
+  });
+  const sclLin = computeAsmeStressLinearization(linSamples);
+  assert.ok(sclLin);
+  assert.ok(Math.abs(sclLin.thickness - 10) < 1e-9);
+  assert.ok(Math.abs(sclLin.membrane - 100) < 1e-9);
+  assert.ok(Math.abs(sclLin.bending - 60) < 1e-9);
+  assert.ok(Math.abs(sclLin.linStart - 40) < 1e-9 && Math.abs(sclLin.linEnd - 160) < 1e-9);
+  assert.ok(sclLin.maxAbsPeak < 1e-9 && Math.abs(sclLin.pmPlusPbMax - 160) < 1e-9);
+
+  const quadSamples = Array.from({ length: 101 }, (_, i) => {
+    const s = (i / 100) * 10;
+    const u = (2 * s) / 10 - 1;
+    return { s, value: 100 + 30 * u * u };
+  });
+  const sclQuad = computeAsmeStressLinearization(quadSamples);
+  assert.ok(sclQuad);
+  assert.ok(Math.abs(sclQuad.membrane - 110) < 0.05);
+  assert.ok(Math.abs(sclQuad.bending) < 1e-6);
+  assert.ok(Math.abs(sclQuad.peakStart - 20) < 0.05 && Math.abs(sclQuad.peakEnd - 20) < 0.05);
+
+  // 6. QA Blocker regressions: Voigt ordering with asymmetric normals & NaN/Inf components
+  const voigtBuf = new Float32Array([
+    100, 0, 0, 50, 0, 0, // Voigt (xx,yy,zz,yz,xz,xy): syz=50 -> principals MUST be (100, 50, -50), NOT (120.71, 0, -20.71)
+    100, 0, 0, Number.NaN, 0, 0, // partial NaN shear -> MUST propagate NaN, never fabricate q or 0
+    Number.POSITIVE_INFINITY, 0, 0, 0, 0, 0, // Inf component -> MUST propagate NaN
+  ]);
+  const voigtNames = ['SXX', 'SYY', 'SZZ', 'SYZ', 'SXZ', 'SXY'];
+  const vS1 = computeStressInvariantFromBuffer(voigtBuf, 6, '__principal_1__', voigtNames);
+  const vS2 = computeStressInvariantFromBuffer(voigtBuf, 6, '__principal_2__', voigtNames);
+  const vS3 = computeStressInvariantFromBuffer(voigtBuf, 6, '__principal_3__', voigtNames);
+  const vEta = computeStressInvariantFromBuffer(voigtBuf, 6, '__triaxiality__', voigtNames);
+  assert.ok(Math.abs(vS1[0] - 100) < 1e-4 && Math.abs(vS2[0] - 50) < 1e-4 && Math.abs(vS3[0] + 50) < 1e-4);
+  assert.ok(Number.isNaN(vS1[1]) && Number.isNaN(vS2[1]) && Number.isNaN(vS3[1]) && Number.isNaN(vEta[1]));
+  assert.ok(Number.isNaN(vS1[2]) && Number.isNaN(vEta[2]));
+
+  // 7. Chief Engineer regression: renderLineProfileSvg ASME SCL x1 must align with samples[0].s > 0
+  const offsetSamples = [
+    { s: 5, x: 5, y: 0, z: 0, value: 40 },
+    { s: 10, x: 10, y: 0, z: 0, value: 160 },
+  ];
+  const offsetScl = computeAsmeStressLinearization(offsetSamples);
+  const svg = renderLineProfileSvg(offsetSamples, (n) => n.toFixed(1), offsetScl);
+  // padL=52, W=640, padR=14 -> xStart = 52 + (5/10)*(640-52-14) = 52 + 287 = 339.0
+  assert.ok(svg.includes('x1="339.0"') && svg.includes('stroke="#f59e0b"'), `Expected aligned x1="339.0" in SVG: ${svg}`);
 });

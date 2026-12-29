@@ -252,12 +252,41 @@ export interface HistogramSummary {
 
 export type TensorOrdering = 'auto' | 'code_aster' | 'vtk' | 'voigt' | 'full9';
 
+function resolveTensorOrdering(
+  numComponents: number,
+  componentNames: string[],
+  ordering: TensorOrdering
+): TensorOrdering {
+  if (numComponents !== 4 && numComponents !== 6 && numComponents !== 9) {
+    throw new Error(`Expected 4, 6, or 9 tensor components, got ${numComponents}`);
+  }
+  if (ordering !== 'auto') return ordering;
+  if (numComponents === 9) return 'full9';
+  if (numComponents === 4) return 'vtk';
+  const upper = componentNames.map((c) => c.trim().toUpperCase());
+  // Check Voigt (xx,yy,zz,yz,xz,xy) BEFORE Code_Aster (xx,yy,zz,xy,xz,yz) since both have XZ/13 at index 4
+  if (
+    upper.length >= 6 &&
+    (upper[3].endsWith('YZ') || upper[3].endsWith('23') || upper[3].includes('SIYZ'))
+  ) {
+    return 'voigt';
+  }
+  if (
+    upper.length >= 6 &&
+    (upper[4].endsWith('XZ') || upper[4].endsWith('13') || upper[4].includes('SIXZ'))
+  ) {
+    return 'code_aster';
+  }
+  return 'vtk';
+}
+
 export function computeVonMisesFromBuffer(
   data: Float32Array,
   numComponents: number,
   componentNames: string[] = [],
   ordering: TensorOrdering = 'auto'
 ): Float32Array {
+  const resolved = resolveTensorOrdering(numComponents, componentNames, ordering);
   if (numComponents === 4) {
     const n = Math.floor(data.length / 4);
     const out = new Float32Array(n);
@@ -272,27 +301,6 @@ export function computeVonMisesFromBuffer(
       out[i] = Math.sqrt(Math.max(0, vmSq));
     }
     return out;
-  }
-
-  let resolved: TensorOrdering = ordering;
-  if (resolved === 'auto') {
-    if (numComponents === 9) {
-      resolved = 'full9';
-    } else if (numComponents === 6) {
-      const upper = componentNames.map((c) => c.trim().toUpperCase());
-      if (
-        upper.length >= 6 &&
-        (upper[4].endsWith('XZ') || upper[4].endsWith('13') || upper[4].includes('SIXZ'))
-      ) {
-        resolved = 'code_aster';
-      } else if (upper.length >= 6 && (upper[3].endsWith('YZ') || upper[3].includes('SIYZ'))) {
-        resolved = 'voigt';
-      } else {
-        resolved = 'vtk';
-      }
-    } else {
-      throw new Error(`Expected 4, 6, or 9 tensor components, got ${numComponents}`);
-    }
   }
 
   const n = Math.floor(data.length / numComponents);
@@ -1018,5 +1026,225 @@ export function buildTechnicalReportCsv(input: TechnicalReportInput): string {
     );
   }
   return rows.join('\n') + '\n';
+}
+
+export type StressInvariantMode =
+  | '__von_mises__'
+  | '__principal_1__'
+  | '__principal_2__'
+  | '__principal_3__'
+  | '__hydrostatic__'
+  | '__triaxiality__';
+
+export function isStressInvariantMode(mode: string): mode is StressInvariantMode {
+  return (
+    mode === '__von_mises__' ||
+    mode === '__principal_1__' ||
+    mode === '__principal_2__' ||
+    mode === '__principal_3__' ||
+    mode === '__hydrostatic__' ||
+    mode === '__triaxiality__'
+  );
+}
+
+/**
+ * Analytic symmetric 3x3 stress tensor invariants:
+ * - Von Mises equivalent stress (sigma_eq)
+ * - Principal stresses sigma_1 >= sigma_2 >= sigma_3 (Smith 1961 / trigonometric closed form)
+ * - Hydrostatic (mean) stress sigma_m = (sxx + syy + szz) / 3
+ * - Stress Triaxiality eta = sigma_m / sigma_eq (0 when sigma_eq ~ 0)
+ */
+export function computeStressInvariantFromBuffer(
+  data: Float32Array,
+  numComponents: number,
+  mode: StressInvariantMode,
+  componentNames: string[] = [],
+  ordering: TensorOrdering = 'auto'
+): Float32Array {
+  const resolved = resolveTensorOrdering(numComponents, componentNames, ordering);
+  if (mode === '__von_mises__') {
+    return computeVonMisesFromBuffer(data, numComponents, componentNames, resolved);
+  }
+
+  const n = Math.floor(data.length / numComponents);
+  const out = new Float32Array(n);
+  const TWO_PI_OVER_3 = (2 * Math.PI) / 3;
+
+  for (let i = 0; i < n; i++) {
+    const b = i * numComponents;
+    let sxx = 0;
+    let syy = 0;
+    let szz = 0;
+    let sxy = 0;
+    let syz = 0;
+    let sxz = 0;
+
+    if (numComponents === 4) {
+      sxx = data[b];
+      syy = data[b + 1];
+      szz = data[b + 2];
+      sxy = data[b + 3];
+    } else if (resolved === 'full9') {
+      sxx = data[b];
+      syy = data[b + 4];
+      szz = data[b + 8];
+      sxy = 0.5 * (data[b + 1] + data[b + 3]);
+      sxz = 0.5 * (data[b + 2] + data[b + 6]);
+      syz = 0.5 * (data[b + 5] + data[b + 7]);
+    } else if (resolved === 'code_aster') {
+      sxx = data[b];
+      syy = data[b + 1];
+      szz = data[b + 2];
+      sxy = data[b + 3];
+      sxz = data[b + 4];
+      syz = data[b + 5];
+    } else if (resolved === 'voigt') {
+      sxx = data[b];
+      syy = data[b + 1];
+      szz = data[b + 2];
+      syz = data[b + 3];
+      sxz = data[b + 4];
+      sxy = data[b + 5];
+    } else {
+      sxx = data[b];
+      syy = data[b + 1];
+      szz = data[b + 2];
+      sxy = data[b + 3];
+      syz = data[b + 4];
+      sxz = data[b + 5];
+    }
+
+    if (
+      !Number.isFinite(sxx) ||
+      !Number.isFinite(syy) ||
+      !Number.isFinite(szz) ||
+      !Number.isFinite(sxy) ||
+      !Number.isFinite(syz) ||
+      !Number.isFinite(sxz)
+    ) {
+      out[i] = Number.NaN;
+      continue;
+    }
+
+    const q = (sxx + syy + szz) / 3;
+    if (mode === '__hydrostatic__') {
+      out[i] = q;
+      continue;
+    }
+
+    const dxx = sxx - q;
+    const dyy = syy - q;
+    const dzz = szz - q;
+    const p1 = sxy * sxy + sxz * sxz + syz * syz;
+    const p2 = dxx * dxx + dyy * dyy + dzz * dzz + 2 * p1;
+    const p = Math.sqrt(Math.max(0, p2 / 6));
+
+    if (mode === '__triaxiality__') {
+      const vm = 3 * p;
+      const scale = Math.max(1, Math.abs(q));
+      out[i] = vm > 1e-12 * scale ? q / vm : 0;
+      continue;
+    }
+
+    let s1 = q;
+    let s2 = q;
+    let s3 = q;
+    if (p > 1e-15 * Math.max(1, Math.abs(q))) {
+      const invP = 1 / p;
+      const b00 = dxx * invP;
+      const b11 = dyy * invP;
+      const b22 = dzz * invP;
+      const b01 = sxy * invP;
+      const b02 = sxz * invP;
+      const b12 = syz * invP;
+      const detB =
+        b00 * (b11 * b22 - b12 * b12) -
+        b01 * (b01 * b22 - b12 * b02) +
+        b02 * (b01 * b12 - b11 * b02);
+      const r = Math.max(-1, Math.min(1, 0.5 * detB));
+      const phi = Math.acos(r) / 3;
+      s1 = q + 2 * p * Math.cos(phi);
+      s3 = q + 2 * p * Math.cos(phi + TWO_PI_OVER_3);
+      s2 = 3 * q - s1 - s3;
+    }
+
+    out[i] = mode === '__principal_1__' ? s1 : mode === '__principal_2__' ? s2 : s3;
+  }
+
+  return out;
+}
+
+export interface AsmeLinearizationResult {
+  thickness: number;
+  membrane: number;
+  bending: number;
+  linStart: number;
+  linEnd: number;
+  peakStart: number;
+  peakEnd: number;
+  maxAbsPeak: number;
+  pmPlusPbMax: number;
+}
+
+/**
+ * ASME BPVC Section VIII Div.2 Part 5 Stress Linearization along a Stress Classification Line (SCL).
+ * Integrates piecewise-linear stress samples exactly over s in [s0, s0 + t]:
+ *   Pm = (1/t) * integral(sigma(s) ds)
+ *   Pb = (6/t^2) * integral(sigma(s) * (s - s0 - t/2) ds)
+ *   sigma_lin(s) = Pm + Pb * 2*(s - s0 - t/2)/t
+ */
+export function computeAsmeStressLinearization(
+  samples: ReadonlyArray<{ s: number; value: number }>
+): AsmeLinearizationResult | null {
+  if (samples.length < 2) return null;
+  const s0 = samples[0].s;
+  const sEnd = samples[samples.length - 1].s;
+  const t = sEnd - s0;
+  if (!Number.isFinite(t) || t <= 1e-12) return null;
+
+  let intSigma = 0;
+  let intMoment = 0;
+  const halfT = 0.5 * t;
+
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    if (!Number.isFinite(a.s) || !Number.isFinite(b.s) || !Number.isFinite(a.value) || !Number.isFinite(b.value)) {
+      continue;
+    }
+    const h = b.s - a.s;
+    if (h <= 0) continue;
+    intSigma += 0.5 * (a.value + b.value) * h;
+    const xa = a.s - s0 - halfT;
+    const xb = b.s - s0 - halfT;
+    intMoment += (h / 6) * (a.value * (2 * xa + xb) + b.value * (xa + 2 * xb));
+  }
+
+  const membrane = intSigma / t;
+  const bending = (6 * intMoment) / (t * t);
+  const linStart = membrane - bending;
+  const linEnd = membrane + bending;
+  const peakStart = samples[0].value - linStart;
+  const peakEnd = samples[samples.length - 1].value - linEnd;
+  let maxAbsPeak = 0;
+  for (const pt of samples) {
+    if (!Number.isFinite(pt.s) || !Number.isFinite(pt.value)) continue;
+    const u = ((pt.s - s0) / t) * 2 - 1; // [-1, +1]
+    const linVal = membrane + bending * u;
+    const pk = Math.abs(pt.value - linVal);
+    if (pk > maxAbsPeak) maxAbsPeak = pk;
+  }
+
+  return {
+    thickness: t,
+    membrane,
+    bending,
+    linStart,
+    linEnd,
+    peakStart,
+    peakEnd,
+    maxAbsPeak,
+    pmPlusPbMax: Math.max(Math.abs(linStart), Math.abs(linEnd)),
+  };
 }
 

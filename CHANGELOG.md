@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.9] - 2026-12-29
+
+### Added (Full Order-2 Subdivision + Principal/Triaxiality Invariants + ASME SCL + Zero-Dep WebM Video)
+- **Complete 2nd-Order Curved Surface Subdivision (`WEDGE15`, `PYRAMID13`, `HEX27`) + 1-Click Live Toggle (`src/parsers/vtkParser.ts`, `python/fem_workbench_core/surface.py`, `src/editors/femViewerProvider.ts`, `src/webview/index.ts`)**:
+  - Extended curved surface subdivision with full Zero-Python TS and Python parity to `VTK_QUADRATIC_WEDGE (26)` (`PE15`/`C3D15`), `VTK_QUADRATIC_PYRAMID (27)` (`PY13`/`C3D13`), and `VTK_TRIQUADRATIC_HEXAHEDRON (29)` (`H27`/`C3D27`).
+  - Added 1-click **Smooth Order-2** (`#chk-subdivide-quad`) checkbox inside the Viewer sidebar that syncs with Workspace/Global settings and live-reloads open tabs without restarting the persistent Python worker.
+- **Analytic Principal Stresses, Hydrostatic & Stress Triaxiality (`src/webview/caeHelpers.ts`, `src/webview/index.ts`)**:
+  - Added closed-form 3×3 symmetric stress tensor invariants in the Component selector for 4/6/9-component stress fields: **Max/Mid/Min Principal ($\sigma_1, \sigma_2, \sigma_3$)**, **Hydrostatic ($\sigma_m$)**, and **Stress Triaxiality ($\eta = \sigma_m / \sigma_{\text{eq}}$)** with Voigt/Code_Aster/VTK auto-ordering and strict `NaN`/`Inf` propagation.
+- **ASME VIII Div.2 Scalar Stress Linearization (SCL) on `Plot Over Line` (`src/webview/caeHelpers.ts`, `src/webview/charts.ts`, `src/webview/index.ts`)**:
+  - Added **ASME SCL** toggle in the Plot Over Line drawer computing exact piecewise-linear Membrane ($P_m$), Bending ($P_b$), $\max|P_m + P_b|$, and Peak ($F_A, F_B$) stresses, overlaying the linearized dashed profile on the SVG chart and appending SCL metrics to exported CSV.
+- **Zero-Dependency WebM Animation Recording (`src/webview/index.ts`, `src/editors/femViewerProvider.ts`)**:
+  - Added **Record Animation (WebM)** in the export menu and **Rec WebM** on the transient Timebar using native Chromium `canvas.captureStream(24)` + `MediaRecorder` (`4 Mbps` cap, 20s safety cap, full error/teardown cleanup, zero external dependencies).
+
 ## [0.2.8] - 2026-12-29
 
 ### Added (Quadratic Curved Surface Subdivision + 4x Ultra-HD PNG & Technical CSV Report Export — Kaizen Phase 3)

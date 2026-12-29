@@ -43,22 +43,25 @@ import {
   WebviewToHostMessage,
 } from '../types/fem.js';
 import {
+  AsmeLinearizationResult,
   buildShrunkPolysAndPoints,
   buildTechnicalReportCsv,
   chooseDefaultComponent,
   ColorScaleMode,
+  computeAsmeStressLinearization,
   computeFieldDifference,
   computeHistogramBins,
   computeMinMaxLocations,
   computeSlicePlaneGeometry,
+  computeStressInvariantFromBuffer,
   computeSurfaceTopologyDiagnostics,
-  computeVonMisesFromBuffer,
   extractTopKTuples,
   ExtremeTupleRow,
   getCustomColormapPreset,
   getDiagnosticGuide,
   isGmshDatasetHeader,
   isInternalMetadataField,
+  isStressInvariantMode,
   mapPolyDataCellToPolyIndex,
   MousePreset,
   normalizeVec3,
@@ -114,8 +117,8 @@ function computeScalarArray(
     return out;
   }
 
-  if (componentMode === '__von_mises__' && (nc === 6 || nc === 9)) {
-    return computeVonMisesFromBuffer(raw, nc, field.componentNames);
+  if (isStressInvariantMode(componentMode) && (nc === 4 || nc === 6 || nc === 9)) {
+    return computeStressInvariantFromBuffer(raw, nc, componentMode, field.componentNames);
   }
 
   const idx = Math.max(0, Math.min(nc - 1, parseInt(componentMode, 10) || 0));
@@ -168,6 +171,13 @@ class FemWebviewApp {
   private tableVisible = false;
   private lastExtremeRows: ExtremeTupleRow[] = [];
   private elgaCloudEnabled = false;
+  private subdivideQuadraticEnabled = false;
+  private asmeSclEnabled = false;
+  private lastAsmeScl: AsmeLinearizationResult | null = null;
+  private activeMediaRecorder: MediaRecorder | null = null;
+  private activeRecordingStream: MediaStream | null = null;
+  private recordingAborted = false;
+  private recordingAutoStopTimer: ReturnType<typeof setTimeout> | null = null;
   private lodEnabled = false;
   private lodActive = false;
   private lastPickedPointId: number | null = null;
@@ -365,6 +375,11 @@ class FemWebviewApp {
   private elGroupNodeOptRow!: HTMLElement;
   private elChkGroupIsolateNodes!: HTMLInputElement;
   private elGroupFilter!: HTMLInputElement;
+  private elChkSubdivideQuad!: HTMLInputElement;
+  private elChkAsmeScl!: HTMLInputElement;
+  private elAsmeSclBar!: HTMLElement;
+  private elBtnRecordWebm!: HTMLButtonElement;
+  private elBtnTimeRecord!: HTMLButtonElement;
   private elFieldSelect!: HTMLSelectElement;
   private elCompSelect!: HTMLSelectElement;
   private elCmapSelect!: HTMLSelectElement;
@@ -500,6 +515,11 @@ class FemWebviewApp {
     this.elGroupNodeOptRow = root.querySelector('#group-node-opt-row')!;
     this.elChkGroupIsolateNodes = root.querySelector('#chk-group-isolate-nodes')!;
     this.elGroupFilter = root.querySelector('#inp-group-filter')!;
+    this.elChkSubdivideQuad = root.querySelector('#chk-subdivide-quad')!;
+    this.elChkAsmeScl = root.querySelector('#chk-asme-scl')!;
+    this.elAsmeSclBar = root.querySelector('#asme-scl-bar')!;
+    this.elBtnRecordWebm = root.querySelector('#btn-record-webm')!;
+    this.elBtnTimeRecord = root.querySelector('#btn-time-record')!;
     this.elFieldSelect = root.querySelector('#sel-field')!;
     this.elCompSelect = root.querySelector('#sel-comp')!;
     this.elCmapSelect = root.querySelector('#sel-cmap')!;
@@ -999,6 +1019,22 @@ class FemWebviewApp {
       shotMenu.classList.add('hidden');
       this.exportTechnicalReportCsv();
     });
+    window.addEventListener('pagehide', () => this.abortWebmRecording());
+    this.elBtnRecordWebm.addEventListener('click', () => {
+      shotMenu.classList.add('hidden');
+      this.toggleWebmRecording();
+    });
+    this.elBtnTimeRecord.addEventListener('click', () => {
+      this.toggleWebmRecording();
+    });
+    this.elChkSubdivideQuad.addEventListener('change', () => {
+      this.subdivideQuadraticEnabled = this.elChkSubdivideQuad.checked;
+      vscode.postMessage({ type: 'setSubdivideQuadratic', enabled: this.subdivideQuadraticEnabled });
+    });
+    this.elChkAsmeScl.addEventListener('change', () => {
+      this.asmeSclEnabled = this.elChkAsmeScl.checked;
+      this.updatePlotOverLine();
+    });
 
     document.getElementById('btn-save-view')?.addEventListener('click', () => {
       vscode.postMessage({ type: 'saveViewBookmark', json: serializeViewBookmark(this.collectViewBookmark()) });
@@ -1096,6 +1132,8 @@ class FemWebviewApp {
       this.plotAxis = this.elPlotAxis.value as typeof this.plotAxis;
       syncPickCursor();
       if (this.plotAxis === 'picked' && this.pickedLinePts.length < 2) {
+        this.lastAsmeScl = null;
+        this.elAsmeSclBar.classList.add('hidden');
         this.elChartTitle.textContent = 'Plot Over Line (Click Point A then Point B on 3D mesh)';
         this.elChartSvg.innerHTML = '';
         this.pickLineActor.setVisibility(false);
@@ -1118,6 +1156,20 @@ class FemWebviewApp {
       } else {
         if (this.lastLineSamples.length === 0) return;
         rows = ['s,x,y,z,value', ...this.lastLineSamples.map((p) => `${p.s},${p.x},${p.y},${p.z},${p.value}`)];
+        if (this.asmeSclEnabled && this.lastAsmeScl) {
+          const s = this.lastAsmeScl;
+          rows.push('');
+          rows.push('ASME_SCL_Metric,Value');
+          rows.push(`Thickness_t,${s.thickness}`);
+          rows.push(`Membrane_Pm,${s.membrane}`);
+          rows.push(`Bending_Pb,${s.bending}`);
+          rows.push(`Linearized_Start_A,${s.linStart}`);
+          rows.push(`Linearized_End_B,${s.linEnd}`);
+          rows.push(`Peak_Start_A,${s.peakStart}`);
+          rows.push(`Peak_End_B,${s.peakEnd}`);
+          rows.push(`Max_Abs_Peak,${s.maxAbsPeak}`);
+          rows.push(`Max_Pm_Plus_Pb,${s.pmPlusPbMax}`);
+        }
       }
       this.exportCsvFile(fileName, rows.join('\n') + '\n');
     });
@@ -1899,6 +1951,9 @@ class FemWebviewApp {
       }
     } else if (msg.type === 'loadComplete') {
       void this.finalizePayloadTransfer(msg.transferId);
+    } else if (msg.type === 'syncViewerConfig') {
+      this.subdivideQuadraticEnabled = Boolean(msg.subdivideQuadratic);
+      this.elChkSubdivideQuad.checked = this.subdivideQuadraticEnabled;
     } else if (msg.type === 'highlightGroup') {
       const targetName = msg.name.trim().toLowerCase();
       const buttons = Array.from(this.elGroupChips.querySelectorAll<HTMLButtonElement>('button.fw-chip[data-group-key]'));
@@ -2457,11 +2512,21 @@ class FemWebviewApp {
     magOpt.textContent = 'Magnitude';
     this.elCompSelect.appendChild(magOpt);
 
-    if (field.numComponents === 6 || field.numComponents === 9) {
-      const vmOpt = document.createElement('option');
-      vmOpt.value = '__von_mises__';
-      vmOpt.textContent = 'Von Mises (Computed)';
-      this.elCompSelect.appendChild(vmOpt);
+    if (field.numComponents === 4 || field.numComponents === 6 || field.numComponents === 9) {
+      const invariants: Array<[string, string]> = [
+        ['__von_mises__', 'Von Mises (Computed)'],
+        ['__principal_1__', 'Max Principal (σ1)'],
+        ['__principal_2__', 'Mid Principal (σ2)'],
+        ['__principal_3__', 'Min Principal (σ3)'],
+        ['__hydrostatic__', 'Hydrostatic (σm)'],
+        ['__triaxiality__', 'Triaxiality (η = σm/σeq)'],
+      ];
+      for (const [val, label] of invariants) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = label;
+        this.elCompSelect.appendChild(opt);
+      }
     }
 
     for (let i = 0; i < field.numComponents; i++) {
@@ -3088,6 +3153,8 @@ class FemWebviewApp {
 
   private updatePlotOverLine(): void {
     if (this.activeRenderPoints.length === 0 || this.activeRenderScalars.length === 0) {
+      this.lastAsmeScl = null;
+      this.elAsmeSclBar.classList.add('hidden');
       this.elChartSvg.innerHTML = '';
       this.elChartTitle.textContent = 'Plot Over Line (select a scalar/vector field)';
       return;
@@ -3101,11 +3168,15 @@ class FemWebviewApp {
     let p0: [number, number, number];
     let p1: [number, number, number];
     if (this.plotAxis === 'overTime') {
+      this.lastAsmeScl = null;
+      this.elAsmeSclBar.classList.add('hidden');
       this.renderPlotOverTime();
       return;
     }
     if (this.plotAxis === 'picked') {
       if (this.pickedLinePts.length < 2) {
+        this.lastAsmeScl = null;
+        this.elAsmeSclBar.classList.add('hidden');
         this.elChartSvg.innerHTML = '';
         this.elChartTitle.textContent = 'Plot Over Line (Click Point A then Point B on 3D mesh)';
         return;
@@ -3127,14 +3198,27 @@ class FemWebviewApp {
       64
     );
     this.lastLineSamples = samples;
-    if (samples.length === 0) return;
+    if (samples.length === 0) {
+      this.lastAsmeScl = null;
+      this.elAsmeSclBar.classList.add('hidden');
+      return;
+    }
 
     const maxS = samples[samples.length - 1].s || 1;
     this.elChartTitle.textContent =
       this.plotAxis === 'picked'
         ? `Plot Over Line (${this.activeFieldName} along picked A → B, len=${formatNum(maxS)})`
         : `Plot Over Line (${this.activeFieldName} along ${this.plotAxis.toUpperCase()} centerline)`;
-    this.elChartSvg.innerHTML = renderLineProfileSvg(samples, formatNum);
+
+    const scl = this.asmeSclEnabled ? computeAsmeStressLinearization(samples) : null;
+    this.lastAsmeScl = scl;
+    if (scl) {
+      this.elAsmeSclBar.classList.remove('hidden');
+      this.elAsmeSclBar.textContent = `ASME SCL (t=${formatNum(scl.thickness)}): Pm=${formatNum(scl.membrane)} | Pb=${formatNum(scl.bending)} | Max|Pm+Pb|=${formatNum(scl.pmPlusPbMax)} | Peak(A/B)=${formatNum(scl.peakStart)} / ${formatNum(scl.peakEnd)}`;
+    } else {
+      this.elAsmeSclBar.classList.add('hidden');
+    }
+    this.elChartSvg.innerHTML = renderLineProfileSvg(samples, formatNum, scl);
   }
 
   private updateColorbar(field: FwbFieldMeta, minVal: number, maxVal: number): void {
@@ -3146,7 +3230,17 @@ class FemWebviewApp {
           ? ' |Mag|'
           : this.activeComponent === '__von_mises__'
             ? ' (VM)'
-            : ` [${field.componentNames[parseInt(this.activeComponent, 10) || 0] ?? this.activeComponent}]`;
+            : this.activeComponent === '__principal_1__'
+              ? ' (σ1)'
+              : this.activeComponent === '__principal_2__'
+                ? ' (σ2)'
+                : this.activeComponent === '__principal_3__'
+                  ? ' (σ3)'
+                  : this.activeComponent === '__hydrostatic__'
+                    ? ' (σm)'
+                    : this.activeComponent === '__triaxiality__'
+                      ? ' (η)'
+                      : ` [${field.componentNames[parseInt(this.activeComponent, 10) || 0] ?? this.activeComponent}]`;
     const unitLabel = this.colorUnit || field.unit || '';
     this.elColorbarTitle.textContent = `${field.name}${compLabel}`;
     this.elColorbarSub.textContent = `${field.association}${field.provenance !== 'raw' ? ` · ${field.provenance}` : ''}${unitLabel ? ` (${unitLabel})` : ''}${this.colorScale === 'log10' ? ' · Log10' : ''}${this.colorBands < 256 ? ` · ${this.colorBands} bands` : ''}`;
@@ -3452,6 +3546,118 @@ class FemWebviewApp {
     });
     const base = (this.elFilename.textContent || 'fem-model').replace(/\.[^.]+$/, '');
     vscode.postMessage({ type: 'saveCsvExport', suggestedName: `${base}_technical_report.csv`, csvContent });
+  }
+
+  private abortWebmRecording(): void {
+    this.recordingAborted = true;
+    if (this.recordingAutoStopTimer) {
+      clearTimeout(this.recordingAutoStopTimer);
+      this.recordingAutoStopTimer = null;
+    }
+    if (this.activeMediaRecorder && this.activeMediaRecorder.state !== 'inactive') {
+      try {
+        this.activeMediaRecorder.stop();
+      } catch {
+        // Ignore teardown stop error
+      }
+    }
+    this.activeMediaRecorder = null;
+    if (this.activeRecordingStream) {
+      for (const track of this.activeRecordingStream.getTracks()) track.stop();
+      this.activeRecordingStream = null;
+    }
+  }
+
+  private toggleWebmRecording(): void {
+    if (this.activeMediaRecorder) {
+      if (this.recordingAutoStopTimer) {
+        clearTimeout(this.recordingAutoStopTimer);
+        this.recordingAutoStopTimer = null;
+      }
+      if (this.activeMediaRecorder.state !== 'inactive') {
+        this.activeMediaRecorder.stop();
+      }
+      return;
+    }
+
+    const canvas = this.elViewport.querySelector('canvas') as HTMLCanvasElement | null;
+    if (!canvas || typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+      vscode.postMessage({ type: 'logError', message: 'WebM video recording is not supported in this WebGL host.' });
+      return;
+    }
+
+    const setRecUi = (active: boolean) => {
+      this.elBtnRecordWebm.textContent = active ? 'Stop Recording (Save WebM)' : 'Record Animation (WebM)';
+      this.elBtnRecordWebm.classList.toggle('active', active);
+      this.elBtnTimeRecord.textContent = active ? 'Stop Rec ●' : 'Rec WebM';
+      this.elBtnTimeRecord.classList.toggle('active', active);
+    };
+
+    const cleanupStream = () => {
+      if (this.recordingAutoStopTimer) {
+        clearTimeout(this.recordingAutoStopTimer);
+        this.recordingAutoStopTimer = null;
+      }
+      this.activeMediaRecorder = null;
+      if (this.activeRecordingStream) {
+        for (const track of this.activeRecordingStream.getTracks()) track.stop();
+        this.activeRecordingStream = null;
+      }
+      setRecUi(false);
+    };
+
+    let stream: MediaStream | null = null;
+    try {
+      const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+      const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+      stream = canvas.captureStream(24);
+      this.activeRecordingStream = stream;
+      const chunks: Blob[] = [];
+      const recOpts: MediaRecorderOptions = { videoBitsPerSecond: 4_000_000 };
+      if (mimeType) recOpts.mimeType = mimeType;
+      const recorder = new MediaRecorder(stream, recOpts);
+      this.activeMediaRecorder = recorder;
+      this.recordingAborted = false;
+      setRecUi(true);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onerror = () => {
+        cleanupStream();
+        vscode.postMessage({ type: 'logError', message: 'WebM MediaRecorder encountered an encoding error.' });
+      };
+      recorder.onstop = () => {
+        const aborted = this.recordingAborted;
+        cleanupStream();
+        if (aborted || chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          if (!result) return;
+          const base = (this.elFilename.textContent || 'fem-model').replace(/\.[^.]+$/, '');
+          vscode.postMessage({ type: 'saveVideoWebm', suggestedName: `${base}_animation.webm`, webmBase64: result });
+        };
+        reader.readAsDataURL(blob);
+      };
+
+      recorder.start(100);
+      // Force an immediate frame so even static scenes produce a valid non-empty WebM
+      this.grw?.getRenderWindow().render();
+      // Safety auto-stop after 20s to avoid unbounded memory in Electron
+      this.recordingAutoStopTimer = setTimeout(() => {
+        if (this.activeMediaRecorder && this.activeMediaRecorder.state !== 'inactive') {
+          this.activeMediaRecorder.stop();
+        }
+      }, 20_000);
+    } catch (err: unknown) {
+      if (stream) {
+        for (const track of stream.getTracks()) track.stop();
+      }
+      cleanupStream();
+      vscode.postMessage({ type: 'logError', message: `WebM video recording failed to start: ${String(err)}` });
+    }
   }
 
   private async exportScreenshotPng(mode: '1x' | 'report' | 'report4x' | 'transparent'): Promise<void> {

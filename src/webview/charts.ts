@@ -1,4 +1,4 @@
-import { ExtremeTupleRow, HistogramSummary } from './caeHelpers.js';
+import { AsmeLinearizationResult, ExtremeTupleRow, HistogramSummary } from './caeHelpers.js';
 import { LineSample } from './filters.js';
 
 export const COLORMAP_CHOICES = [
@@ -39,6 +39,7 @@ export function buildWebviewShellHtml(): string {
                 <button id="btn-shot-4x" class="fw-btn">Report 4x Ultra-HD (White BG + Legend)</button>
                 <button id="btn-shot-alpha" class="fw-btn">Report 2x (Transparent BG)</button>
                 <button id="btn-export-report-csv" class="fw-btn">Export Technical Report (CSV)</button>
+                <button id="btn-record-webm" class="fw-btn">Record Animation (WebM)</button>
               </div>
             </div>
             <button id="btn-reset-cam" class="fw-btn" title="Fit / Reset Camera [F / R]">Reset View</button>
@@ -199,6 +200,9 @@ export function buildWebviewShellHtml(): string {
                 <div class="fw-row">
                   <label title="Suppress mesh edge overlay during mouse drag for smoother orbit on 50k+ meshes"><input id="chk-lod" type="checkbox" /> Fast Orbit</label>
                   <label title="Show unsmoothed Code_Aster ELGA Gauss points"><input id="chk-elga-cloud" type="checkbox" /> ELGA Points</label>
+                </div>
+                <div class="fw-row">
+                  <label title="Subdivide 2nd-order curved element faces (TRIA6/QUAD8/QUAD9/TET10/HEX20/WEDGE15/PYR13/HEX27)"><input id="chk-subdivide-quad" type="checkbox" /> Smooth Order-2</label>
                 </div>
                 <div class="fw-row">
                   <label title="Toggle wireframe bounding box around dataset"><input id="chk-outline" type="checkbox" /> Outline</label>
@@ -446,10 +450,12 @@ export function buildWebviewShellHtml(): string {
                 <option value="picked">Picked A → B Line</option>
                 <option value="overTime">Point Over Time</option>
               </select>
+              <label style="font-size:11px;display:inline-flex;align-items:center;gap:4px" title="Linearize the currently plotted scalar profile along the line into Membrane (Pm), Bending (Pb), and Peak (F) (ASME VIII Div.2 scalar SCL)"><input id="chk-asme-scl" type="checkbox" /> ASME SCL</label>
               <button id="btn-export-csv" class="fw-btn">Export CSV</button>
               <button id="btn-close-chart" class="fw-btn">Close</button>
             </div>
           </div>
+          <div id="asme-scl-bar" class="hidden" style="padding:3px 10px;font-size:11px;font-family:monospace;color:#fcd34d;background:rgba(245,158,11,0.12);border-bottom:1px solid rgba(245,158,11,0.28);"></div>
           <svg id="chart-svg" class="fw-chart-svg" viewBox="0 0 640 120" preserveAspectRatio="none"></svg>
         </section>
 
@@ -483,17 +489,28 @@ export function buildWebviewShellHtml(): string {
             <option value="5">5 fps</option>
             <option value="10">10 fps</option>
           </select>
+          <button id="btn-time-record" class="fw-btn" title="Record viewport animation to WebM video">Rec WebM</button>
         </footer>
       </div>
     `;
 }
 
-export function renderLineProfileSvg(samples: LineSample[], formatNum: (n: number) => string): string {
+export function renderLineProfileSvg(
+  samples: LineSample[],
+  formatNum: (n: number) => string,
+  scl?: AsmeLinearizationResult | null
+): string {
   let minY = Infinity;
   let maxY = -Infinity;
   for (const pt of samples) {
     if (pt.value < minY) minY = pt.value;
     if (pt.value > maxY) maxY = pt.value;
+  }
+  if (scl) {
+    if (scl.linStart < minY) minY = scl.linStart;
+    if (scl.linStart > maxY) maxY = scl.linStart;
+    if (scl.linEnd < minY) minY = scl.linEnd;
+    if (scl.linEnd > maxY) maxY = scl.linEnd;
   }
   if (minY === maxY) maxY = minY + 1e-9;
 
@@ -513,9 +530,22 @@ export function renderLineProfileSvg(samples: LineSample[], formatNum: (n: numbe
     })
     .join(' ');
 
+  let sclLineSvg = '';
+  if (scl) {
+    const xStart = padL + (samples[0].s / maxS) * (W - padL - padR);
+    const yStart = H - padB - ((scl.linStart - minY) / (maxY - minY)) * (H - padT - padB);
+    const yEnd = H - padB - ((scl.linEnd - minY) / (maxY - minY)) * (H - padT - padB);
+    const yMem = H - padB - ((scl.membrane - minY) / (maxY - minY)) * (H - padT - padB);
+    sclLineSvg = `
+      <line x1="${xStart.toFixed(1)}" y1="${yMem.toFixed(1)}" x2="${W - padR}" y2="${yMem.toFixed(1)}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
+      <line x1="${xStart.toFixed(1)}" y1="${yStart.toFixed(1)}" x2="${W - padR}" y2="${yEnd.toFixed(1)}" stroke="#f59e0b" stroke-width="2" stroke-dasharray="6,3"/>
+    `;
+  }
+
   return `
       <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
       <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
+      ${sclLineSvg}
       <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${ptsAttr}"/>
       <text x="4" y="${padT + 8}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(maxY)}</text>
       <text x="4" y="${H - padB}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(minY)}</text>

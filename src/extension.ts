@@ -65,10 +65,12 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (
         e.affectsConfiguration('femWorkbench.pythonPath') ||
-        e.affectsConfiguration('femWorkbench.abaqusPath') ||
-        e.affectsConfiguration('femWorkbench.subdivideQuadraticElements')
+        e.affectsConfiguration('femWorkbench.abaqusPath')
       ) {
         pythonBridge.invalidatePythonCache();
+      }
+      if (e.affectsConfiguration('femWorkbench.subdivideQuadraticElements')) {
+        FemViewerProvider.reloadAllOpenPanels();
       }
     }),
     ...FemViewerProvider.register(context, pythonBridge, viewerProvider),

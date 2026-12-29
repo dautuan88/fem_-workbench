@@ -718,3 +718,26 @@ def test_v028_worker_cache_respects_subdivide_quadratic_toggle(tmp_path: Path) -
     assert ds_lin.timesteps[0].num_surface_cells == 4
     assert ds_sub.timesteps[0].num_surface_cells == 16
     assert ds_lin2.timesteps[0].num_surface_cells == 4
+
+
+def test_v029_quadratic_subdivision_wedge15_pyr13_hex27() -> None:
+    """WEDGE15 (26), PYRAMID13 (27), and HEX27 (29) must subdivide with exact parity to TS."""
+    from fem_workbench_core.surface import extract_surface_and_wireframe_flat
+
+    conn_w15 = np.arange(15, dtype=np.int64)
+    _, _, _, _, _, n_w15 = extract_surface_and_wireframe_flat(
+        conn_w15, np.array([15], dtype=np.int64), np.array([26], dtype=np.int32), subdivide_quadratic=True
+    )
+    assert n_w15 == 23  # 2 tri faces x 4 + 3 quad faces x 5
+
+    conn_p13 = np.arange(13, dtype=np.int64)
+    _, _, _, _, _, n_p13 = extract_surface_and_wireframe_flat(
+        conn_p13, np.array([13], dtype=np.int64), np.array([27], dtype=np.int32), subdivide_quadratic=True
+    )
+    assert n_p13 == 21  # 1 quad base x 5 + 4 tri sides x 4
+
+    conn_h27 = np.arange(27, dtype=np.int64)
+    _, _, _, _, _, n_h27 = extract_surface_and_wireframe_flat(
+        conn_h27, np.array([27], dtype=np.int64), np.array([29], dtype=np.int32), subdivide_quadratic=True
+    )
+    assert n_h27 == 24  # 6 quad faces x 4 sub-quads using face-center nodes 20..25

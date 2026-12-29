@@ -717,9 +717,40 @@ const QUADRATIC_HEX20_FACES: ReadonlyArray<[number, number, number, number, numb
   [3, 0, 4, 7, 11, 16, 15, 19],
 ];
 
+const QUADRATIC_WEDGE15_TRI_FACES: ReadonlyArray<[number, number, number, number, number, number]> = [
+  [0, 1, 2, 6, 7, 8],
+  [3, 5, 4, 11, 10, 9],
+];
+
+const QUADRATIC_WEDGE15_QUAD_FACES: ReadonlyArray<[number, number, number, number, number, number, number, number]> = [
+  [0, 3, 4, 1, 12, 9, 13, 6],
+  [1, 4, 5, 2, 13, 10, 14, 7],
+  [2, 5, 3, 0, 14, 11, 12, 8],
+];
+
+const QUADRATIC_PYR13_QUAD_FACES: ReadonlyArray<[number, number, number, number, number, number, number, number]> = [
+  [0, 3, 2, 1, 8, 7, 6, 5],
+];
+
+const QUADRATIC_PYR13_TRI_FACES: ReadonlyArray<[number, number, number, number, number, number]> = [
+  [0, 1, 4, 5, 10, 9],
+  [1, 2, 4, 6, 11, 10],
+  [2, 3, 4, 7, 12, 11],
+  [3, 0, 4, 8, 9, 12],
+];
+
+const QUADRATIC_HEX27_FACES: ReadonlyArray<[number, number, number, number, number, number, number, number, number]> = [
+  [0, 3, 2, 1, 11, 10, 9, 8, 24],
+  [4, 5, 6, 7, 12, 13, 14, 15, 25],
+  [0, 1, 5, 4, 8, 17, 12, 16, 22],
+  [1, 2, 6, 5, 9, 18, 13, 17, 21],
+  [2, 3, 7, 6, 10, 19, 14, 18, 23],
+  [3, 0, 4, 7, 11, 16, 15, 19, 20],
+];
+
 /**
- * Subdivide exterior 2nd-order curved faces (TRIA6=22, QUAD8=23, TET10=24, HEX20=25, QUAD9=28)
- * using their existing mid-edge nodes (zero new vertices, exact C0 watertight continuity).
+ * Subdivide exterior 2nd-order curved faces (TRIA6=22, QUAD8=23, TET10=24, HEX20=25, WEDGE15=26, PYR13=27, QUAD9=28, HEX27=29)
+ * using their existing mid-edge/face-center nodes (zero new vertices, exact C0 watertight continuity).
  */
 export function subdivideQuadraticSurfaceFlat(
   conn: ArrayLike<number>,
@@ -732,7 +763,7 @@ export function subdivideQuadraticSurfaceFlat(
   let hasQuad = false;
   for (let i = 0; i < numCells; i++) {
     const t = Number(types[i]);
-    if (t === 22 || t === 23 || t === 24 || t === 25 || t === 28) {
+    if (t === 22 || t === 23 || t === 24 || t === 25 || t === 26 || t === 27 || t === 28 || t === 29) {
       hasQuad = true;
       break;
     }
@@ -827,6 +858,73 @@ export function subdivideQuadraticSurfaceFlat(
             Number(conn[cStart + tpl[4]]), Number(conn[cStart + tpl[5]]), Number(conn[cStart + tpl[6]]), Number(conn[cStart + tpl[7]]),
             src, partner
           );
+          subdivided = true;
+          break;
+        }
+      }
+    } else if (rawType === 26 && cLen >= 15) {
+      if (k === 3) {
+        const f0 = polys[p + 1], f1 = polys[p + 2], f2 = polys[p + 3];
+        for (const tpl of QUADRATIC_WEDGE15_TRI_FACES) {
+          const a = Number(conn[cStart + tpl[0]]), b = Number(conn[cStart + tpl[1]]), c = Number(conn[cStart + tpl[2]]);
+          if (a === f0 && b === f1 && c === f2) {
+            emitTria6(a, b, c, Number(conn[cStart + tpl[3]]), Number(conn[cStart + tpl[4]]), Number(conn[cStart + tpl[5]]), src, partner);
+            subdivided = true;
+            break;
+          }
+        }
+      } else if (k === 4) {
+        const f0 = polys[p + 1], f1 = polys[p + 2], f2 = polys[p + 3], f3 = polys[p + 4];
+        for (const tpl of QUADRATIC_WEDGE15_QUAD_FACES) {
+          const a = Number(conn[cStart + tpl[0]]), b = Number(conn[cStart + tpl[1]]), c = Number(conn[cStart + tpl[2]]), d = Number(conn[cStart + tpl[3]]);
+          if (a === f0 && b === f1 && c === f2 && d === f3) {
+            emitQuad8(
+              a, b, c, d,
+              Number(conn[cStart + tpl[4]]), Number(conn[cStart + tpl[5]]), Number(conn[cStart + tpl[6]]), Number(conn[cStart + tpl[7]]),
+              src, partner
+            );
+            subdivided = true;
+            break;
+          }
+        }
+      }
+    } else if (rawType === 27 && cLen >= 13) {
+      if (k === 4) {
+        const f0 = polys[p + 1], f1 = polys[p + 2], f2 = polys[p + 3], f3 = polys[p + 4];
+        for (const tpl of QUADRATIC_PYR13_QUAD_FACES) {
+          const a = Number(conn[cStart + tpl[0]]), b = Number(conn[cStart + tpl[1]]), c = Number(conn[cStart + tpl[2]]), d = Number(conn[cStart + tpl[3]]);
+          if (a === f0 && b === f1 && c === f2 && d === f3) {
+            emitQuad8(
+              a, b, c, d,
+              Number(conn[cStart + tpl[4]]), Number(conn[cStart + tpl[5]]), Number(conn[cStart + tpl[6]]), Number(conn[cStart + tpl[7]]),
+              src, partner
+            );
+            subdivided = true;
+            break;
+          }
+        }
+      } else if (k === 3) {
+        const f0 = polys[p + 1], f1 = polys[p + 2], f2 = polys[p + 3];
+        for (const tpl of QUADRATIC_PYR13_TRI_FACES) {
+          const a = Number(conn[cStart + tpl[0]]), b = Number(conn[cStart + tpl[1]]), c = Number(conn[cStart + tpl[2]]);
+          if (a === f0 && b === f1 && c === f2) {
+            emitTria6(a, b, c, Number(conn[cStart + tpl[3]]), Number(conn[cStart + tpl[4]]), Number(conn[cStart + tpl[5]]), src, partner);
+            subdivided = true;
+            break;
+          }
+        }
+      }
+    } else if (rawType === 29 && k === 4 && cLen >= 27) {
+      const f0 = polys[p + 1], f1 = polys[p + 2], f2 = polys[p + 3], f3 = polys[p + 4];
+      for (const tpl of QUADRATIC_HEX27_FACES) {
+        const a = Number(conn[cStart + tpl[0]]), b = Number(conn[cStart + tpl[1]]), c = Number(conn[cStart + tpl[2]]), d = Number(conn[cStart + tpl[3]]);
+        if (a === f0 && b === f1 && c === f2 && d === f3) {
+          const m01 = Number(conn[cStart + tpl[4]]), m12 = Number(conn[cStart + tpl[5]]), m23 = Number(conn[cStart + tpl[6]]), m30 = Number(conn[cStart + tpl[7]]);
+          const ctr = Number(conn[cStart + tpl[8]]);
+          emitQuad(a, m01, ctr, m30, src, partner);
+          emitQuad(m01, b, m12, ctr, src, partner);
+          emitQuad(ctr, m12, c, m23, src, partner);
+          emitQuad(m30, ctr, m23, d, src, partner);
           subdivided = true;
           break;
         }

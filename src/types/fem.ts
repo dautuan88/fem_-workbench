@@ -182,7 +182,8 @@ export type HostToWebviewMessage =
   | { type: 'sliceError'; requestId: string; message: string }
   | { type: 'gmshExportDone'; outputPath: string }
   | { type: 'applyViewBookmark'; json: string }
-  | { type: 'highlightGroup'; name: string };
+  | { type: 'highlightGroup'; name: string }
+  | { type: 'syncViewerConfig'; subdivideQuadratic: boolean };
 
 export type WebviewToHostMessage =
   | { type: 'ready' }
@@ -205,6 +206,8 @@ export type WebviewToHostMessage =
   | { type: 'saveViewBookmark'; json: string }
   | { type: 'loadViewBookmark' }
   | { type: 'saveScreenshotPng'; suggestedName: string; pngBase64: string }
+  | { type: 'saveVideoWebm'; suggestedName: string; webmBase64: string }
   | { type: 'saveCsvExport'; suggestedName: string; csvContent: string }
+  | { type: 'setSubdivideQuadratic'; enabled: boolean }
   | { type: 'runHostCommand'; command: string }
   | { type: 'logError'; message: string };

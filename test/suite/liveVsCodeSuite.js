@@ -728,13 +728,60 @@ exports.run = async () => {
   vtuRes.shot4xDims = { dims1x, dims4x };
   vtuRes.reportCsvLines = reportCsvText.trim().split(/\r?\n/).length;
 
-  await vtuCdp.evalJs(`document.getElementById('btn-plot-line')?.click(); const ax = document.getElementById('sel-plot-axis'); ax.value = 'x'; ax.dispatchEvent(new Event('change')); document.getElementById('btn-export-csv')?.click();`);
+  await vtuCdp.evalJs(`document.getElementById('btn-plot-line')?.click(); const ax = document.getElementById('sel-plot-axis'); ax.value = 'x'; ax.dispatchEvent(new Event('change')); const scl = document.getElementById('chk-asme-scl'); if (scl && !scl.checked) scl.click();`);
+  const sclCheck = await vtuCdp.evalJs(`({
+    vis: !document.getElementById('asme-scl-bar')?.classList.contains('hidden'),
+    text: document.getElementById('asme-scl-bar')?.textContent || '',
+    hasOrangeLine: (document.getElementById('chart-svg')?.innerHTML || '').includes('#f59e0b'),
+  })`);
+  assert.equal(sclCheck.vis && sclCheck.hasOrangeLine, true, `Expected ASME SCL bar & linearized SVG line, got: ${JSON.stringify(sclCheck)}`);
+  assert.ok(sclCheck.text.includes('Pm=') && sclCheck.text.includes('Pb='), `Unexpected ASME SCL text: ${sclCheck.text}`);
+  await vtuCdp.evalJs(`document.getElementById('btn-export-csv')?.click();`);
   await acceptSimpleDialog(wbCdp);
   const tblField = await vtuCdp.evalJs(`document.getElementById('btn-close-chart')?.click(); document.getElementById('btn-table')?.click(); document.getElementById('btn-table-csv')?.click(); document.getElementById('sel-field')?.value || 'field';`);
   await acceptSimpleDialog(wbCdp);
   await vtuCdp.evalJs(`document.getElementById('btn-close-table')?.click();`);
   assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'plot_over_x.csv')), 5000), true, 'Expected Plot Over Line CSV export on disk');
+  const plotCsvText = fs.readFileSync(path.join(WS_DIR, 'plot_over_x.csv'), 'utf8');
+  assert.ok(plotCsvText.includes('ASME_SCL_Metric,Value') && plotCsvText.includes('Membrane_Pm,') && plotCsvText.includes('Bending_Pb,'), 'Expected ASME SCL metrics in exported plot_over_x.csv');
   assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, `extremes_${tblField}.csv`)), 5000), true, `Expected Top-25 Table CSV export (extremes_${tblField}.csv) on disk`);
+
+  // v0.2.9 Live Principal Stresses (σ1, σ3), Hydrostatic (σm), Triaxiality (η) on 6-component stress tensor
+  const invCheck = await vtuCdp.evalJs(`(() => {
+    const sf = document.getElementById('sel-field');
+    const sc = document.getElementById('sel-comp');
+    const tensorOpt = Array.from(sf.options).find((o) => o.value === 'SIGM' || o.value === 'S');
+    if (!tensorOpt) return { found: false };
+    sf.value = tensorOpt.value;
+    sf.dispatchEvent(new Event('change'));
+    const titles = {};
+    for (const mode of ['__principal_1__', '__principal_3__', '__hydrostatic__', '__triaxiality__']) {
+      sc.value = mode;
+      sc.dispatchEvent(new Event('change'));
+      titles[mode] = document.getElementById('cb-title')?.textContent || '';
+    }
+    return { found: true, titles };
+  })()`);
+  assert.equal(invCheck.found, true, 'Expected 6-component stress tensor (SIGM/S) on cantilever_beam.vtu');
+  assert.ok(
+    invCheck.titles.__principal_1__.includes('(σ1)') &&
+      invCheck.titles.__principal_3__.includes('(σ3)') &&
+      invCheck.titles.__hydrostatic__.includes('(σm)') &&
+      invCheck.titles.__triaxiality__.includes('(η)'),
+    `Expected Principal/Hydrostatic/Triaxiality colorbar titles, got: ${JSON.stringify(invCheck.titles)}`
+  );
+
+  // v0.2.9 Live Zero-Dependency WebM Animation Recording (#btn-record-webm)
+  await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-record-webm')?.click();`);
+  await new Promise((r) => setTimeout(r, 450));
+  await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-record-webm')?.click();`);
+  await acceptSimpleDialog(wbCdp);
+  const webmPath = path.join(WS_DIR, 'cantilever_beam_animation.webm');
+  assert.equal(await waitUntil(() => fs.existsSync(webmPath), 8000), true, 'Expected live WebM animation file on disk');
+  const webmBuf = fs.readFileSync(webmPath);
+  assert.equal(webmBuf.subarray(0, 4).toString('hex'), '1a45dfa3', 'Expected valid EBML/WebM header bytes');
+  assert.ok(webmBuf.length > 200, `Expected non-empty WebM video (>200B), got ${webmBuf.length}B`);
+  vtuRes.v029 = { sclBar: sclCheck.text, invTitles: invCheck.titles, webmBytes: webmBuf.length };
 
   await vtuCdp.evalJs(`document.getElementById('btn-load-view')?.click();`);
   await waitForQuickInput(wbCdp, 'Load FEM View Bookmark', 8000);
@@ -1412,10 +1459,23 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     try {
       await cfgSub.update('subdivideQuadraticElements', false, vscode.ConfigurationTarget.Global);
       await cfgSub.update('backendMode', 'typescript-only', vscode.ConfigurationTarget.Global);
-      tet10LinearStats = await openAndCheck(tet10Path, 'live_curved_tet10.inp', '4 surf · 1 vol');
-
-      await cfgSub.update('subdivideQuadraticElements', true, vscode.ConfigurationTarget.Global);
-      tet10SubTsStats = await openAndCheck(tet10Path, 'live_curved_tet10.inp', '16 surf · 1 vol');
+      // Verify live 1-click #chk-subdivide-quad toggle inside Viewer auto-reloads 4 surf -> 16 surf -> 4 surf!
+      const pIdsSub = await listIframeIds();
+      const subCdp = await openNewWebviewTarget(pIdsSub, () =>
+        vscode.commands.executeCommand('vscode.open', vscode.Uri.file(tet10Path))
+      );
+      await waitForViewerReady(subCdp, 'live_curved_tet10.inp', 20000);
+      tet10LinearStats = await subCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+      assert.ok(tet10LinearStats.includes('4 surf · 1 vol'), `Expected 4 surf before 1-click toggle, got: ${tet10LinearStats}`);
+      await subCdp.evalJs(`document.getElementById('chk-subdivide-quad')?.click()`);
+      assert.equal(
+        await waitUntil(() => subCdp.evalJs(`(document.getElementById('lbl-stats')?.textContent || '').includes('16 surf · 1 vol')`), 10000),
+        true,
+        'Expected 1-click #chk-subdivide-quad to live-reload TET10 into 16 surf · 1 vol'
+      );
+      tet10SubTsStats = await subCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      subCdp.ws.close();
 
       if (hasNumpy) {
         await cfgSub.update('backendMode', 'python-preferred', vscode.ConfigurationTarget.Global);

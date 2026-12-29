@@ -49,10 +49,23 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       inflightCts?: vscode.CancellationTokenSource;
       suppressSaveReloadUntil: number;
       runRemesh?: () => Promise<void>;
+      reload?: () => Promise<void>;
       lazyPvdSteps?: LazyPvdStepSpec[];
       lazyPvdStepCache?: Map<number, Uint8Array>;
     }
   >();
+
+  public static reloadAllOpenPanels(): void {
+    const sub = vscode.workspace
+      .getConfiguration('femWorkbench')
+      .get<boolean>('subdivideQuadraticElements', false);
+    for (const [panel, state] of FemViewerProvider.allPanels.entries()) {
+      void panel.webview.postMessage({ type: 'syncViewerConfig', subdivideQuadratic: sub });
+      if (state.reload) {
+        void state.reload();
+      }
+    }
+  }
 
   public static notifyGroupSelection(docUri: vscode.Uri, groupName: string): void {
     const docDir = path.dirname(docUri.fsPath);
@@ -167,6 +180,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       inflightCts: undefined as vscode.CancellationTokenSource | undefined,
       suppressSaveReloadUntil: 0,
       runRemesh: undefined as (() => Promise<void>) | undefined,
+      reload: undefined as (() => Promise<void>) | undefined,
       lazyPvdSteps: undefined as LazyPvdStepSpec[] | undefined,
       lazyPvdStepCache: undefined as Map<number, Uint8Array> | undefined,
     };
@@ -202,10 +216,18 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       }
       await this.loadAndStream(uri, webviewPanel, newOperationToken());
     };
+    panelState.reload = async () => {
+      if (!webviewReady) return;
+      await this.loadAndStream(uri, webviewPanel, newOperationToken());
+    };
 
     const msgSub = webviewPanel.webview.onDidReceiveMessage(async (msg: WebviewToHostMessage) => {
       if (msg.type === 'ready') {
         webviewReady = true;
+        const sub = vscode.workspace
+          .getConfiguration('femWorkbench')
+          .get<boolean>('subdivideQuadraticElements', false);
+        await this.postMsg(webviewPanel, { type: 'syncViewerConfig', subdivideQuadratic: sub });
         await this.loadAndStream(uri, webviewPanel, newOperationToken());
         await this.trySendSiblingBookmark(uri, webviewPanel);
       } else if (msg.type === 'requestReload') {
@@ -244,8 +266,25 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         await this.handleLoadBookmark(uri, webviewPanel);
       } else if (msg.type === 'saveScreenshotPng') {
         await this.handleSaveScreenshot(uri, msg.suggestedName, msg.pngBase64);
+      } else if (msg.type === 'saveVideoWebm') {
+        await this.handleSaveVideoWebm(uri, msg.suggestedName, msg.webmBase64);
       } else if (msg.type === 'saveCsvExport') {
         await this.handleSaveCsvExport(uri, msg.suggestedName, msg.csvContent);
+      } else if (msg.type === 'setSubdivideQuadratic') {
+        const cfg = vscode.workspace.getConfiguration('femWorkbench', uri);
+        const cur = cfg.get<boolean>('subdivideQuadraticElements', false);
+        if (cur !== Boolean(msg.enabled)) {
+          const insp = cfg.inspect<boolean>('subdivideQuadraticElements');
+          const target =
+            insp?.workspaceFolderValue !== undefined
+              ? vscode.ConfigurationTarget.WorkspaceFolder
+              : insp?.workspaceValue !== undefined
+                ? vscode.ConfigurationTarget.Workspace
+                : vscode.ConfigurationTarget.Global;
+          await cfg.update('subdivideQuadraticElements', Boolean(msg.enabled), target);
+        } else {
+          await this.loadAndStream(uri, webviewPanel, newOperationToken());
+        }
       } else if (msg.type === 'runHostCommand') {
         await vscode.commands.executeCommand(msg.command);
       } else if (msg.type === 'requestCompareFile') {
@@ -541,6 +580,20 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       'Save FEM Report Screenshot',
       Buffer.from(rawBase64, 'base64'),
       'Saved screenshot'
+    );
+  }
+
+  private async handleSaveVideoWebm(uri: vscode.Uri, suggestedName: string, webmBase64: string): Promise<void> {
+    const commaIdx = webmBase64.indexOf(',');
+    const rawBase64 = commaIdx >= 0 ? webmBase64.slice(commaIdx + 1) : webmBase64;
+    const safeName = this.sanitizeDialogFileName(suggestedName, 'fem_animation.webm');
+    await this.saveDialogFile(
+      path.join(path.dirname(uri.fsPath), safeName),
+      'WebM Video',
+      ['webm'],
+      'Save FEM Animation Video',
+      Buffer.from(rawBase64, 'base64'),
+      'Saved animation video'
     );
   }
 

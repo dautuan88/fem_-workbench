@@ -647,6 +647,37 @@ _QUAD_HEX20_FACES: tuple[tuple[int, int, int, int, int, int, int, int], ...] = (
     (3, 0, 4, 7, 11, 16, 15, 19),
 )
 
+_QUAD_WEDGE15_TRI_FACES: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (0, 1, 2, 6, 7, 8),
+    (3, 5, 4, 11, 10, 9),
+)
+
+_QUAD_WEDGE15_QUAD_FACES: tuple[tuple[int, int, int, int, int, int, int, int], ...] = (
+    (0, 3, 4, 1, 12, 9, 13, 6),
+    (1, 4, 5, 2, 13, 10, 14, 7),
+    (2, 5, 3, 0, 14, 11, 12, 8),
+)
+
+_QUAD_PYR13_QUAD_FACES: tuple[tuple[int, int, int, int, int, int, int, int], ...] = (
+    (0, 3, 2, 1, 8, 7, 6, 5),
+)
+
+_QUAD_PYR13_TRI_FACES: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (0, 1, 4, 5, 10, 9),
+    (1, 2, 4, 6, 11, 10),
+    (2, 3, 4, 7, 12, 11),
+    (3, 0, 4, 8, 9, 12),
+)
+
+_QUAD_HEX27_FACES: tuple[tuple[int, int, int, int, int, int, int, int, int], ...] = (
+    (0, 3, 2, 1, 11, 10, 9, 8, 24),
+    (4, 5, 6, 7, 12, 13, 14, 15, 25),
+    (0, 1, 5, 4, 8, 17, 12, 16, 22),
+    (1, 2, 6, 5, 9, 18, 13, 17, 21),
+    (2, 3, 7, 6, 10, 19, 14, 18, 23),
+    (3, 0, 4, 7, 11, 16, 15, 19, 20),
+)
+
 
 def subdivide_quadratic_surface_flat(
     conn: np.ndarray,
@@ -656,10 +687,10 @@ def subdivide_quadratic_surface_flat(
     surf_map: np.ndarray,
     vol_partner: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """Subdivide exterior 2nd-order curved faces (TRIA6/QUAD8/QUAD9/TET10/HEX20) using existing mid-edge nodes."""
+    """Subdivide exterior 2nd-order curved faces (TRIA6/QUAD8/QUAD9/TET10/HEX20/WEDGE15/PYR13/HEX27) using existing mid-edge/face nodes."""
     if types.size == 0 or surf_map.size == 0:
         return polys, surf_map, vol_partner, int(surf_map.size)
-    if not np.any(np.isin(types, (22, 23, 24, 25, 28))):
+    if not np.any(np.isin(types, (22, 23, 24, 25, 26, 27, 28, 29))):
         return polys, surf_map, vol_partner, int(surf_map.size)
 
     out_polys: list[int] = []
@@ -751,6 +782,71 @@ def subdivide_quadratic_surface_flat(
                         int(conn[c_start + tpl[6]]), int(conn[c_start + tpl[7]]),
                         src, part,
                     )
+                    done = True
+                    break
+        elif raw_t == 26 and c_len >= 15:
+            if k == 3:
+                f0, f1, f2 = int(polys[p + 1]), int(polys[p + 2]), int(polys[p + 3])
+                for tpl in _QUAD_WEDGE15_TRI_FACES:
+                    a, b, c = int(conn[c_start + tpl[0]]), int(conn[c_start + tpl[1]]), int(conn[c_start + tpl[2]])
+                    if a == f0 and b == f1 and c == f2:
+                        emit_tria6(
+                            a, b, c,
+                            int(conn[c_start + tpl[3]]), int(conn[c_start + tpl[4]]), int(conn[c_start + tpl[5]]),
+                            src, part,
+                        )
+                        done = True
+                        break
+            elif k == 4:
+                f0, f1, f2, f3 = int(polys[p + 1]), int(polys[p + 2]), int(polys[p + 3]), int(polys[p + 4])
+                for tpl in _QUAD_WEDGE15_QUAD_FACES:
+                    a, b, c, d = (int(conn[c_start + tpl[j]]) for j in range(4))
+                    if a == f0 and b == f1 and c == f2 and d == f3:
+                        emit_quad8(
+                            a, b, c, d,
+                            int(conn[c_start + tpl[4]]), int(conn[c_start + tpl[5]]),
+                            int(conn[c_start + tpl[6]]), int(conn[c_start + tpl[7]]),
+                            src, part,
+                        )
+                        done = True
+                        break
+        elif raw_t == 27 and c_len >= 13:
+            if k == 4:
+                f0, f1, f2, f3 = int(polys[p + 1]), int(polys[p + 2]), int(polys[p + 3]), int(polys[p + 4])
+                for tpl in _QUAD_PYR13_QUAD_FACES:
+                    a, b, c, d = (int(conn[c_start + tpl[j]]) for j in range(4))
+                    if a == f0 and b == f1 and c == f2 and d == f3:
+                        emit_quad8(
+                            a, b, c, d,
+                            int(conn[c_start + tpl[4]]), int(conn[c_start + tpl[5]]),
+                            int(conn[c_start + tpl[6]]), int(conn[c_start + tpl[7]]),
+                            src, part,
+                        )
+                        done = True
+                        break
+            elif k == 3:
+                f0, f1, f2 = int(polys[p + 1]), int(polys[p + 2]), int(polys[p + 3])
+                for tpl in _QUAD_PYR13_TRI_FACES:
+                    a, b, c = int(conn[c_start + tpl[0]]), int(conn[c_start + tpl[1]]), int(conn[c_start + tpl[2]])
+                    if a == f0 and b == f1 and c == f2:
+                        emit_tria6(
+                            a, b, c,
+                            int(conn[c_start + tpl[3]]), int(conn[c_start + tpl[4]]), int(conn[c_start + tpl[5]]),
+                            src, part,
+                        )
+                        done = True
+                        break
+        elif raw_t == 29 and k == 4 and c_len >= 27:
+            f0, f1, f2, f3 = int(polys[p + 1]), int(polys[p + 2]), int(polys[p + 3]), int(polys[p + 4])
+            for tpl in _QUAD_HEX27_FACES:
+                a, b, c, d = (int(conn[c_start + tpl[j]]) for j in range(4))
+                if a == f0 and b == f1 and c == f2 and d == f3:
+                    m01, m12, m23, m30 = (int(conn[c_start + tpl[4 + j]]) for j in range(4))
+                    ctr = int(conn[c_start + tpl[8]])
+                    emit_quad(a, m01, ctr, m30, src, part)
+                    emit_quad(m01, b, m12, ctr, src, part)
+                    emit_quad(ctr, m12, c, m23, src, part)
+                    emit_quad(m30, ctr, m23, d, src, part)
                     done = True
                     break
 
