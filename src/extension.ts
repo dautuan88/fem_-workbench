@@ -9,6 +9,7 @@ import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
 import { EnvironmentOnboardingManager } from './solvers/environmentOnboarding.js';
 import { isFemPythonSource, isFenicsxPythonSource, isGmshPythonSource } from './solvers/onboardingHelpers.js';
 import { FenicsxRunner } from './solvers/fenicsxRunner.js';
+import { buildStandaloneOdbToVtuScript } from './solvers/odbToVtuTemplate.js';
 import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
 import { FemProjectExplorer } from './views/femProjectExplorer.js';
 
@@ -311,6 +312,36 @@ export function activate(context: vscode.ExtensionContext): void {
               );
             }
           });
+      }
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.exportOdbToVtuScript', async (arg?: unknown) => {
+      const targetUri = resolveTargetUri(arg, context.extensionUri);
+      const isFileUri = targetUri?.scheme === 'file';
+      const baseDir =
+        isFileUri && path.extname(targetUri.fsPath)
+          ? path.dirname(targetUri.fsPath)
+          : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      if (!baseDir) {
+        vscode.window.showWarningMessage('Open a workspace folder or select an .odb file first.');
+        return;
+      }
+      const scriptPath = path.join(baseDir, 'odb_to_vtu.py');
+      await fs.writeFile(scriptPath, buildStandaloneOdbToVtuScript(), 'utf8');
+      explorer.refresh();
+      const doc = await vscode.workspace.openTextDocument(scriptPath);
+      await vscode.window.showTextDocument(doc, { preview: false });
+      const odbName =
+        isFileUri && path.extname(targetUri.fsPath).toLowerCase() === '.odb'
+          ? path.basename(targetUri.fsPath)
+          : 'model.odb';
+      const cmdHint = `abaqus python odb_to_vtu.py "${odbName}"`;
+      const choice = await vscode.window.showInformationMessage(
+        `Created standalone odb_to_vtu.py (zero dependencies, runs headless without Abaqus GUI license). Run on any machine with Abaqus: ${cmdHint}`,
+        'Copy Command'
+      );
+      if (choice === 'Copy Command') {
+        await vscode.env.clipboard.writeText(cmdHint);
       }
     }),
 

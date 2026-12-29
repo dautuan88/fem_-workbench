@@ -93,6 +93,7 @@ export async function buildProprietaryOfflineError(
   useRemoteSsh?: boolean;
   resolvedSshHost?: string;
   companionAutoOpen?: CompanionFileInfo;
+  companions: CompanionFileInfo[];
   errorMessage: string;
 }> {
   const ext = path.extname(filePath).toLowerCase();
@@ -110,6 +111,7 @@ export async function buildProprietaryOfflineError(
         canInvokePythonBridge: true,
         useRemoteSsh: false,
         companionAutoOpen: bestCompanion,
+        companions,
         errorMessage: '',
       };
     }
@@ -119,6 +121,7 @@ export async function buildProprietaryOfflineError(
         return {
           canInvokePythonBridge: false,
           companionAutoOpen: bestCompanion,
+          companions,
           errorMessage: `Invalid femWorkbench.abaqusSshHost '${rawSshHost}'. Expected a valid SSH host or alias (e.g. 'user@hpc-node') without leading '-' or whitespace.${compStr}`,
         };
       }
@@ -127,25 +130,29 @@ export async function buildProprietaryOfflineError(
         useRemoteSsh: true,
         resolvedSshHost: rawSshHost,
         companionAutoOpen: bestCompanion,
+        companions,
         errorMessage: '',
       };
     }
     return {
       canInvokePythonBridge: false,
       companionAutoOpen: bestCompanion,
+      companions,
       errorMessage:
         `[SIMULIA Abaqus .odb] Proprietary binary format cannot be decoded without an Abaqus solver. ` +
-        `Configure a remote Abaqus host (femWorkbench.abaqusSshHost) OR export open results (.fil via '*FILE FORMAT, ASCII', CalculiX .frd, or .vtu/.pvd) for Zero-Python viewing.${compStr}`,
+        `Configure a remote Abaqus host (femWorkbench.abaqusSshHost), run 'FEM Workbench: Export Standalone Abaqus .odb → .vtu Converter Script' on a host with Abaqus, OR export open results (.fil via '*FILE FORMAT, ASCII', CalculiX .frd, or .vtu/.pvd) for Zero-Python viewing.${compStr}`,
     };
   }
 
   // ANSYS .rst / .rth / .rmg / .rfl: only invoke Python if ANSYS license env is visibly configured
   const hasAnsysEnv = Boolean(process.env.ANSYSLMD_LICENSE_FILE || process.env.AWP_ROOT241);
   if (hasAnsysEnv) {
-    return { canInvokePythonBridge: true, errorMessage: '' };
+    return { canInvokePythonBridge: true, companions, errorMessage: '' };
   }
   return {
     canInvokePythonBridge: false,
+    companionAutoOpen: bestCompanion,
+    companions,
     errorMessage:
       `[ANSYS ${ext}] Proprietary binary result format requires local ANSYS / ansys-dpf-core runtime with an active license.${compStr}`,
   };

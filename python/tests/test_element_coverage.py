@@ -576,3 +576,25 @@ def test_v024_abaqus_fil_calculix_frd_and_odb_companion_fallback(tmp_path: Path,
     )
     with pytest.raises(RuntimeError, match="Unexpected remote temp directory"):
         _extract_odb_via_ssh(odb_file, fil_file, tmp_path / "out.npz", "user@hpc.example.com")
+
+
+def test_v025_odb_skips_binary_fil_and_falls_through_to_inp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When Abaqus is absent and a default binary .fil sits beside .odb + .inp, skip binary .fil and load .inp."""
+    from fem_workbench_core.readers.odb_reader import read_abaqus_odb
+
+    odb_file = tmp_path / "plate.odb"
+    odb_file.write_bytes(b"proprietary_odb_bytes")
+    # Default Abaqus binary .fil (contains NUL bytes) must be skipped cleanly
+    (tmp_path / "plate.fil").write_bytes(b"\x00\x00\x00\x08*BINARY_FIL*\x00")
+    (tmp_path / "plate.inp").write_text(
+        "*NODE\n1, 0, 0, 0\n2, 1, 0, 0\n3, 1, 1, 0\n4, 0, 1, 0\n"
+        "*ELEMENT, TYPE=S4\n1, 1, 2, 3, 4\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("FEM_ABAQUS_SSH_HOST", raising=False)
+    monkeypatch.setattr("fem_workbench_core.readers.odb_reader.resolve_abaqus_executable", lambda: None)
+    ds = read_abaqus_odb(odb_file)
+    assert ds.format_name == "inp"
+    assert ds.timesteps[0].num_surface_cells == 1
+    assert any("plate.inp" in w for w in ds.warnings)
+    assert any("plate.fil" in w for w in ds.warnings)

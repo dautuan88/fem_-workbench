@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.5] - 2026-12-29
+
+### Fixed & Added (Direct `.odb` Click-to-Open, Resilient Multi-Companion Fallback & Standalone `odb_to_vtu.py` Converter)
+- **Default Custom Editor Priority for `.odb`, `.rst`, `.rth` (`package.json`)**: Moved `*.odb`, `*.rst`, and `*.rth` from `priority: "option"` to `femWorkbench.viewer` (`priority: "default"`), so clicking a `.odb` file in VS Code Explorer launches FEM Workbench directly instead of showing VS Code's raw binary-file error.
+- **Resilient Multi-Companion Fallback Chain (`src/parsers/proprietaryHandler.ts`, `src/editors/femViewerProvider.ts`, `python/fem_workbench_core/readers/odb_reader.py`)**: Iterates through ALL priority-ordered companion files (`.fil` -> `.frd` -> `.vtu` -> `.pvd` -> `.rmed` -> `.xdmf` -> `.inp` -> `.cdb`), cleanly skipping default binary Abaqus `.fil` files instead of aborting so valid `.vtu`/`.inp` companions load automatically.
+- **Zero-Dependency Standalone `odb_to_vtu.py` Converter (`src/solvers/odbToVtuTemplate.ts`, `src/extension.ts`)**: Added `FEM Workbench: Export Standalone Abaqus .odb → .vtu Converter Script` (Command Palette, Explorer `.odb` context menu, and 1-click recovery notification when opening `.odb` without Abaqus). Compatible with both Abaqus Python 2.7 and 3.x with zero external dependencies (`abaqus python odb_to_vtu.py model.odb` — runs headless without a CAE GUI license).
+
 ## [0.2.4] - 2026-12-29
 
 ### Added (Dual-Path Abaqus .odb Strategy: Remote SSH Abaqus Bridge + Zero-Python .fil & CalculiX .frd Readers)

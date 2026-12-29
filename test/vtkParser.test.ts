@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -23,6 +24,7 @@ import {
 import { decodeMedNames, parseMedRmedBuffer } from '../src/parsers/medParser.js';
 import { parseGmshMshBuffer } from '../src/parsers/mshParser.js';
 import { buildProprietaryOfflineError } from '../src/parsers/proprietaryHandler.js';
+import { buildStandaloneOdbToVtuScript } from '../src/solvers/odbToVtuTemplate.js';
 import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
 import { parseXdmfBuffer } from '../src/parsers/xdmfParser.js';
 import {
@@ -1999,6 +2001,98 @@ test('v0.2.4 Zero-Python Abaqus .fil, CalculiX .frd, and 3-tier .odb fallback (S
     const compDiag = await buildProprietaryOfflineError(fakeOdb, '', '');
     assert.equal(compDiag.canInvokePythonBridge, false);
     assert.equal(compDiag.companionAutoOpen?.name, 'job1.fil');
+    assert.deepEqual(
+      compDiag.companions.map((c) => c.name),
+      ['job1.fil', 'job1.frd', 'job1.inp']
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.2.5 REX: .odb default editor priority, standalone odb_to_vtu.py execution + VTU/PVD roundtrip', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
+  const defaultViewer = pkg.contributes.customEditors.find((e: { viewType: string }) => e.viewType === 'femWorkbench.viewer');
+  assert.equal(defaultViewer.priority, 'default');
+  const pats = defaultViewer.selector.map((s: { filenamePattern: string }) => s.filenamePattern);
+  assert.ok(pats.includes('*.odb') && pats.includes('*.rst') && pats.includes('*.rth'));
+
+  const script = buildStandaloneOdbToVtuScript();
+  assert.match(script, /from odbAccess import openOdb/);
+  assert.doesNotMatch(script, /^\s*import\s+(numpy|vtk|meshio|pyvista)/m);
+
+  // Execute generated odb_to_vtu.py against a stub odbAccess covering:
+  // mixed C3D8 (6-comp S) + S4 (4-comp S) + non-canonical collapsed C3D8 pyramid ([1,1,1,1,2,3,4,5]),
+  // NODAL (with a None nodeLabel), ELEMENT_NODAL, 1-element tuple field, and special XML chars (" &).
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-odb2vtu-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'odb_to_vtu.py'), script, 'utf8');
+    const stubPy = `
+class _N:
+    def __init__(self, label, coords): self.label, self.coordinates = label, coords
+class _E:
+    def __init__(self, label, etype, conn): self.label, self.type, self.connectivity = label, etype, conn
+class _Inst:
+    def __init__(self, name, nodes, elements): self.name, self.nodes, self.elements = name, nodes, elements
+class _Val:
+    def __init__(self, pos, inst, data, nodeLabel=None, elementLabel=None):
+        self.position, self.instance, self.data = pos, inst, data
+        self.nodeLabel, self.elementLabel = nodeLabel, elementLabel
+class _FO:
+    def __init__(self, values): self.values = values
+class _Frame:
+    def __init__(self, fv, fos): self.frameValue, self.fieldOutputs = fv, fos
+class _Step:
+    def __init__(self, frames): self.frames = frames
+class _Asm:
+    def __init__(self, insts): self.instances = insts
+class _Odb:
+    def __init__(self, insts, steps): self.rootAssembly, self.steps = _Asm(insts), steps
+    def close(self): pass
+
+def openOdb(path, readOnly=True):
+    i1 = _Inst("PART-1", [
+        _N(1, (0,0,0)), _N(2, (1,0,0)), _N(3, (1,1,0)), _N(4, (0,1,0)),
+        _N(5, (0,0,1)), _N(6, (1,0,1)), _N(7, (1,1,1)), _N(8, (0,1,1)),
+    ], [
+        _E(1, "C3D8", (1,2,3,4,5,6,7,8)),
+        _E(2, "S4", (1,2,3,4)),
+        _E(3, "C3D8", (5,5,5,5,1,2,3,4)),
+    ])
+    fos = {
+        "U": _FO([_Val("NODAL", i1, (0.1, 0.0, 0.0), nodeLabel=2), _Val("NODAL", i1, (0.0, 0.0, 0.0), nodeLabel=None)]),
+        "S": _FO([
+            _Val("INTEGRATION_POINT", i1, (100.0, 0.0, 0.0, 0.0, 0.0, 0.0), elementLabel=1),
+            _Val("INTEGRATION_POINT", i1, (50.0, 0.0, 0.0, 0.0), elementLabel=2),
+        ]),
+        'EN"A&B': _FO([_Val("ELEMENT_NODAL", i1, (42.0,), elementLabel=1)]),
+    }
+    return _Odb({"PART-1": i1}, {'Step"1': _Step([_Frame(1.0, fos)])})
+`;
+    fs.writeFileSync(path.join(tmpDir, 'odbAccess.py'), stubPy, 'utf8');
+    const pyBin = fs.existsSync('.venv/bin/python')
+      ? path.resolve('.venv/bin/python')
+      : fs.existsSync('.venv/Scripts/python.exe')
+        ? path.resolve('.venv/Scripts/python.exe')
+        : process.platform === 'win32'
+          ? 'python'
+          : 'python3';
+    execFileSync(pyBin, [path.join(tmpDir, 'odb_to_vtu.py'), path.join(tmpDir, 'model.odb'), tmpDir], {
+      env: { ...process.env, PYTHONPATH: tmpDir },
+      stdio: 'pipe',
+    });
+
+    const pvdPath = path.join(tmpDir, 'model.pvd');
+    assert.ok(fs.existsSync(pvdPath));
+    const pvdEntries = parsePvdEntries(fs.readFileSync(pvdPath, 'utf8'));
+    assert.equal(pvdEntries.length, 1);
+    const vtuFullPath = path.join(tmpDir, pvdEntries[0].file);
+    const vtuBytes = fs.readFileSync(vtuFullPath);
+    const parsedVtu = parseVtkFileBuffer(new Uint8Array(vtuBytes), vtuFullPath);
+    assert.equal(parsedVtu.timesteps[0].numVolumeCells, 2); // C3D8 + collapsed pyramid
+    const vm = parsedVtu.timesteps[0].fields.find((f) => f.name === 'S_VonMises');
+    assert.ok(vm && Math.max(...Array.from(vm.data)) > 99.9);
+    assert.ok(parsedVtu.timesteps[0].fields.some((f) => f.name === 'EN&quot;A&amp;B' || f.name === 'EN"A&B'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

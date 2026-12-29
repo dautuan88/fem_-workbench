@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "publisher": "dautuan88",
   "author": {
     "name": "dautuan88",
@@ -124,6 +124,15 @@
           },
           {
             "filenamePattern": "*.cdb"
+          },
+          {
+            "filenamePattern": "*.odb"
+          },
+          {
+            "filenamePattern": "*.rst"
+          },
+          {
+            "filenamePattern": "*.rth"
           }
         ],
         "priority": "default"
@@ -140,22 +149,13 @@
       },
       {
         "viewType": "femWorkbench.npzViewer",
-        "displayName": "FEM 3D Viewer (NPZ / CAD / Vendor Diag)",
+        "displayName": "FEM 3D Viewer (NPZ / CAD)",
         "selector": [
           {
             "filenamePattern": "*.npz"
           },
           {
             "filenamePattern": "*.geo"
-          },
-          {
-            "filenamePattern": "*.odb"
-          },
-          {
-            "filenamePattern": "*.rst"
-          },
-          {
-            "filenamePattern": "*.rth"
           }
         ],
         "priority": "option"
@@ -282,6 +282,12 @@
         "icon": "$(export)"
       },
       {
+        "command": "femWorkbench.exportOdbToVtuScript",
+        "title": "Export Standalone Abaqus .odb → .vtu Converter Script",
+        "category": "FEM Workbench",
+        "icon": "$(file-code)"
+      },
+      {
         "command": "femWorkbench.inspectNpz",
         "title": "Inspect NPZ Structure",
         "category": "FEM Workbench",
@@ -406,6 +412,11 @@
           "command": "femWorkbench.openMessConvergence",
           "when": "resourceExtname == .mess",
           "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.exportOdbToVtuScript",
+          "when": "resourceExtname == .odb",
+          "group": "navigation"
         }
       ],
       "editor/title": [
@@ -432,6 +443,11 @@
         {
           "command": "femWorkbench.openMessConvergence",
           "when": "resourceExtname == .mess",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.exportOdbToVtuScript",
+          "when": "resourceExtname == .odb",
           "group": "navigation"
         }
       ],

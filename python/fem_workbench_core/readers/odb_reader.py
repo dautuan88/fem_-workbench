@@ -373,19 +373,27 @@ def read_abaqus_odb(path: str | Path, include_volume: bool = True) -> FemDataset
     if not abaqus_exe and not ssh_host:
         info = inspect_proprietary_result(p)
         comp = info.get("companionFiles") or []
+        skipped: list[str] = []
         if comp:
             from ..converters import load_fem_dataset
 
-            cand = Path(comp[0]["path"])
-            ds = load_fem_dataset(cand, include_volume=include_volume)
-            ds.warnings.insert(
-                0,
-                f"Abaqus solver unavailable — loaded companion open file '{cand.name}' instead of '{p.name}'.",
-            )
-            return ds
+            for item in comp:
+                cand = Path(item["path"])
+                try:
+                    ds = load_fem_dataset(cand, include_volume=include_volume)
+                    ds.warnings.insert(
+                        0,
+                        f"Abaqus solver unavailable — loaded companion open file '{cand.name}' instead of '{p.name}'.",
+                    )
+                    if skipped:
+                        ds.warnings.append(f"Skipped unreadable companion(s): {'; '.join(skipped)}")
+                    return ds
+                except Exception as exc:
+                    skipped.append(f"{cand.name}: {exc}")
 
+        skip_note = f" Skipped companions: {'; '.join(skipped)}." if skipped else ""
         raise ProprietaryFormatError(
-            f"[SIMULIA Abaqus .odb] Cannot visualize offline without 'abaqus' installed or femWorkbench.abaqusSshHost configured: {info['guidance']}"
+            f"[SIMULIA Abaqus .odb] Cannot visualize offline without 'abaqus' installed or femWorkbench.abaqusSshHost configured: {info['guidance']}{skip_note}"
         )
 
     with tempfile.TemporaryDirectory(prefix="fwb_odb_") as tmpdir:

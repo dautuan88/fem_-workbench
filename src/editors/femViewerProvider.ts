@@ -982,21 +982,48 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         return res.bytes;
       }
 
-      // Solution 1 automatic Zero-Python fallback: if Abaqus solver is absent or Python disabled, open companion .fil/.frd/.vtu/.pvd/.rmed/.inp directly
-      if (diag.companionAutoOpen) {
-        const subMsg = `Abaqus solver unavailable — loaded companion open file '${diag.companionAutoOpen.name}' instead of '${path.basename(uri.fsPath)}'.`;
-        await this.postMsg(panel, {
-          type: 'status',
-          message: subMsg,
-          cancellable: true,
-        });
-        void vscode.window.showInformationMessage(`FEM Workbench: ${subMsg}`);
-        return this.buildFwbPayload(vscode.Uri.file(diag.companionAutoOpen.path), panel, token);
+      // Solution 1 automatic Zero-Python fallback: try companion open files in priority order (.fil -> .frd -> .vtu -> .pvd -> .rmed -> .inp),
+      // skipping unreadable/binary companions (e.g. default binary Abaqus .fil) cleanly.
+      const skippedReasons: string[] = [];
+      for (const comp of diag.companions) {
+        if (token?.isCancellationRequested) break;
+        try {
+          const subMsg = `Abaqus/vendor solver unavailable — loading companion open file '${comp.name}' instead of '${path.basename(uri.fsPath)}'.`;
+          await this.postMsg(panel, {
+            type: 'status',
+            message: subMsg,
+            cancellable: true,
+          });
+          const payload = await this.buildFwbPayload(vscode.Uri.file(comp.path), panel, token);
+          void vscode.window.showInformationMessage(`FEM Workbench: ${subMsg}`);
+          return payload;
+        } catch (compErr) {
+          if (token?.isCancellationRequested) throw compErr;
+          skippedReasons.push(`${comp.name}: ${compErr instanceof Error ? compErr.message : String(compErr)}`);
+        }
       }
 
+      if (ext === '.odb') {
+        void vscode.window
+          .showWarningMessage(
+            `Cannot decode '${path.basename(uri.fsPath)}' without Abaqus installed.`,
+            'Export odb_to_vtu.py Converter',
+            'Configure Remote SSH Abaqus'
+          )
+          .then((action) => {
+            if (action === 'Export odb_to_vtu.py Converter') {
+              void vscode.commands.executeCommand('femWorkbench.exportOdbToVtuScript', uri);
+            } else if (action === 'Configure Remote SSH Abaqus') {
+              void vscode.commands.executeCommand('workbench.action.openSettings', 'femWorkbench.abaqusSshHost');
+            }
+          });
+      }
+
+      const skipNote = skippedReasons.length > 0 ? ` (Skipped companions: ${skippedReasons.join('; ')})` : '';
       throw new Error(
-        diag.errorMessage ||
-          `[${ext}] Vendor runtime disabled in ${operatingMode === 'visualizer-only' ? 'visualizer-only' : 'typescript-only'} mode.`
+        (diag.errorMessage ||
+          `[${ext}] Vendor runtime disabled in ${operatingMode === 'visualizer-only' ? 'visualizer-only' : 'typescript-only'} mode.`) +
+          skipNote
       );
     }
 
