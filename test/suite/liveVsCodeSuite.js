@@ -679,19 +679,54 @@ exports.run = async () => {
   const sbWidthAfter = await vtuCdp.evalJs(`document.getElementById('sidebar').getBoundingClientRect().width`);
   assert.ok(sbWidthAfter >= sbWidthBefore + 15, `Expected sidebar-resizer drag to widen sidebar (${sbWidthBefore} -> ${sbWidthAfter})`);
 
-  // Click real PNG export dropdown items + Bookmark + CSV exports via VS Code simpleDialog
+  // Click real PNG export dropdown items (1x, 2x Report, 4x Ultra-HD, Transparent, Technical Report CSV) + Bookmark + CSV exports via VS Code simpleDialog
   await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-shot-1x')?.click();`);
   await acceptSimpleDialog(wbCdp);
   await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-shot-report')?.click();`);
   await acceptSimpleDialog(wbCdp);
+  await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-shot-4x')?.click();`);
+  await acceptSimpleDialog(wbCdp);
   await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-shot-alpha')?.click();`);
+  await acceptSimpleDialog(wbCdp);
+  await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-export-report-csv')?.click();`);
   await acceptSimpleDialog(wbCdp);
   await vtuCdp.evalJs(`document.getElementById('btn-save-view')?.click();`);
   await acceptSimpleDialog(wbCdp);
-  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'cantilever_beam_1x.png')), 5000), true, 'Expected live btn-shot-1x PNG on disk');
-  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'cantilever_beam_report_2x.png')), 5000), true, 'Expected live btn-shot-report PNG on disk');
-  assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'cantilever_beam_transparent_2x.png')), 5000), true, 'Expected live btn-shot-alpha PNG on disk');
+  const png1xPath = path.join(WS_DIR, 'cantilever_beam_1x.png');
+  const png2xPath = path.join(WS_DIR, 'cantilever_beam_report_2x.png');
+  const png4xPath = path.join(WS_DIR, 'cantilever_beam_report_4x.png');
+  const pngAlphaPath = path.join(WS_DIR, 'cantilever_beam_transparent_2x.png');
+  const reportCsvPath = path.join(WS_DIR, 'cantilever_beam_technical_report.csv');
+  assert.equal(await waitUntil(() => fs.existsSync(png1xPath), 5000), true, 'Expected live btn-shot-1x PNG on disk');
+  assert.equal(await waitUntil(() => fs.existsSync(png2xPath), 5000), true, 'Expected live btn-shot-report PNG on disk');
+  assert.equal(await waitUntil(() => fs.existsSync(png4xPath), 8000), true, 'Expected live btn-shot-4x PNG on disk');
+  assert.equal(await waitUntil(() => fs.existsSync(pngAlphaPath), 5000), true, 'Expected live btn-shot-alpha PNG on disk');
+  assert.equal(await waitUntil(() => fs.existsSync(reportCsvPath), 5000), true, 'Expected live btn-export-report-csv on disk');
   assert.equal(await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'cantilever_beam.vtu.fwb-view.json')), 5000), true, 'Expected live btn-save-view JSON on disk');
+
+  // Verify real PNG IHDR dimensions prove native 4x high-DPI rendering (> 1x width & height, <= 4096px)
+  const readPngDims = (p) => {
+    const b = fs.readFileSync(p);
+    assert.equal(b.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', `Invalid PNG signature in ${path.basename(p)}`);
+    return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), bytes: b.length };
+  };
+  const dims1x = readPngDims(png1xPath);
+  const dims4x = readPngDims(png4xPath);
+  assert.ok(
+    dims4x.w > dims1x.w && dims4x.h > dims1x.h && dims4x.w <= 4096 && dims4x.h <= 4096,
+    `Expected 4x Ultra-HD PNG (${dims4x.w}x${dims4x.h}) to be strictly larger than 1x (${dims1x.w}x${dims1x.h}) and <= 4096px`
+  );
+  const reportCsvText = fs.readFileSync(reportCsvPath, 'utf8');
+  assert.ok(
+    reportCsvText.includes('Section,Key,Value') &&
+      reportCsvText.includes('Metadata,File,cantilever_beam.vtu') &&
+      reportCsvText.includes('ElementTypes,VTK_HEXAHEDRON,256') &&
+      reportCsvText.includes('Field,Association,Provenance,Components,Min,Max,MagMin,MagMax,Mean,StdDev,P95') &&
+      reportCsvText.includes('DEPL'),
+    `Unexpected live Technical Report CSV content: ${reportCsvText.slice(0, 400)}`
+  );
+  vtuRes.shot4xDims = { dims1x, dims4x };
+  vtuRes.reportCsvLines = reportCsvText.trim().split(/\r?\n/).length;
 
   await vtuCdp.evalJs(`document.getElementById('btn-plot-line')?.click(); const ax = document.getElementById('sel-plot-axis'); ax.value = 'x'; ax.dispatchEvent(new Event('change')); document.getElementById('btn-export-csv')?.click();`);
   await acceptSimpleDialog(wbCdp);
@@ -1347,6 +1382,51 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.ok(genScriptText.includes('from odbAccess import openOdb') && genScriptText.includes('_xml_attr'));
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
+    // 7) Live setting toggle: femWorkbench.subdivideQuadraticElements (C3D10/TET10 curved tetrahedron: 4 surf -> 16 surf)
+    const tet10Path = path.join(fDir, 'live_curved_tet10.inp');
+    fs.writeFileSync(
+      tet10Path,
+      [
+        '*NODE',
+        '1, 0.0, 0.0, 0.0',
+        '2, 1.0, 0.0, 0.0',
+        '3, 0.0, 1.0, 0.0',
+        '4, 0.0, 0.0, 1.0',
+        '5, 0.5, -0.1, 0.0',
+        '6, 0.55, 0.55, 0.0',
+        '7, -0.1, 0.5, 0.0',
+        '8, 0.0, 0.0, 0.5',
+        '9, 0.55, 0.0, 0.55',
+        '10, 0.0, 0.55, 0.55',
+        '*ELEMENT, TYPE=C3D10',
+        '1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10',
+      ].join('\n'),
+      'utf8'
+    );
+    const cfgSub = vscode.workspace.getConfiguration('femWorkbench');
+    const prevSub = cfgSub.get('subdivideQuadraticElements', false);
+    const prevBackendSub = cfgSub.get('backendMode', 'auto');
+    let tet10LinearStats = '';
+    let tet10SubTsStats = '';
+    let tet10SubPyStats = '';
+    try {
+      await cfgSub.update('subdivideQuadraticElements', false, vscode.ConfigurationTarget.Global);
+      await cfgSub.update('backendMode', 'typescript-only', vscode.ConfigurationTarget.Global);
+      tet10LinearStats = await openAndCheck(tet10Path, 'live_curved_tet10.inp', '4 surf · 1 vol');
+
+      await cfgSub.update('subdivideQuadraticElements', true, vscode.ConfigurationTarget.Global);
+      tet10SubTsStats = await openAndCheck(tet10Path, 'live_curved_tet10.inp', '16 surf · 1 vol');
+
+      if (hasNumpy) {
+        await cfgSub.update('backendMode', 'python-preferred', vscode.ConfigurationTarget.Global);
+        tet10SubPyStats = await openAndCheck(tet10Path, 'live_curved_tet10.inp', '16 surf · 1 vol');
+      }
+    } finally {
+      await cfgSub.update('subdivideQuadraticElements', prevSub ? true : undefined, vscode.ConfigurationTarget.Global);
+      await cfgSub.update('backendMode', prevBackendSub === 'auto' ? undefined : prevBackendSub, vscode.ConfigurationTarget.Global);
+    }
+    console.log('[kaizen-stage] 8b8. subdivideQuadraticElements ok:', { tet10LinearStats, tet10SubTsStats, tet10SubPyStats });
+
     summary.stages.v026AllFormatsLive = {
       filStats,
       frdStats,
@@ -1356,8 +1436,9 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       vtkStats,
       odbFallbackStats,
       exportOdbToVtuScriptOk: true,
+      subdivideQuadraticLive: { tet10LinearStats, tet10SubTsStats, tet10SubPyStats },
     };
-    console.log('[kaizen-stage] 8b. v0.2.6 all-formats live coverage done');
+    console.log('[kaizen-stage] 8b. v0.2.6+v0.2.8 all-formats & feature live coverage done');
   }
 
   // 9. Remaining Untested VS Code Commands
