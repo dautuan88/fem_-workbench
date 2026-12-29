@@ -331,6 +331,8 @@ exports.run = async () => {
     'femWorkbench.openMessConvergence',
     'femWorkbench.generateStudy',
     'femWorkbench.convertToVtu',
+    'femWorkbench.exportOdbToVtuScript',
+    'femWorkbench.compareMultiCaseCsv',
     'femWorkbench.inspectNpz',
     'femWorkbench.createProjectManifest',
     'femWorkbench.refreshExplorer',
@@ -1427,6 +1429,28 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.equal(fs.existsSync(genScriptPath), true, 'Expected exportOdbToVtuScript to create odb_to_vtu.py');
     const genScriptText = fs.readFileSync(genScriptPath, 'utf8');
     assert.ok(genScriptText.includes('from odbAccess import openOdb') && genScriptText.includes('_xml_attr'));
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+    // 6b) Live command: femWorkbench.compareMultiCaseCsv (multi-case parametric summary CSV)
+    const multiCmdPromise = vscode.commands.executeCommand(
+      'femWorkbench.compareMultiCaseCsv',
+      vscode.Uri.file(path.join(WS_DIR, 'cantilever_beam.vtu')),
+      [
+        vscode.Uri.file(path.join(WS_DIR, 'cantilever_beam.vtu')),
+        vscode.Uri.file(path.join(WS_DIR, 'pressure_vessel.vtp')),
+      ]
+    );
+    await acceptSimpleDialog(wbCdp);
+    await multiCmdPromise;
+    const multiCsvPath = path.join(WS_DIR, 'fem_multi_case_summary.csv');
+    assert.equal(fs.existsSync(multiCsvPath), true, 'Expected compareMultiCaseCsv to write fem_multi_case_summary.csv');
+    const multiCsvText = fs.readFileSync(multiCsvPath, 'utf8');
+    assert.ok(
+      multiCsvText.includes('CaseFile,Format,Points,SurfaceCells,VolumeCells,Timesteps,MaxDispMag,MaxVonMises,MaxPrincipal_S1,MinPrincipal_S3,MaxTriaxiality,FieldsCount,Status') &&
+        /cantilever_beam\.vtu,vtu,290,288,256,1,[^,]+,[^,]+,[^,]+,[^,]+,[^,]+,\d+,OK/.test(multiCsvText) &&
+        /pressure_vessel\.vtp,vtp,544,512,0,1,.*,OK/.test(multiCsvText),
+      `Unexpected Multi-Case Summary CSV: ${multiCsvText.slice(0, 500)}`
+    );
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
     // 7) Live setting toggle: femWorkbench.subdivideQuadraticElements (C3D10/TET10 curved tetrahedron: 4 surf -> 16 surf)

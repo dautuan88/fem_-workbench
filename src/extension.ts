@@ -4,9 +4,15 @@ import * as vscode from 'vscode';
 import { PythonBridge } from './backend/pythonBridge.js';
 import { ExportFormEditorProvider } from './editors/exportFormEditor.js';
 import { FemViewerProvider } from './editors/femViewerProvider.js';
+import { decodeFwbAny } from './parsers/fwbCodec.js';
 import { CodeAsterRunner } from './solvers/codeAsterRunner.js';
 import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
 import { EnvironmentOnboardingManager } from './solvers/environmentOnboarding.js';
+import {
+  buildMultiCaseSummaryCsv,
+  MultiCaseSummaryRow,
+  summarizeNormalizedCase,
+} from './solvers/multiCaseSummary.js';
 import { isFemPythonSource, isFenicsxPythonSource, isGmshPythonSource } from './solvers/onboardingHelpers.js';
 import { FenicsxRunner } from './solvers/fenicsxRunner.js';
 import { buildStandaloneOdbToVtuScript } from './solvers/odbToVtuTemplate.js';
@@ -402,7 +408,114 @@ export function activate(context: vscode.ExtensionContext): void {
       explorer.refresh();
       const doc = await vscode.workspace.openTextDocument(target);
       await vscode.window.showTextDocument(doc);
-    })
+    }),
+
+    vscode.commands.registerCommand(
+      'femWorkbench.compareMultiCaseCsv',
+      async (primaryArg?: unknown, multiArg?: unknown) => {
+        let targetUris: vscode.Uri[] = [];
+        if (Array.isArray(multiArg)) {
+          targetUris = multiArg.filter((u): u is vscode.Uri => u instanceof vscode.Uri);
+        }
+        if (targetUris.length === 0) {
+          const picked = await vscode.window.showOpenDialog({
+            canSelectMany: true,
+            defaultUri: primaryArg instanceof vscode.Uri ? vscode.Uri.file(path.dirname(primaryArg.fsPath)) : undefined,
+            filters: {
+              'FEM Meshes & Results': [
+                'rmed',
+                'med',
+                'vtu',
+                'pvtu',
+                'vtp',
+                'vtk',
+                'pvd',
+                'fil',
+                'frd',
+                'inp',
+                'msh',
+                'cdb',
+                'xdmf',
+                'xmf',
+              ],
+            },
+            title: 'Select FEM Case Files to Compare (Multi-Case Summary CSV)',
+          });
+          if (!picked || picked.length === 0) return;
+          targetUris = picked;
+        }
+
+        const rows: MultiCaseSummaryRow[] = [];
+        await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: `FEM Workbench: Summarizing ${targetUris.length} FEM cases...`,
+            cancellable: true,
+          },
+          async (progress, token) => {
+            for (let i = 0; i < targetUris.length; i++) {
+              if (token.isCancellationRequested) break;
+              const uri = targetUris[i];
+              const name = path.basename(uri.fsPath);
+              const ext = path.extname(uri.fsPath).toLowerCase();
+              progress.report({ message: `${i + 1}/${targetUris.length}: ${name}` });
+              try {
+                // Reuse the unified FemViewerProvider loader (physics-based routing, manifest sizing,
+                // MAX_ZERO_PYTHON_HARD_MB guard, Abaqus .inp+.dat/*INCLUDE, and full Zero-Python fallback).
+                const fwbBytes = await viewerProvider.loadDatasetPayloadHeadless(uri, token);
+                const decoded = await decodeFwbAny(fwbBytes);
+                const ts = decoded.header.timesteps[decoded.header.timesteps.length - 1];
+                if (!ts) {
+                  throw new Error('No timesteps in decoded dataset');
+                }
+                rows.push(
+                  summarizeNormalizedCase(name, decoded.header.format, decoded.header.timesteps.length, {
+                    numPoints: ts.numPoints,
+                    numSurfaceCells: ts.numSurfaceCells,
+                    numVolumeCells: ts.numVolumeCells,
+                    fields: ts.fields.map((f) => ({
+                      name: f.name,
+                      numComponents: f.numComponents,
+                      componentNames: f.componentNames,
+                      data: decoded.sliceFloat32(f.buffer),
+                    })),
+                  })
+                );
+              } catch (err: unknown) {
+                rows.push({
+                  caseFile: name,
+                  format: ext.replace(/^\./, '') || 'unknown',
+                  points: 0,
+                  surfaceCells: 0,
+                  volumeCells: 0,
+                  timesteps: 0,
+                  maxDispMag: null,
+                  maxVonMises: null,
+                  maxPrincipalS1: null,
+                  minPrincipalS3: null,
+                  maxTriaxiality: null,
+                  fieldsCount: 0,
+                  status: `Error: ${err instanceof Error ? err.message : String(err)}`,
+                });
+              }
+            }
+          }
+        );
+
+        if (rows.length === 0) return;
+        const csv = buildMultiCaseSummaryCsv(rows);
+        const defaultOut = path.join(path.dirname(targetUris[0].fsPath), 'fem_multi_case_summary.csv');
+        const saveUri = await vscode.window.showSaveDialog({
+          defaultUri: vscode.Uri.file(defaultOut),
+          filters: { 'CSV Summary Table': ['csv'] },
+          title: 'Save Multi-Case FEM Summary CSV',
+        });
+        if (!saveUri) return;
+        await fs.writeFile(saveUri.fsPath, csv, 'utf8');
+        const doc = await vscode.workspace.openTextDocument(saveUri);
+        await vscode.window.showTextDocument(doc, { preview: false });
+      }
+    )
   );
 }
 

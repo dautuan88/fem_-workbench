@@ -16,9 +16,7 @@
 
 ![FEM Workbench Interactive Live Demo Inside VS Code](media/demo.gif)
 
-[![Watch Full HD Demo Video (MP4)](media/screenshots/video_poster.png)](https://github.com/dautuan88/fem_-workbench/raw/main/media/demo.mp4)
-
-*(Click the preview card above to open the **Full HD MP4 Demo Video** cleanly in your browser — covering 3D VTU warp/Von Mises/Plot Over Line/Solid Slice, SpreadSheet Top-25 Table, Gmsh 3D Studio CAD inspection & refinement, Code_Aster `.export` Form + `.comm` validation, and Abaqus `.inp` boundary condition checks directly inside VS Code.)*
+*(Interactive preview covering 3D VTU warp, Von Mises / Principal Stresses / Triaxiality, ASME VIII Div.2 Stress Linearization, Smooth Order-2, 4x Ultra-HD PNG & WebM Video export, Multi-Case Summary CSV, Gmsh 3D Studio CAD inspection & refinement, Code_Aster `.export` Form + `.comm` validation, and Abaqus `.inp`/`.dat`/`.fil` checks directly inside VS Code.)*
 
 ---
 
@@ -97,7 +95,23 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 - **3D Vector Glyphs**: Oriented and magnitude-scaled 3D arrow glyphs via `vtkArrowSource` + `vtkGlyph3DMapper` with stride subsampling.
 - **Scalar Threshold & MED Group Isolation**: Isolate elements/regions within `[min, max]` scalar bounds or click Code_Aster **MED / RMED Family Groups** directly.
 - **Calculator**: Safe CSP-compliant formula engine (`mag(DEPL) * 1000`, `DEPL_DX + coordsX`, `sqrt(...)`) to create derived fields live in the viewer.
-- **Plot Over Line, Over Time & SpreadSheet Table**: Interactive SVG line profiles (`X`/`Y`/`Z`, Pick `A → B`) and **Point Over Time** charts with CSV export, **Top-25 Extreme Nodes/Cells Table**, **Split Compare (A/B + Diff B−A)**, **Modal `~sin(ωt)` Animation**, **Element Shrink**, **Free Boundary Edges / Watertight** check, **Orbit LOD** for large meshes, and 2x PNG report capture.
+- **Principal Stresses ($\sigma_1, \sigma_2, \sigma_3$), Hydrostatic ($\sigma_m$) & Triaxiality ($\eta$)**: Closed-form 3×3 symmetric stress tensor invariants directly in the Component selector for 4/6/9-component stress fields (auto-detecting Voigt, Code_Aster, and VTK orderings).
+- **Smooth Order-2 Curved Surface Subdivision**: One-click **Smooth Order-2** toggle subdividing exterior faces of 2nd-order curved elements (`TRIA6`, `QUAD8`, `QUAD9`, `TET10/C3D10`, `HEX20/C3D20`, `WEDGE15/PE15`, `PYRAMID13`, `HEX27`) using their existing mid-edge/face nodes with zero new vertices.
+- **ASME VIII Div.2 Stress Linearization (SCL), Plot Over Line & Multi-Case Summary CSV**: Interactive SVG line profiles (`X`/`Y`/`Z`, Pick `A → B`) with **ASME SCL** Membrane ($P_m$), Bending ($P_b$), $\max|P_m + P_b|$, and Peak ($F_A, F_B$) overlay + CSV export, **Point Over Time** charts, **Top-25 Extreme Nodes/Cells Table**, **Split Compare (A/B + Diff B−A)**, **Multi-Case Parametric Summary CSV** (select multiple `.rmed`/`.vtu`/`.fil`/`.frd` files in Explorer to compare `MaxDispMag`, `MaxVonMises`, `MaxPrincipal_S1`, `MinPrincipal_S3`, `MaxTriaxiality`), **Modal `~sin(ωt)` Animation**, **4x Ultra-HD Report PNG**, **Technical Report CSV**, and **Zero-Dependency WebM Video Recording**.
+
+### Physics-Based Backend Priority (`Zero-Python` vs `Python`)
+
+At the default setting (`femWorkbench.backendMode = "auto"`), FEM Workbench automatically picks the fastest, safest engine using a non-blocking background capability probe:
+
+| File Group | Condition | Primary Engine (`auto`) | Automatic Fallback |
+|---|---|---|---|
+| **`.vtu`, `.vtp`, `.vtk`, `.pvtu`** | Effective size `≤ 32 MB` | **Zero-Python (TS)** | — |
+| **`.pvd` (Transient)** | Step 0 `≤ 32 MB` | **Zero-Python (TS Lazy)** | Python (if step 0 `> 32 MB`) |
+| **`.med`, `.rmed`, `.xdmf/.xmf` (HDF5)** | Effective size incl. `.h5` `> 8 MB` (`> 2 MB` warm) & `h5py` ready | **Python (`h5py` + `numpy`)** | Zero-Python (`h5wasm`) |
+| **`.med`, `.rmed`, `.xdmf/.xmf` (HDF5)** | `≤ 8 MB` or no Python | **Zero-Python (`h5wasm`)** | — |
+| **`.inp`, `.dat`, `.fil`, `.frd`, `.cdb`, `.msh` (ASCII)** | `> 16 MB` & `numpy` ready | **Python** | Zero-Python (TS) |
+| **`.geo`, `.step`, `.iges`, `.py`, `.npz`, `.bp`, Solvers, `Volume Slice`** | Always | **Python / Solver** | Guided setup diagnostic |
+| **`.odb`, `.rst`, `.rth`** | Local/SSH Abaqus or `ansys-dpf-core` available | **Python / Vendor Bridge** | Companion `.fil`/`.frd`/`.inp`+`.dat` (Zero-Python) + `odb_to_vtu.py` |
 
 ### Code_Aster & FEniCSx Workbench (Clean-Room MIT)
 - **`.export` Form Editor**: Bi-directional graphical editor for Code_Aster `.export` studies (parameters `P` + file/unit table `F`, file browser, duplicate logical unit & missing-input validation, one-click Run & Validate).
@@ -136,11 +150,9 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 
 ## Quick Start
 
-### 1. Run Locally in Extension Development Host
+### 1. Build Locally from Source
 
 ```bash
-git clone https://github.com/dautuan88/fem_-workbench.git
-cd fem_-workbench
 npm install
 npm run check-types
 npm run build
@@ -241,23 +253,10 @@ python3 scripts/benchmark_large_mesh.py --all
 - **Gmsh `5.0.0`**: Verified live Python `gmsh` + `.geo` meshing, quality metrics (`Quality_SICN`), CAD topology overlays, and `.med` `ILC=0` + `/FAS` group parsing.
 
 ```bash
-# Package VSIX for local install or Marketplace release
+# Package VSIX for local install
 npm run build
 npx @vscode/vsce package
 ```
-
----
-
-## Publishing to GitHub & VS Code Marketplace
-
-1. Update `publisher` in `package.json` to match your Marketplace Publisher ID (`repository.url` is already configured for `git@github.com:dautuan88/fem_-workbench.git`).
-2. Push to a public GitHub repository:
-   ```bash
-   git remote add origin git@github.com:dautuan88/fem_-workbench.git
-   git branch -M main
-   git push -u origin main
-   ```
-3. Configure **Trusted Publishing (OIDC)** in the [Visual Studio Marketplace Publisher Portal](https://marketplace.visualstudio.com/manage) pointing to `.github/workflows/publish.yml`. When you publish a GitHub Release, `.github/workflows/publish.yml` automatically builds, tests, packages `.vsix`, attaches it to the release, and publishes via `vsce publish --oidc` without storing long-lived PATs.
 
 ---
 

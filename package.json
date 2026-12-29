@@ -2,11 +2,10 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & 3D VTK/VTU/VTP/MED/RMED/XDMF Viewer for Code_Aster and FEniCSx powered by vtk.js and WebAssembly HDF5 (Zero-Python capable).",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "publisher": "dautuan88",
   "author": {
-    "name": "dautuan88",
-    "url": "https://github.com/dautuan88"
+    "name": "FEM Workbench Contributors"
   },
   "license": "MIT",
   "icon": "media/icon.png",
@@ -17,10 +16,6 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/dautuan88/fem_-workbench.git"
-  },
-  "homepage": "https://github.com/dautuan88/fem_-workbench#readme",
-  "bugs": {
-    "url": "https://github.com/dautuan88/fem_-workbench/issues"
   },
   "keywords": [
     "fem",
@@ -291,6 +286,12 @@
         "icon": "$(file-code)"
       },
       {
+        "command": "femWorkbench.compareMultiCaseCsv",
+        "title": "Compare Selected FEM Cases (Summary CSV)",
+        "category": "FEM Workbench",
+        "icon": "$(table)"
+      },
+      {
         "command": "femWorkbench.inspectNpz",
         "title": "Inspect NPZ Structure",
         "category": "FEM Workbench",
@@ -332,8 +333,8 @@
           },
           {
             "id": "liveDemoTour",
-            "title": "2. Explore Filters, Glyphs & Synchronized Split Compare",
-            "description": "Chain ParaView-style filters cleanly: **Solid Marching-Tetrahedra Slice**, **3D Vector Glyphs**, **Min/Max Pins**, **Top-25 Extreme Table**, and **Split Compare (A/B + Diff B−A)**.\n[Watch Full HD Demo Video (MP4)](https://github.com/dautuan88/fem_-workbench/raw/main/media/demo.mp4)\n[Read Full Documentation](https://github.com/dautuan88/fem_-workbench#readme)",
+            "title": "2. Explore Filters, ASME SCL, Principal Stresses & WebM Video",
+            "description": "Chain ParaView-style filters cleanly: **Solid Marching-Tetrahedra Slice**, **Principal Stresses (σ1/σ2/σ3) & Triaxiality (η)**, **ASME VIII Div.2 Stress Linearization (Pm/Pb)**, **Smooth Order-2**, **4x Ultra-HD PNG / WebM Video**, **Multi-Case Summary CSV**, and **Split Compare (A/B + Diff B−A)**.\n[Compare Multiple FEM Cases (Summary CSV)](command:femWorkbench.compareMultiCaseCsv)\n[Open Setup, Docker & Remote SSH Guide](command:femWorkbench.openSetupGuide)",
             "media": {
               "image": "media/demo.gif",
               "altText": "Animated walkthrough of FEM Workbench postprocessing, Gmsh Studio, and Split Compare inside VS Code"
@@ -420,6 +421,11 @@
           "command": "femWorkbench.exportOdbToVtuScript",
           "when": "resourceExtname == .odb",
           "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.compareMultiCaseCsv",
+          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|inp|fil|frd|cdb)$/i",
+          "group": "navigation"
         }
       ],
       "editor/title": [
@@ -451,6 +457,11 @@
         {
           "command": "femWorkbench.exportOdbToVtuScript",
           "when": "resourceExtname == .odb",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.compareMultiCaseCsv",
+          "when": "resourceExtname =~ /\\.(vtu|pvtu|vtp|vtk|pvd|med|rmed|xdmf|xmf|msh|inp|fil|frd|cdb)$/i",
           "group": "navigation"
         }
       ],

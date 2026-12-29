@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.11] - 2026-12-29
+
+### Added (Multi-Case FEM Summary CSV + Updated Marketplace Guide)
+- **Multi-Case Parametric Summary Table (`femWorkbench.compareMultiCaseCsv`, `src/solvers/multiCaseSummary.ts`)**:
+  - Right-click multiple `.rmed`, `.med`, `.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, `.fil`, `.frd`, `.inp`, `.msh`, `.cdb`, or `.xdmf` files in VS Code Explorer (or pick them from Command Palette) to export a single RFC-4180 CSV comparing `Points`, `SurfaceCells`, `VolumeCells`, `Timesteps`, `MaxDispMag`, `MaxVonMises`, `MaxPrincipal_S1`, `MinPrincipal_S3`, and `MaxTriaxiality` across design cases.
+- **Marketplace Presentation & Walkthrough Refresh (`README.md`, `package.json`, `src/solvers/onboardingHelpers.ts`)**:
+  - Documented `ASME VIII Div.2 SCL`, `Principal Stresses (σ1/σ2/σ3) & Triaxiality (η)`, `Smooth Order-2`, `4x Ultra-HD PNG & WebM Video`, `Multi-Case Summary CSV`, and the physics-based `Zero-Python vs Python` backend routing priority table.
+  - Removed personal GitHub account URLs from the VS Code Marketplace introduction, built-in Walkthrough, and Setup Guide.
+
 ## [0.2.10] - 2026-12-29
 
 ### Improved (Physics-Based Backend Routing, Manifest Effective Sizing & Zero-Python Full Fallback)

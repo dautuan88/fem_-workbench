@@ -609,7 +609,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     );
   }
 
-  private postMsg(panel: vscode.WebviewPanel, msg: HostToWebviewMessage): Thenable<boolean> {
+  private postMsg(panel: vscode.WebviewPanel | undefined, msg: HostToWebviewMessage): Thenable<boolean> {
+    if (!panel) return Promise.resolve(false);
     return panel.webview.postMessage(msg);
   }
 
@@ -1037,9 +1038,16 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     return baseSizeMB;
   }
 
+  public async loadDatasetPayloadHeadless(
+    uri: vscode.Uri,
+    token?: vscode.CancellationToken
+  ): Promise<Uint8Array> {
+    return this.buildFwbPayload(uri, undefined, token);
+  }
+
   private async buildFwbPayload(
     uri: vscode.Uri,
-    panel: vscode.WebviewPanel,
+    panel: vscode.WebviewPanel | undefined,
     token?: vscode.CancellationToken
   ): Promise<Uint8Array> {
     const ext = path.extname(uri.fsPath).toLowerCase();
@@ -1397,10 +1405,36 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         }
       }
 
-      const panelState = FemViewerProvider.allPanels.get(panel);
+      const panelState = panel ? FemViewerProvider.allPanels.get(panel) : undefined;
       if (panelState) {
         panelState.lazyPvdSteps = undefined;
         panelState.lazyPvdStepCache = undefined;
+      }
+
+      // Headless summary mode: load only the final timestep directly instead of all N steps
+      if (!panel) {
+        const lastSpec = groupedSteps[groupedSteps.length - 1];
+        const warnings: string[] = [];
+        const pvdGroupsBox: FwbGroupMeta[][] = [];
+        const lastStep = await this.loadSinglePvdGroup(
+          uri,
+          lastSpec.timeValue,
+          lastSpec.files,
+          lastSpec.index,
+          warnings,
+          pvdGroupsBox
+        );
+        if (!lastStep) {
+          throw new Error(`Failed to load final step in ${path.basename(uri.fsPath)}.`);
+        }
+        return encodeFwb1({
+          sourcePath: uri.fsPath,
+          format: 'pvd',
+          solverHint: 'fenicsx',
+          groups: pvdGroupsBox[0],
+          warnings,
+          timesteps: [lastStep],
+        });
       }
 
       // Stream step 0 immediately and lazily fetch steps 1..N-1 on demand when >2 timesteps exist

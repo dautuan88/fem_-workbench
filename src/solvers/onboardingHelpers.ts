@@ -460,7 +460,6 @@ export function formatSetupGuideMarkdown(
     '- **Remote SSH (Recommended for Windows/macOS users)**: Install VS Code **Remote - SSH**, connect to your Ubuntu compute server where `run_aster` / `Salome-Meca` / `dolfinx` is installed, and open the study folder remotely. Geometry/solver execution runs on Linux while 3D WebGL renders locally.',
     '- **Custom Runner / Docker Script**: Point setting **`femWorkbench.codeAster.runner`** to your `run_aster`, `as_run`, `cave`, or container wrapper script (e.g. a local script invoking `docker run --rm ... local/code-aster:latest run_aster "$1"`).',
     '- **Interactive Quick Start Walkthrough**: Run Command Palette -> **FEM Workbench: Open Quick Start Walkthrough (English)** (`femWorkbench.openWalkthrough`) for step-by-step illustrated examples.',
-    '- **Video Demo & Full User Guide**: https://github.com/dautuan88/fem_-workbench#readme',
     '- **Official Code_Aster / Salome-Meca portal**: https://code-aster.org/',
     '- **Official Gmsh site**: https://gmsh.info/',
     '',

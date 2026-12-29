@@ -25,6 +25,10 @@ import { decodeMedNames, parseMedRmedBuffer } from '../src/parsers/medParser.js'
 import { parseGmshMshBuffer } from '../src/parsers/mshParser.js';
 import { buildProprietaryOfflineError } from '../src/parsers/proprietaryHandler.js';
 import { buildStandaloneOdbToVtuScript } from '../src/solvers/odbToVtuTemplate.js';
+import {
+  buildMultiCaseSummaryCsv,
+  summarizeParsedDatasetForCase,
+} from '../src/solvers/multiCaseSummary.js';
 import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
 import { parseXdmfBuffer } from '../src/parsers/xdmfParser.js';
 import {
@@ -2391,4 +2395,99 @@ test('v0.2.10 Physics-based backend routing priority, manifest thresholds, and f
   const gmshPy = selectViewerBackend({ ...base, ext: '.py', effectiveSizeMB: 0.01 });
   assert.equal(gmshPy.backend, 'python');
   assert.equal(gmshPy.allowZeroPythonFallback, false);
+});
+
+test('v0.2.11 Multi-Case Parametric Summary CSV (displacement, Von Mises, principals, triaxiality, injection guard)', () => {
+  const row1 = summarizeParsedDatasetForCase('=case_A.rmed', {
+    format: 'rmed',
+    solverHint: 'code_aster',
+    sourcePath: '/tmp/case_A.rmed',
+    timesteps: [
+      {
+        index: 0,
+        timeValue: 1.0,
+        label: 't=1',
+        points: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+        polys: new Uint32Array([3, 0, 1, 2]),
+        lines: new Uint32Array(0),
+        numSurfaceCells: 1,
+        numVolumeCells: 0,
+        cellTypesSummary: { VTK_TRIANGLE: 1 },
+        fields: [
+          {
+            name: 'DEPL',
+            association: 'point',
+            provenance: 'raw',
+            numComponents: 3,
+            componentNames: ['DX', 'DY', 'DZ'],
+            data: new Float32Array([0, 0, 0, 3, 4, 0, 0, 0, 0]),
+          },
+          {
+            name: 'SIGM_NOEU',
+            association: 'point',
+            provenance: 'raw',
+            numComponents: 6,
+            componentNames: ['SIXX', 'SIYY', 'SIZZ', 'SIXY', 'SIXZ', 'SIYZ'],
+            data: new Float32Array([
+              100, 0, 0, 0, 0, 0,
+              0, 0, 0, 50, 0, 0,
+              0, 0, 0, 0, 0, 0,
+            ]),
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(row1.points, 3);
+  assert.ok(row1.maxDispMag !== null && Math.abs(row1.maxDispMag - 5) < 1e-5);
+  assert.ok(row1.maxVonMises !== null && Math.abs(row1.maxVonMises - 100) < 1e-4);
+  assert.ok(row1.maxPrincipalS1 !== null && Math.abs(row1.maxPrincipalS1 - 100) < 1e-4);
+  assert.ok(row1.minPrincipalS3 !== null && Math.abs(row1.minPrincipalS3 + 50) < 1e-4);
+  assert.ok(row1.maxTriaxiality !== null && Math.abs(row1.maxTriaxiality - 1 / 3) < 1e-4);
+
+  const csv = buildMultiCaseSummaryCsv([row1]);
+  assert.ok(csv.includes('CaseFile,Format,Points,SurfaceCells,VolumeCells,Timesteps,MaxDispMag,MaxVonMises,MaxPrincipal_S1,MinPrincipal_S3,MaxTriaxiality,FieldsCount,Status'));
+  assert.ok(csv.includes("'=case_A.rmed,rmed,3,1,0,1,5.000000,100.0000,100.0000,-50.00000,0.3333333,2,OK"));
+
+  // SIEQ multi-component fallback + NaN/Inf resilience + empty dataset + leading-space formula & comma/quote CSV escaping
+  const rowSieq = summarizeParsedDatasetForCase(' =case, "B".rmed', {
+    format: 'rmed',
+    solverHint: 'code_aster',
+    sourcePath: '/tmp/case_B.rmed',
+    timesteps: [
+      {
+        index: 0,
+        timeValue: 0,
+        label: 't=0',
+        points: new Float32Array([0, 0, 0, 1, 0, 0]),
+        polys: new Uint32Array(0),
+        lines: new Uint32Array(0),
+        numSurfaceCells: 0,
+        numVolumeCells: 0,
+        cellTypesSummary: {},
+        fields: [
+          {
+            name: 'SIEQ_NOEU',
+            association: 'point',
+            provenance: 'raw',
+            numComponents: 3,
+            componentNames: ['TRESCA', 'VMIS', 'PRIN_1'],
+            data: new Float32Array([10, Number.NaN, 5, 20, 275.5, Number.POSITIVE_INFINITY]),
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(rowSieq.maxVonMises, 275.5);
+  assert.equal(rowSieq.maxPrincipalS1, null);
+  const rowEmpty = summarizeParsedDatasetForCase('empty.vtu', {
+    format: 'vtu',
+    solverHint: 'vtk',
+    sourcePath: '/tmp/empty.vtu',
+    timesteps: [],
+  });
+  assert.equal(rowEmpty.status, 'Empty dataset (0 timesteps)');
+  const csv2 = buildMultiCaseSummaryCsv([rowSieq, rowEmpty]);
+  assert.ok(csv2.includes(`"' =case, ""B"".rmed",rmed,2,0,0,1,,275.5000,,,,1,OK`));
+  assert.ok(csv2.includes('empty.vtu,vtu,0,0,0,0,,,,,,0,Empty dataset (0 timesteps)'));
 });
