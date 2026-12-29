@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import test from 'node:test';
+import { decodeFwb1 } from '../src/parsers/fwbCodec.js';
+import { parseAbaqusInpText, parseAnsysCdbText } from '../src/parsers/inpCdbParser.js';
+import { computeVonMisesFromBuffer, parseVtkFileBuffer } from '../src/parsers/vtkParser.js';
+import {
+  computeAsmeStressLinearization,
+  computeStressInvariantFromBuffer,
+} from '../src/webview/caeHelpers.js';
+
+function rotateStressTensor3D(
+  s: [number, number, number, number, number, number],
+  ax: number,
+  ay: number,
+  az: number
+): [number, number, number, number, number, number] {
+  const [cx, sx] = [Math.cos(ax), Math.sin(ax)];
+  const [cy, sy] = [Math.cos(ay), Math.sin(ay)];
+  const [cz, sz] = [Math.cos(az), Math.sin(az)];
+  const Rx = [
+    [1, 0, 0],
+    [0, cx, -sx],
+    [0, sx, cx],
+  ];
+  const Ry = [
+    [cy, 0, sy],
+    [0, 1, 0],
+    [-sy, 0, cy],
+  ];
+  const Rz = [
+    [cz, -sz, 0],
+    [sz, cz, 0],
+    [0, 0, 1],
+  ];
+  const mul = (A: number[][], B: number[][]) =>
+    A.map((row) => [0, 1, 2].map((j) => row[0] * B[0][j] + row[1] * B[1][j] + row[2] * B[2][j]));
+  const R = mul(Rz, mul(Ry, Rx));
+  const RT = [0, 1, 2].map((i) => [0, 1, 2].map((j) => R[j][i]));
+  const S = [
+    [s[0], s[3], s[5]],
+    [s[3], s[1], s[4]],
+    [s[5], s[4], s[2]],
+  ];
+  const Sp = mul(R, mul(S, RT));
+  return [Sp[0][0], Sp[1][1], Sp[2][2], Sp[0][1], Sp[1][2], Sp[0][2]];
+}
+
+test('3D Stress Tensor Invariants (σ1, σ2, σ3, σm, η, Von Mises) are frame-invariant under arbitrary 3D rotation', () => {
+  const base: [number, number, number, number, number, number] = [300, 100, -50, 0, 0, 0];
+  const rot = rotateStressTensor3D(base, 0.645, 0.925, 0.506); // ~37°, 53°, 29°
+  const buf = new Float32Array([...base, ...rot]);
+  const compNames = ['XX', 'YY', 'ZZ', 'XY', 'YZ', 'XZ'];
+
+  const s1 = computeStressInvariantFromBuffer(buf, 6, '__principal_1__', compNames);
+  const s2 = computeStressInvariantFromBuffer(buf, 6, '__principal_2__', compNames);
+  const s3 = computeStressInvariantFromBuffer(buf, 6, '__principal_3__', compNames);
+  const sm = computeStressInvariantFromBuffer(buf, 6, '__hydrostatic__', compNames);
+  const eta = computeStressInvariantFromBuffer(buf, 6, '__triaxiality__', compNames);
+  const vm = computeVonMisesFromBuffer(buf, 6, compNames, 'auto');
+
+  assert.ok(Math.abs(s1[0] - 300) < 1e-2 && Math.abs(s1[1] - 300) < 1e-2, `σ1 mismatch: ${s1}`);
+  assert.ok(Math.abs(s2[0] - 100) < 1e-2 && Math.abs(s2[1] - 100) < 1e-2, `σ2 mismatch: ${s2}`);
+  assert.ok(Math.abs(s3[0] + 50) < 1e-2 && Math.abs(s3[1] + 50) < 1e-2, `σ3 mismatch: ${s3}`);
+  const expectedSm = (300 + 100 - 50) / 3;
+  assert.ok(Math.abs(sm[0] - expectedSm) < 1e-2 && Math.abs(sm[1] - expectedSm) < 1e-2);
+  const expectedVm = Math.sqrt(0.5 * ((300 - 100) ** 2 + (100 + 50) ** 2 + (-50 - 300) ** 2));
+  assert.ok(Math.abs(vm[0] - expectedVm) < 1e-2 && Math.abs(vm[1] - expectedVm) < 1e-2);
+  assert.ok(Math.abs(eta[0] - expectedSm / expectedVm) < 1e-3 && Math.abs(eta[1] - expectedSm / expectedVm) < 1e-3);
+});
+
+test('Canonical stress states (Hydrostatic, Pure Shear, Uniaxial Tension/Compression) match exact analytical values', () => {
+  const compNames = ['XX', 'YY', 'ZZ', 'XY', 'YZ', 'XZ'];
+  const buf = new Float32Array([
+    100, 100, 100, 0, 0, 0, // Pure hydrostatic
+    0, 0, 0, 100, 0, 0, // Pure shear
+    200, 0, 0, 0, 0, 0, // Uniaxial tension
+    -200, 0, 0, 0, 0, 0, // Uniaxial compression
+  ]);
+  const s1 = computeStressInvariantFromBuffer(buf, 6, '__principal_1__', compNames);
+  const s3 = computeStressInvariantFromBuffer(buf, 6, '__principal_3__', compNames);
+  const sm = computeStressInvariantFromBuffer(buf, 6, '__hydrostatic__', compNames);
+  const eta = computeStressInvariantFromBuffer(buf, 6, '__triaxiality__', compNames);
+  const vm = computeVonMisesFromBuffer(buf, 6, compNames, 'auto');
+
+  // 0: Pure hydrostatic -> VM = 0, σm = 100, η = 0 (guarded against 0/0)
+  assert.ok(Math.abs(vm[0]) < 1e-4 && Math.abs(sm[0] - 100) < 1e-4 && Math.abs(eta[0]) < 1e-4);
+  // 1: Pure shear -> σ1 = 100, σ3 = -100, VM = 100*sqrt(3), σm = 0, η = 0
+  assert.ok(Math.abs(s1[1] - 100) < 1e-3 && Math.abs(s3[1] + 100) < 1e-3);
+  assert.ok(Math.abs(vm[1] - 100 * Math.sqrt(3)) < 1e-2 && Math.abs(eta[1]) < 1e-4);
+  // 2: Uniaxial tension -> η = +1/3
+  assert.ok(Math.abs(eta[2] - 1 / 3) < 1e-4);
+  // 3: Uniaxial compression -> η = -1/3
+  assert.ok(Math.abs(eta[3] + 1 / 3) < 1e-4);
+});
+
+test('ASME VIII Div.2 Stress Linearization matches analytical membrane, pure bending, and quadratic peak formulas', () => {
+  const N = 101;
+  const t = 10;
+  const s = Array.from({ length: N }, (_, i) => (i / (N - 1)) * t);
+
+  // 1. Pure membrane: σ(s) = 150
+  const mem = computeAsmeStressLinearization(s.map((x) => ({ s: x, value: 150 })));
+  assert.ok(mem && Math.abs(mem.membrane - 150) < 1e-3 && Math.abs(mem.bending) < 1e-3 && Math.abs(mem.peakStart) < 1e-3);
+
+  // 2. Pure linear bending: σ(s) = -100 + 200*(s/t)
+  const bend = computeAsmeStressLinearization(s.map((x) => ({ s: x, value: -100 + (200 * x) / t })));
+  assert.ok(
+    bend &&
+      Math.abs(bend.membrane) < 1e-3 &&
+      Math.abs(bend.bending - 100) < 1e-2 &&
+      Math.abs(bend.peakStart) < 1e-2 &&
+      Math.abs(bend.peakEnd) < 1e-2
+  );
+
+  // 3. Membrane + Bending + Legendre P2 quadratic peak: σ(ξ) = 100 + 60*ξ + 40*(ξ^2 - 1/3), ξ ∈ [-1, 1]
+  const quad = computeAsmeStressLinearization(
+    s.map((x) => {
+      const xi = (2 * x) / t - 1;
+      return { s: x, value: 100 + 60 * xi + 40 * (xi * xi - 1 / 3) };
+    })
+  );
+  assert.ok(
+    quad &&
+      Math.abs(quad.membrane - 100) < 0.2 &&
+      Math.abs(quad.bending - 60) < 0.5 &&
+      Math.abs(quad.peakStart - (40 * 2) / 3) < 0.5 &&
+      Math.abs(quad.peakEnd - (40 * 2) / 3) < 0.5
+  );
+});
+
+function resolvePythonWithCore(root: string): string | null {
+  const candidates = [
+    path.join(root, '.venv', 'bin', 'python'),
+    path.join(root, '.venv', 'Scripts', 'python.exe'),
+    ...(process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']),
+  ];
+  const pyEnv = { ...process.env, PYTHONPATH: path.join(root, 'python') };
+  for (const cand of candidates) {
+    if (cand.includes(path.sep) && !fs.existsSync(cand)) continue;
+    try {
+      execFileSync(cand, ['-c', 'import fem_workbench_core, numpy'], { stdio: 'ignore', env: pyEnv });
+      return cand;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+test('Exact numerical cross-check: Zero-Python Pure-TS vs Python fem_workbench_core on real VTU, Abaqus INP & ANSYS CDB', async (t) => {
+  const root = process.cwd();
+  const pyExe = resolvePythonWithCore(root);
+  if (!pyExe) {
+    if (process.env.CI === 'true') {
+      assert.fail('CI environment must have Python with fem_workbench_core installed for Pure-TS <-> Python cross-check');
+    }
+    t.skip('Python with fem_workbench_core not installed locally');
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-xcheck-'));
+  try {
+    const loadViaPython = (relPath: string) => {
+      const outFwb = path.join(tmpDir, `${path.basename(relPath)}.fwb`);
+      execFileSync(
+        pyExe,
+        ['-m', 'fem_workbench_core.cli', 'load', path.join(root, relPath), '--out', outFwb],
+        { env: { ...process.env, PYTHONPATH: path.join(root, 'python') }, stdio: 'pipe' }
+      );
+      return decodeFwb1(new Uint8Array(fs.readFileSync(outFwb)));
+    };
+
+    // 1. cantilever_beam.vtu
+    const vtuPath = path.join(root, 'examples/cantilever_beam.vtu');
+    const tsVtu = parseVtkFileBuffer(new Uint8Array(fs.readFileSync(vtuPath)), vtuPath);
+    const pyVtu = loadViaPython('examples/cantilever_beam.vtu');
+    assert.equal(tsVtu.timesteps[0].numVolumeCells, pyVtu.header.timesteps[0].numVolumeCells);
+    assert.equal(tsVtu.timesteps[0].numSurfaceCells, pyVtu.header.timesteps[0].numSurfaceCells);
+    assert.equal(tsVtu.timesteps[0].points.length / 3, pyVtu.header.timesteps[0].numPoints);
+    const tsVm = tsVtu.timesteps[0].fields.find((f) => f.name === 'SIGM_VonMises');
+    const pyVm = pyVtu.header.timesteps[0].fields.find((f) => f.name === 'SIGM_VonMises');
+    assert.ok(tsVm && pyVm);
+    let tsMaxVm = 0;
+    for (let i = 0; i < tsVm.data.length; i++) tsMaxVm = Math.max(tsMaxVm, tsVm.data[i]);
+    assert.ok(Math.abs(tsMaxVm - pyVm.max) / Math.max(1, pyVm.max) < 1e-3, `VTU VonMises TS=${tsMaxVm} vs Py=${pyVm.max}`);
+
+    // 2. abaqus_bracket.inp
+    const inpPath = path.join(root, 'examples/abaqus_bracket.inp');
+    const tsInp = await parseAbaqusInpText(fs.readFileSync(inpPath, 'utf8'), inpPath);
+    const pyInp = loadViaPython('examples/abaqus_bracket.inp');
+    assert.equal(tsInp.timesteps[0].numVolumeCells, pyInp.header.timesteps[0].numVolumeCells);
+    assert.equal(tsInp.timesteps[0].numSurfaceCells, pyInp.header.timesteps[0].numSurfaceCells);
+
+    // 3. ansys_beam.cdb
+    const cdbPath = path.join(root, 'examples/ansys_beam.cdb');
+    const tsCdb = parseAnsysCdbText(fs.readFileSync(cdbPath, 'utf8'), cdbPath);
+    const pyCdb = loadViaPython('examples/ansys_beam.cdb');
+    assert.equal(tsCdb.timesteps[0].numVolumeCells, pyCdb.header.timesteps[0].numVolumeCells);
+    assert.equal(tsCdb.timesteps[0].numSurfaceCells, pyCdb.header.timesteps[0].numSurfaceCells);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

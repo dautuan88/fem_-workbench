@@ -1502,14 +1502,19 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.ok(genScriptText.includes('from odbAccess import openOdb') && genScriptText.includes('_xml_attr'));
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
-    // 6b) Live command: femWorkbench.compareMultiCaseCsv (multi-case parametric summary CSV)
+    // 6b) Live command: femWorkbench.compareMultiCaseCsv (multi-case parametric summary CSV: VTU + VTP + real Z-set cube.ut)
+    const zUtMultiPath = path.resolve(__dirname, '..', 'fixtures', 'zset', 'cube.ut');
+    const multiUris = [
+      vscode.Uri.file(path.join(WS_DIR, 'cantilever_beam.vtu')),
+      vscode.Uri.file(path.join(WS_DIR, 'pressure_vessel.vtp')),
+    ];
+    if (fs.existsSync(zUtMultiPath)) {
+      multiUris.push(vscode.Uri.file(zUtMultiPath));
+    }
     const multiCmdPromise = vscode.commands.executeCommand(
       'femWorkbench.compareMultiCaseCsv',
       vscode.Uri.file(path.join(WS_DIR, 'cantilever_beam.vtu')),
-      [
-        vscode.Uri.file(path.join(WS_DIR, 'cantilever_beam.vtu')),
-        vscode.Uri.file(path.join(WS_DIR, 'pressure_vessel.vtp')),
-      ]
+      multiUris
     );
     await acceptSimpleDialog(wbCdp);
     await multiCmdPromise;
@@ -1519,8 +1524,9 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.ok(
       multiCsvText.includes('CaseFile,Format,Points,SurfaceCells,VolumeCells,Timesteps,MaxDispMag,MaxVonMises,MaxPrincipal_S1,MinPrincipal_S3,MaxTriaxiality,FieldsCount,Status') &&
         /cantilever_beam\.vtu,vtu,290,288,256,1,[^,]+,[^,]+,[^,]+,[^,]+,[^,]+,\d+,OK/.test(multiCsvText) &&
-        /pressure_vessel\.vtp,vtp,544,512,0,1,.*,OK/.test(multiCsvText),
-      `Unexpected Multi-Case Summary CSV: ${multiCsvText.slice(0, 500)}`
+        /pressure_vessel\.vtp,vtp,544,512,0,1,.*,OK/.test(multiCsvText) &&
+        (!fs.existsSync(zUtMultiPath) || /cube\.ut,ut,219,216,216,4,[^,]+,[^,]+,[^,]*,[^,]*,[^,]*,\d+,OK/.test(multiCsvText)),
+      `Unexpected Multi-Case Summary CSV: ${multiCsvText.slice(0, 600)}`
     );
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
@@ -1748,6 +1754,39 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         await cfgCustom.update('fenicsx.customCommand', prevCustomCmd, vscode.ConfigurationTarget.Global);
       }
       console.log('[kaizen-stage] 6f. customRuntimeTemplate done');
+    }
+
+    // 6g) Live Electron VS Code E2E: Environment Hub -> Configure Code_Aster Runner -> Singularity (.sif) option
+    {
+      const hubSifPromise = vscode.commands.executeCommand('femWorkbench.environmentHub');
+      await driveQuickPick(wbCdp, 'Configure Code_Aster Runner');
+      await waitForQuickInput(wbCdp, 'Singularity');
+      const hasSifOpt = await wbCdp.evalJs(
+        `(document.querySelector('.quick-input-widget')?.textContent || '').includes('Singularity (.sif)')`
+      );
+      assert.equal(hasSifOpt, true, 'Expected Singularity (.sif) option in Configure Code_Aster Runner QuickPick');
+      await sendQuickInputKey(wbCdp, 'Escape', 'Escape', 27, '');
+      await hubSifPromise;
+      console.log('[kaizen-stage] 6g. envHubSingularityPicker done');
+    }
+
+    // 6h) Live Electron VS Code E2E: Untitled Python buffer CodeLens detection (no file on disk)
+    {
+      const untitledDoc = await vscode.workspace.openTextDocument({
+        language: 'python',
+        content: 'import gmsh as g\ng.initialize()\ng.finalize()\n',
+      });
+      await vscode.window.showTextDocument(untitledDoc, { preview: false });
+      const hasUntitledLens = await waitUntil(async () => {
+        const lenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', untitledDoc.uri);
+        return (
+          Array.isArray(lenses) &&
+          lenses.some((l) => l.command?.command === 'femWorkbench.runFemScript' && /Gmsh/i.test(l.command?.title || ''))
+        );
+      }, 8000);
+      assert.equal(hasUntitledLens, true, 'Expected Gmsh Smart Runner CodeLens on untitled Python buffer');
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      console.log('[kaizen-stage] 6h. untitledPythonCodeLens done');
     }
 
     // 7) Live setting toggle: femWorkbench.subdivideQuadraticElements (C3D10/TET10 curved tetrahedron: 4 surf -> 16 surf)

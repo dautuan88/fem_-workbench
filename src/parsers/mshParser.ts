@@ -69,6 +69,13 @@ function vtkDim(vtype: number): number {
  */
 export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedDatasetInput {
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const ensureBytes = (offset: number, need: number, section: string): void => {
+    if (offset < 0 || need < 0 || offset + need > raw.length) {
+      throw new Error(
+        `Truncated binary Gmsh .msh in ${section} (need ${need} bytes at offset ${offset}, file size ${raw.length}).`
+      );
+    }
+  };
   let pos = 0;
   let version = 4.1;
   let isBinary = false;
@@ -107,6 +114,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
       version = parseFloat(parts[0] || '4.1');
       isBinary = parseInt(parts[1] || '0', 10) === 1;
       if (isBinary) {
+        ensureBytes(pos, 4, '$MeshFormat');
         const endianVal = view.getInt32(pos, true);
         if (endianVal !== 1) {
           throw new Error('Unsupported big-endian binary Gmsh .msh file.');
@@ -138,21 +146,27 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
       }
     } else if (line === '$Entities') {
       if (isBinary && version >= 4.0) {
+        ensureBytes(pos, 32, '$Entities');
         const counts = [0, 8, 16, 24].map((o) => Number(view.getBigUint64(pos + o, true)));
         pos += 32;
         for (let dim = 0; dim < 4; dim++) {
           for (let k = 0; k < counts[dim]; k++) {
+            const boxBytes = dim === 0 ? 24 : 48;
+            ensureBytes(pos, 4 + boxBytes + 8, '$Entities');
             const etag = view.getInt32(pos, true);
-            pos += 4 + (dim === 0 ? 24 : 48);
+            pos += 4 + boxBytes;
             const numPhys = Number(view.getBigUint64(pos, true));
             pos += 8;
+            ensureBytes(pos, 4 * numPhys, '$Entities');
             const pIds: number[] = [];
             for (let pi = 0; pi < numPhys; pi++) {
               pIds.push(view.getInt32(pos, true));
               pos += 4;
             }
             if (dim > 0) {
+              ensureBytes(pos, 8, '$Entities');
               const numBound = Number(view.getBigUint64(pos, true));
+              ensureBytes(pos + 8, 4 * numBound, '$Entities');
               pos += 8 + 4 * numBound;
             }
             if (pIds.length > 0) entityToPhysical.set(`${dim}:${etag}`, pIds);
@@ -203,6 +217,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
         const nNodes = parseInt(nLine, 10) || 0;
         for (let k = 0; k < nNodes; k++) {
           if (isBinary) {
+            ensureBytes(pos, 28, '$Nodes');
             const nid = view.getInt32(pos, true);
             const x = view.getFloat64(pos + 4, true);
             const y = view.getFloat64(pos + 12, true);
@@ -221,11 +236,14 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
         }
       } else {
         if (isBinary) {
+          ensureBytes(pos, 32, '$Nodes');
           const nBlocks = Number(view.getBigUint64(pos, true));
           pos += 32;
           for (let b = 0; b < nBlocks; b++) {
+            ensureBytes(pos, 20, '$Nodes');
             const nInBlock = Number(view.getBigUint64(pos + 12, true));
             pos += 20;
+            ensureBytes(pos, nInBlock * 32, '$Nodes');
             const blockIds: number[] = [];
             for (let k = 0; k < nInBlock; k++) {
               blockIds.push(Number(view.getBigUint64(pos, true)));
@@ -277,6 +295,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
         if (isBinary) {
           let readElems = 0;
           while (readElems < nElems && pos < raw.length) {
+            ensureBytes(pos, 12, '$Elements');
             const etype = view.getInt32(pos, true);
             const nInGrp = view.getInt32(pos + 4, true);
             const nTags = view.getInt32(pos + 8, true);
@@ -284,6 +303,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             const spec = GMSH_TO_VTK[etype];
             if (!spec) throw new Error(`Unsupported binary Gmsh v2 element type ${etype}`);
             const [vtype, nNodes] = spec;
+            ensureBytes(pos, nInGrp * (1 + nTags + nNodes) * 4, '$Elements');
             for (let k = 0; k < nInGrp; k++) {
               pos += 4; // eid
               let ptag = 0;
@@ -332,9 +352,11 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
         }
       } else {
         if (isBinary) {
+          ensureBytes(pos, 32, '$Elements');
           const nBlocks = Number(view.getBigUint64(pos, true));
           pos += 32;
           for (let b = 0; b < nBlocks; b++) {
+            ensureBytes(pos, 20, '$Elements');
             const edim = view.getInt32(pos, true);
             const etag = view.getInt32(pos + 4, true);
             const etype = view.getInt32(pos + 8, true);
@@ -343,6 +365,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             const spec = GMSH_TO_VTK[etype];
             if (!spec) throw new Error(`Unsupported binary Gmsh v4 element type ${etype}`);
             const [vtype, nNodes] = spec;
+            ensureBytes(pos, nInBlock * (1 + nNodes) * 8, '$Elements');
             const ptag = entityToPhysical.get(`${edim}:${etag}`)?.[0] ?? 0;
             for (let k = 0; k < nInBlock; k++) {
               pos += 8; // eid
