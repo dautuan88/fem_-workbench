@@ -178,6 +178,54 @@ export function buildWebviewShellHtml(): string {
             </div>
 
             <details class="fw-accordion" data-cat="color" open>
+              <summary>Coloring &amp; Engineering Scale</summary>
+              <div class="fw-accordion-body">
+                <div class="fw-row">
+                  <label>Field</label>
+                  <select id="sel-field" class="fw-select"></select>
+                </div>
+                <div class="fw-row">
+                  <label>Comp</label>
+                  <select id="sel-comp" class="fw-select"></select>
+                </div>
+                <div class="fw-row">
+                  <label>Palette</label>
+                  <select id="sel-cmap" class="fw-select"></select>
+                </div>
+                <div class="fw-range-pair">
+                  <select id="sel-cmap-bands" class="fw-select" title="Colorbar contour bands">
+                    <option value="256" selected>Smooth</option>
+                    <option value="8">8 Bands</option>
+                    <option value="12">12 Bands</option>
+                    <option value="16">16 Bands</option>
+                  </select>
+                  <select id="sel-cmap-scale" class="fw-select" title="Color mapping scale">
+                    <option value="linear" selected>Linear</option>
+                    <option value="log10">Log10</option>
+                  </select>
+                </div>
+                <div class="fw-row">
+                  <label>Unit</label>
+                  <input id="inp-color-unit" class="fw-input" type="text" placeholder="Auto (e.g. MPa, mm)" />
+                </div>
+                <div class="fw-row">
+                  <label><input id="chk-autorange" type="checkbox" checked /> Auto Range</label>
+                  <button id="btn-reset-range" class="fw-btn" title="Fit range to full min/max">Fit</button>
+                  <button id="btn-range-p98" class="fw-btn" title="Clip singular stress outliers to 2%–98% percentile">P98</button>
+                  <button id="btn-range-sym" class="fw-btn" title="Zero-center symmetric range (-M, +M)">±Sym</button>
+                </div>
+                <div class="fw-range-pair">
+                  <input id="inp-min" class="fw-input" type="number" step="any" placeholder="Min" disabled />
+                  <input id="inp-max" class="fw-input" type="number" step="any" placeholder="Max" disabled />
+                </div>
+                <div class="fw-row">
+                  <label title="Highlight values above Yield / Allowable Limit in red"><input id="chk-yield-clamp" type="checkbox" /> Yield Cap (Re)</label>
+                  <input id="inp-yield-limit" class="fw-input" type="number" step="any" value="250" style="width:92px" />
+                </div>
+              </div>
+            </details>
+
+            <details class="fw-accordion" data-cat="color">
               <summary>Representation &amp; Display</summary>
               <div class="fw-accordion-body">
                 <div class="fw-row">
@@ -229,57 +277,12 @@ export function buildWebviewShellHtml(): string {
               </div>
             </details>
 
-            <details class="fw-accordion" data-cat="color" open>
-              <summary>Coloring &amp; Engineering Scale</summary>
-              <div class="fw-accordion-body">
-                <div class="fw-row">
-                  <label>Field</label>
-                  <select id="sel-field" class="fw-select"></select>
-                </div>
-                <div class="fw-row">
-                  <label>Comp</label>
-                  <select id="sel-comp" class="fw-select"></select>
-                </div>
-                <div class="fw-row">
-                  <label>Palette</label>
-                  <select id="sel-cmap" class="fw-select"></select>
-                </div>
-                <div class="fw-range-pair">
-                  <select id="sel-cmap-bands" class="fw-select" title="Colorbar contour bands">
-                    <option value="256" selected>Smooth</option>
-                    <option value="8">8 Bands</option>
-                    <option value="12">12 Bands</option>
-                    <option value="16">16 Bands</option>
-                  </select>
-                  <select id="sel-cmap-scale" class="fw-select" title="Color mapping scale">
-                    <option value="linear" selected>Linear</option>
-                    <option value="log10">Log10</option>
-                  </select>
-                </div>
-                <div class="fw-row">
-                  <label>Unit</label>
-                  <input id="inp-color-unit" class="fw-input" type="text" placeholder="Auto (e.g. MPa, mm)" />
-                </div>
-                <div class="fw-row">
-                  <label><input id="chk-autorange" type="checkbox" checked /> Auto Range</label>
-                  <button id="btn-reset-range" class="fw-btn">Fit</button>
-                </div>
-                <div class="fw-range-pair">
-                  <input id="inp-min" class="fw-input" type="number" step="any" placeholder="Min" disabled />
-                  <input id="inp-max" class="fw-input" type="number" step="any" placeholder="Max" disabled />
-                </div>
-                <div class="fw-row">
-                  <label title="Highlight values above Yield / Allowable Limit in red"><input id="chk-yield-clamp" type="checkbox" /> Yield Cap (Re)</label>
-                  <input id="inp-yield-limit" class="fw-input" type="number" step="any" value="250" style="width:92px" />
-                </div>
-              </div>
-            </details>
-
             <details id="acc-warp" class="fw-accordion" data-cat="filters">
               <summary>Filter: Warp By Vector</summary>
               <div class="fw-accordion-body">
                 <div class="fw-row">
                   <label><input id="chk-deform" type="checkbox" /> Enable Warp</label>
+                  <label title="Show translucent undeformed wireframe underneath deformed mesh"><input id="chk-undeformed-ghost" type="checkbox" /> Ghost</label>
                 </div>
                 <div class="fw-row">
                   <label>Vector</label>
@@ -288,6 +291,13 @@ export function buildWebviewShellHtml(): string {
                 <div class="fw-row">
                   <label>Scale</label>
                   <input id="inp-deform-scale" class="fw-input" type="number" step="any" value="1" />
+                </div>
+                <div class="fw-row" style="gap:3px;flex-wrap:wrap">
+                  <button class="fw-btn fw-warp-preset" data-scale="0" title="Disable deformation">0x</button>
+                  <button class="fw-btn fw-warp-preset" data-scale="1" title="True 1:1 physical scale">1x</button>
+                  <button class="fw-btn fw-warp-preset" data-scale="auto" title="Auto-scale to 10% of model diagonal">Auto</button>
+                  <button class="fw-btn fw-warp-preset" data-scale="10" title="10x amplification">10x</button>
+                  <button class="fw-btn fw-warp-preset" data-scale="100" title="100x amplification">100x</button>
                 </div>
                 <div class="fw-row">
                   <label title="Animate sinusoidal +/- mode shape oscillation"><input id="chk-warp-harmonic" type="checkbox" /> Mode Sin(ωt)</label>
@@ -318,32 +328,34 @@ export function buildWebviewShellHtml(): string {
                   <select id="sel-slice-mode" class="fw-select">
                     <option value="off">Off</option>
                     <option value="clip">Clip Surface</option>
-                    <option value="slice">Slice Contour</option>
+                    <option value="slice">Surface Contour Cut</option>
                     <option value="volumeSlice">Volume Cross-Section (Python)</option>
                   </select>
                 </div>
-                <div class="fw-row">
-                  <label>Plane</label>
-                  <select id="sel-slice-axis" class="fw-select">
-                    <option value="x">Normal X (1,0,0)</option>
-                    <option value="y">Normal Y (0,1,0)</option>
-                    <option value="z" selected>Normal Z (0,0,1)</option>
-                    <option value="diag">Diagonal (1,0,1)</option>
-                    <option value="custom">Custom Normal</option>
-                  </select>
-                </div>
-                <div class="fw-triple-grid">
-                  <input id="inp-slice-nx" class="fw-input" type="number" step="0.1" value="0" title="Normal X" />
-                  <input id="inp-slice-ny" class="fw-input" type="number" step="0.1" value="0" title="Normal Y" />
-                  <input id="inp-slice-nz" class="fw-input" type="number" step="0.1" value="1" title="Normal Z" />
-                </div>
-                <div class="fw-row">
-                  <label>Offset</label>
-                  <input id="rng-slice-pos" type="range" min="0" max="100" value="50" />
-                </div>
-                <div class="fw-row">
-                  <label><input id="chk-slice-preview" type="checkbox" checked /> Show Gizmo</label>
-                  <label><input id="chk-slice-flip" type="checkbox" /> Flip</label>
+                <div id="slice-sub-controls" class="hidden">
+                  <div class="fw-row">
+                    <label>Plane</label>
+                    <select id="sel-slice-axis" class="fw-select">
+                      <option value="x">Normal X (1,0,0)</option>
+                      <option value="y">Normal Y (0,1,0)</option>
+                      <option value="z" selected>Normal Z (0,0,1)</option>
+                      <option value="diag">Diagonal (1,0,1)</option>
+                      <option value="custom">Custom Normal</option>
+                    </select>
+                  </div>
+                  <div id="slice-custom-normal-row" class="fw-triple-grid hidden">
+                    <input id="inp-slice-nx" class="fw-input" type="number" step="0.1" value="0" title="Normal X" />
+                    <input id="inp-slice-ny" class="fw-input" type="number" step="0.1" value="0" title="Normal Y" />
+                    <input id="inp-slice-nz" class="fw-input" type="number" step="0.1" value="1" title="Normal Z" />
+                  </div>
+                  <div class="fw-row">
+                    <label>Offset</label>
+                    <input id="rng-slice-pos" type="range" min="0" max="100" value="50" />
+                  </div>
+                  <div class="fw-row">
+                    <label><input id="chk-slice-preview" type="checkbox" checked /> Show Gizmo</label>
+                    <label><input id="chk-slice-flip" type="checkbox" /> Flip</label>
+                  </div>
                 </div>
               </div>
             </details>

@@ -9,7 +9,9 @@ import { parseAbaqusInpText, parseAnsysCdbText } from '../src/parsers/inpCdbPars
 import { computeVonMisesFromBuffer, parseVtkFileBuffer } from '../src/parsers/vtkParser.js';
 import {
   computeAsmeStressLinearization,
+  computePercentileRange,
   computeStressInvariantFromBuffer,
+  computeSymmetricRange,
 } from '../src/webview/caeHelpers.js';
 
 function rotateStressTensor3D(
@@ -130,6 +132,23 @@ test('ASME VIII Div.2 Stress Linearization matches analytical membrane, pure ben
       Math.abs(quad.peakStart - (40 * 2) / 3) < 0.5 &&
       Math.abs(quad.peakEnd - (40 * 2) / 3) < 0.5
   );
+});
+
+test('Colorbar range helpers: P98 clips singular stress outliers and Symmetric zero-centers (-M, +M)', () => {
+  const vals = new Float32Array(101);
+  for (let i = 0; i < 100; i++) vals[i] = i;
+  vals[100] = 10000;
+  const [pLo, pHi] = computePercentileRange(vals, 0.02, 0.98);
+  assert.ok(pLo >= 1 && pLo <= 3, `Expected P2 near 2, got ${pLo}`);
+  assert.ok(pHi >= 97 && pHi <= 100, `Expected P98 to clip 10000 outlier cleanly, got ${pHi}`);
+
+  const [sLo, sHi] = computeSymmetricRange(new Float32Array([-20, 15, Number.NaN, 80, -5]));
+  assert.equal(sLo, -80);
+  assert.equal(sHi, 80);
+
+  const [zLo, zHi] = computeSymmetricRange(new Float32Array([0, 0, Number.NaN]));
+  assert.equal(zLo, -1);
+  assert.equal(zHi, 1);
 });
 
 function resolvePythonWithCore(root: string): string | null {

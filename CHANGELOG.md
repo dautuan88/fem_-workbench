@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0] - 2026-12-30
+
+### Improved (First-Principles UX/UI & Performance Overhaul — Package A)
+- **Fast-Path LUT & 60 FPS Warp Engine (`src/webview/index.ts`)**: Split monolithic `applyActiveStep()` into `updateLutOnly()` (< 2 ms for colormap, bands, Log10, unit, yield cap, custom/P98/±Sym range changes) and `updateWarpPointsOnly()` (in-place `vtkPoints` `Float32Array` mutation for smooth modal `Sin(ωt)` animation and scale tuning without geometry/invariant rebuilds).
+- **Upgraded FEA Probe Inspector (`src/webview/index.ts`)**: Displays 0-based & 1-based Node ID, Cell ID, Undeformed vs. Deformed coordinates, **Cell/ELGA fields**, **all 6 stress/strain tensor components**, computed `VM / σ1 / σ3`, and a 1-click **Copy** button.
+- **Persistent Global Viewer Preferences (`src/editors/femViewerProvider.ts`, `src/webview/index.ts`)**: Automatically persists Mouse Preset (`ParaView`, `Gmsh`, `Abaqus/ANSYS`, `Mac Trackpad`), Backdrop, Colormap, Contour Bands, and Representation Style across all files via VS Code `globalState`.
+- **Auto-Reload Preserving Camera & Field State**: Debounced file-watcher reload on the same result file now preserves camera pose, active field/component, timestep, and deformation settings instead of resetting the view.
+- **Undeformed Ghost Wireframe, Instant Warp Presets & Singularity-Killer Range Controls (`src/webview/charts.ts`, `src/webview/caeHelpers.ts`)**:
+  - Added **Undeformed Ghost** wireframe overlay and 1-click warp scale presets (`0x`, `1x`, `Auto`, `10x`, `100x`).
+  - Added 1-click **`P98`** (2%–98% outlier clipping for singular corner stresses) and **`±Sym`** (zero-centered symmetric range) colorbar buttons.
+  - Promoted `Coloring & Engineering Scale` to the top of the sidebar, collapsed `Representation & Display` by default, dynamically hid inactive Slice sub-controls / custom normal inputs, and removed redundant FEniCSx right-click context-menu clutter on generic `.py` files.
+
 ## [0.5.2] - 2026-12-30
 
 ### Fixed & Hardened (Binary Gmsh Bounds Safety + Industrial Test Expansion)

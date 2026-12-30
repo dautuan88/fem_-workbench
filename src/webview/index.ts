@@ -52,9 +52,11 @@ import {
   computeFieldDifference,
   computeHistogramBins,
   computeMinMaxLocations,
+  computePercentileRange,
   computeSlicePlaneGeometry,
   computeStressInvariantFromBuffer,
   computeSurfaceTopologyDiagnostics,
+  computeSymmetricRange,
   extractTopKTuples,
   ExtremeTupleRow,
   getCustomColormapPreset,
@@ -205,8 +207,13 @@ class FemWebviewApp {
   private sourceVisible = true;
   private outlineEnabled = false;
   private deformEnabled = false;
+  private undeformedGhostEnabled = false;
   private deformFieldName = '';
   private deformScale = 1.0;
+  private loadedSourcePath: string | null = null;
+  private activeFieldMeta: FwbFieldMeta | null = null;
+  private warpPtsScratch: Float32Array | null = null;
+  private ghostGeomKey: string | null = null;
   private warpHarmonicEnabled = false;
   private harmonicPhase = Math.PI / 2;
   private harmonicTimer: number | null = null;
@@ -287,6 +294,9 @@ class FemWebviewApp {
   private outlineFilter = vtkOutlineFilter.newInstance();
   private outlineMapper = vtkMapper.newInstance();
   private outlineActor = vtkActor.newInstance();
+  private ghostPolyData = vtkPolyData.newInstance();
+  private ghostMapper = vtkMapper.newInstance();
+  private ghostActor = vtkActor.newInstance();
   private cadPtsPolyData = vtkPolyData.newInstance();
   private cadPtsMapper = vtkMapper.newInstance();
   private cadPtsActor = vtkActor.newInstance();
@@ -400,7 +410,10 @@ class FemWebviewApp {
   private elRangeMax!: HTMLInputElement;
   private elDeformField!: HTMLSelectElement;
   private elDeformEnabled!: HTMLInputElement;
+  private elChkUndeformedGhost!: HTMLInputElement;
   private elDeformScale!: HTMLInputElement;
+  private elSliceSubControls!: HTMLElement;
+  private elSliceCustomNormalRow!: HTMLElement;
   private elThreshEnabled!: HTMLInputElement;
   private elThreshMin!: HTMLInputElement;
   private elThreshMax!: HTMLInputElement;
@@ -534,7 +547,10 @@ class FemWebviewApp {
     this.elRangeMax = root.querySelector('#inp-max')!;
     this.elDeformField = root.querySelector('#sel-deform-field')!;
     this.elDeformEnabled = root.querySelector('#chk-deform')!;
+    this.elChkUndeformedGhost = root.querySelector('#chk-undeformed-ghost')!;
     this.elDeformScale = root.querySelector('#inp-deform-scale')!;
+    this.elSliceSubControls = root.querySelector('#slice-sub-controls')!;
+    this.elSliceCustomNormalRow = root.querySelector('#slice-custom-normal-row')!;
     this.elThreshEnabled = root.querySelector('#chk-thresh')!;
     this.elThreshMin = root.querySelector('#inp-thresh-min')!;
     this.elThreshMax = root.querySelector('#inp-thresh-max')!;
@@ -668,6 +684,17 @@ class FemWebviewApp {
     this.outlineActor.getProperty().setColor(0.55, 0.8, 0.98);
     this.outlineActor.setVisibility(false);
     renderer.addActor(this.outlineActor);
+
+    // Undeformed Ghost Wireframe overlay actor (compare deformed vs undeformed shape)
+    this.ghostMapper.setInputData(this.ghostPolyData);
+    this.ghostMapper.setScalarVisibility(false);
+    this.ghostActor.setMapper(this.ghostMapper);
+    this.ghostActor.getProperty().setRepresentation(Representation.WIREFRAME);
+    this.ghostActor.getProperty().setColor(0.65, 0.74, 0.86);
+    this.ghostActor.getProperty().setOpacity(0.28);
+    this.ghostActor.getProperty().setLineWidth(1.0);
+    this.ghostActor.setVisibility(false);
+    renderer.addActor(this.ghostActor);
 
     // CAD Curve / 1D Wireframe overlay actor (Gmsh geometry curves)
     this.cadLinesMapper.setInputData(this.cadLinesPolyData);
@@ -1229,6 +1256,7 @@ class FemWebviewApp {
     document.getElementById('sel-repr')?.addEventListener('change', (e) => {
       this.representationMode = (e.target as HTMLSelectElement).value as typeof this.representationMode;
       this.applyRepresentation();
+      this.persistViewerPrefs();
     });
 
     document.getElementById('rng-opacity')?.addEventListener('input', (e) => {
@@ -1252,35 +1280,38 @@ class FemWebviewApp {
       }
       this.applyBackgroundMode();
       this.renderViewport();
+      this.persistViewerPrefs();
     });
 
     this.elMousePreset.addEventListener('change', () => {
       this.applyMousePreset(this.elMousePreset.value as MousePreset);
+      this.persistViewerPrefs();
     });
 
     this.elCmapBands.addEventListener('change', () => {
       this.colorBands = parseInt(this.elCmapBands.value, 10) || 256;
-      this.applyActiveStep(false);
+      this.updateLutOnly();
+      this.persistViewerPrefs();
     });
     this.elCmapScale.addEventListener('change', () => {
       this.colorScale = this.elCmapScale.value as ColorScaleMode;
-      this.applyActiveStep(false);
+      this.updateLutOnly();
     });
     this.elColorUnit.addEventListener('change', () => {
       this.colorUnit = this.elColorUnit.value.trim();
-      this.applyActiveStep(false);
+      this.updateLutOnly();
     });
     this.elYieldClamp.addEventListener('change', () => {
       this.yieldClampEnabled = this.elYieldClamp.checked;
-      this.applyActiveStep(false);
+      this.updateLutOnly();
     });
     this.elYieldLimit.addEventListener('change', () => {
       this.yieldLimit = parseFloat(this.elYieldLimit.value) || 250;
-      if (this.yieldClampEnabled) this.applyActiveStep(false);
+      if (this.yieldClampEnabled) this.updateLutOnly();
     });
     this.elGlobalRange.addEventListener('change', () => {
       this.globalRangeLocked = this.elGlobalRange.checked;
-      this.applyActiveStep(false);
+      this.updateLutOnly();
     });
     this.elTimeBounce.addEventListener('change', () => {
       this.playBounce = this.elTimeBounce.checked;
@@ -1326,7 +1357,8 @@ class FemWebviewApp {
 
     this.elCmapSelect.addEventListener('change', () => {
       this.colormapName = this.elCmapSelect.value;
-      this.applyActiveStep(false);
+      this.updateLutOnly();
+      this.persistViewerPrefs();
     });
 
     this.elAutoRange.addEventListener('change', () => {
@@ -1337,7 +1369,7 @@ class FemWebviewApp {
         this.customMin = parseFloat(this.elRangeMin.value) || 0;
         this.customMax = parseFloat(this.elRangeMax.value) || 1;
       }
-      this.applyActiveStep(false);
+      this.updateLutOnly();
     });
 
     document.getElementById('btn-reset-range')?.addEventListener('click', () => {
@@ -1345,14 +1377,45 @@ class FemWebviewApp {
       this.elAutoRange.checked = true;
       this.elRangeMin.disabled = true;
       this.elRangeMax.disabled = true;
-      this.applyActiveStep(false);
+      this.updateLutOnly();
+    });
+
+    document.getElementById('btn-range-p98')?.addEventListener('click', () => {
+      if (this.activeRenderScalars.length === 0) return;
+      const [lo, hi] = computePercentileRange(this.activeRenderScalars, 0.02, 0.98);
+      this.autoRange = false;
+      this.elAutoRange.checked = false;
+      this.elRangeMin.disabled = false;
+      this.elRangeMax.disabled = false;
+      this.customMin = lo;
+      this.customMax = hi;
+      this.elRangeMin.value = formatNum(lo);
+      this.elRangeMax.value = formatNum(hi);
+      this.updateLutOnly();
+    });
+
+    document.getElementById('btn-range-sym')?.addEventListener('click', () => {
+      if (this.activeRenderScalars.length === 0) return;
+      const [lo, hi] = computeSymmetricRange(this.activeRenderScalars);
+      this.autoRange = false;
+      this.elAutoRange.checked = false;
+      this.elRangeMin.disabled = false;
+      this.elRangeMax.disabled = false;
+      this.customMin = lo;
+      this.customMax = hi;
+      this.elRangeMin.value = formatNum(lo);
+      this.elRangeMax.value = formatNum(hi);
+      this.updateLutOnly();
     });
 
     const onCustomRangeChange = () => {
       if (!this.autoRange) {
-        this.customMin = parseFloat(this.elRangeMin.value);
-        this.customMax = parseFloat(this.elRangeMax.value);
-        this.applyActiveStep(false);
+        const lo = parseFloat(this.elRangeMin.value);
+        const hi = parseFloat(this.elRangeMax.value);
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+        this.customMin = lo;
+        this.customMax = hi > lo ? hi : lo + Math.max(1e-6, Math.abs(lo) * 1e-4);
+        this.updateLutOnly();
       }
     };
     this.elRangeMin.addEventListener('change', onCustomRangeChange);
@@ -1373,20 +1436,48 @@ class FemWebviewApp {
       syncHarmonicUi();
       this.applyActiveStep(false);
     });
+    this.elChkUndeformedGhost.addEventListener('change', () => {
+      this.undeformedGhostEnabled = this.elChkUndeformedGhost.checked;
+      this.updateUndeformedGhostVisibility();
+      this.renderViewport();
+    });
     this.elDeformField.addEventListener('change', () => {
       this.deformFieldName = this.elDeformField.value;
       this.recomputeSmartDeformScale();
-      if (this.deformEnabled) this.applyActiveStep(false);
+      if (this.deformEnabled) this.updateWarpPointsOnly();
     });
     this.elDeformScale.addEventListener('change', () => {
       this.deformScale = parseFloat(this.elDeformScale.value) || 1;
-      if (this.deformEnabled) this.applyActiveStep(false);
+      if (this.deformEnabled) this.updateWarpPointsOnly();
+    });
+    document.querySelectorAll<HTMLButtonElement>('.fw-warp-preset').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const spec = btn.dataset.scale ?? '1';
+        if (spec === '0') {
+          this.deformEnabled = false;
+          this.elDeformEnabled.checked = false;
+          syncHarmonicUi();
+          this.applyActiveStep(false);
+          return;
+        }
+        this.deformEnabled = true;
+        this.elDeformEnabled.checked = true;
+        this.elAccWarp.open = true;
+        if (spec === 'auto') {
+          this.recomputeSmartDeformScale();
+        } else {
+          this.deformScale = parseFloat(spec) || 1;
+          this.elDeformScale.value = String(this.deformScale);
+        }
+        syncHarmonicUi();
+        this.updateWarpPointsOnly();
+      });
     });
     this.elWarpHarmonic.addEventListener('change', () => {
       this.warpHarmonicEnabled = this.elWarpHarmonic.checked;
       if (this.warpHarmonicEnabled) this.harmonicPhase = Math.PI / 2;
       syncHarmonicUi();
-      if (this.deformEnabled) this.applyActiveStep(false);
+      if (this.deformEnabled) this.updateWarpPointsOnly();
     });
     this.elWarpPlayBtn.addEventListener('click', () => {
       if (this.harmonicTimer !== null) {
@@ -1409,7 +1500,7 @@ class FemWebviewApp {
       this.elWarpPlayBtn.classList.add('active');
       this.harmonicTimer = window.setInterval(() => {
         this.harmonicPhase = (this.harmonicPhase + 0.2) % (2 * Math.PI);
-        this.applyActiveStep(false);
+        this.updateWarpPointsOnly();
       }, 45);
     });
 
@@ -1480,6 +1571,8 @@ class FemWebviewApp {
       const prevMode = this.sliceMode;
       this.sliceMode = this.elSliceMode.value as typeof this.sliceMode;
       this.sliceAxis = this.elSliceAxis.value as typeof this.sliceAxis;
+      this.elSliceSubControls.classList.toggle('hidden', this.sliceMode === 'off');
+      this.elSliceCustomNormalRow.classList.toggle('hidden', this.sliceAxis !== 'custom');
       if (this.sliceAxis === 'x') this.sliceNormal = [1, 0, 0];
       else if (this.sliceAxis === 'y') this.sliceNormal = [0, 1, 0];
       else if (this.sliceAxis === 'z') this.sliceNormal = [0, 0, 1];
@@ -1494,6 +1587,7 @@ class FemWebviewApp {
       const prevMode = this.sliceMode;
       this.sliceAxis = 'custom';
       this.elSliceAxis.value = 'custom';
+      this.elSliceCustomNormalRow.classList.remove('hidden');
       this.sliceNormal = normalizeVec3(
         parseFloat(this.elSliceNx.value) || 0,
         parseFloat(this.elSliceNy.value) || 0,
@@ -1785,8 +1879,9 @@ class FemWebviewApp {
           ? (mappedPd!.getPolys().getData() as Uint32Array)
           : this.activeRenderPolys;
 
+      let pickedCellId = -1;
       // Reliable fallback when clicking inside a face or on clipped/sliced geometry: pick cell & find closest vertex/hit
-      if (ptId < 0) {
+      if (ptId < 0 || wantProbe) {
         this.cellPicker.setPickFromList(true);
         this.cellPicker.initializePickList();
         this.cellPicker.addPickList(this.actor);
@@ -1797,31 +1892,37 @@ class FemWebviewApp {
           mappedPd?.getNumberOfVerts() ?? 0,
           mappedPd?.getNumberOfLines() ?? 0
         );
-        const cPos = this.cellPicker.getPickPosition() as [number, number, number];
-        if (cId >= 0 && mappedPts.length > 0) {
-          pos = [cPos[0], cPos[1], cPos[2]];
-          const cellVertIds = this.getCellVertices(mappedPolys, cId);
-          let bestDistSq = Infinity;
-          for (const vid of cellVertIds) {
-            const vx = mappedPts[vid * 3] ?? 0;
-            const vy = mappedPts[vid * 3 + 1] ?? 0;
-            const vz = mappedPts[vid * 3 + 2] ?? 0;
-            const d2 = (vx - cPos[0]) ** 2 + (vy - cPos[1]) ** 2 + (vz - cPos[2]) ** 2;
-            if (d2 < bestDistSq) {
-              bestDistSq = d2;
-              ptId = vid;
-              if (!wantMeasure && !wantPickLine) {
-                pos = [vx, vy, vz];
+        if (cId >= 0) {
+          pickedCellId = this.activeCellToSourceCell ? (this.activeCellToSourceCell[cId] ?? cId) : cId;
+        }
+        if (ptId < 0) {
+          const cPos = this.cellPicker.getPickPosition() as [number, number, number];
+          if (cId >= 0 && mappedPts.length > 0) {
+            pos = [cPos[0], cPos[1], cPos[2]];
+            const cellVertIds = this.getCellVertices(mappedPolys, cId);
+            let bestDistSq = Infinity;
+            for (const vid of cellVertIds) {
+              const vx = mappedPts[vid * 3] ?? 0;
+              const vy = mappedPts[vid * 3 + 1] ?? 0;
+              const vz = mappedPts[vid * 3 + 2] ?? 0;
+              const d2 = (vx - cPos[0]) ** 2 + (vy - cPos[1]) ** 2 + (vz - cPos[2]) ** 2;
+              if (d2 < bestDistSq) {
+                bestDistSq = d2;
+                ptId = vid;
+                if (!wantMeasure && !wantPickLine) {
+                  pos = [vx, vy, vz];
+                }
               }
             }
+            if (ptId < 0) ptId = 0; // Valid surface/line cell hit even when polys array is empty (e.g. slice contour)
           }
-          if (ptId < 0) ptId = 0; // Valid surface/line cell hit even when polys array is empty (e.g. slice contour)
         }
       }
       if (ptId < 0) return;
 
-      // In clip/slice/shrink modes, mapped PolyData point indices differ from unshrunk step tuples -> snap nodal tuple ID
+      // In clip/slice/shrink modes, mapped PolyData point/cell indices differ from unshrunk step tuples -> snap nodal tuple ID and suppress stale cell lookup
       if (isTransformedMesh && (wantProbe || wantPickTime)) {
+        pickedCellId = -1;
         const stepNow = this.getCurrentStepTs();
         if (stepNow) {
           const origPts = stepNow.payload.sliceFloat32(stepNow.ts.pointsBuffer);
@@ -1894,7 +1995,7 @@ class FemWebviewApp {
         return;
       }
 
-      this.showProbeResult(ptId, pos);
+      this.showProbeResult(ptId, pos, pickedCellId);
     });
   }
 
@@ -1954,6 +2055,9 @@ class FemWebviewApp {
     } else if (msg.type === 'syncViewerConfig') {
       this.subdivideQuadraticEnabled = Boolean(msg.subdivideQuadratic);
       this.elChkSubdivideQuad.checked = this.subdivideQuadraticEnabled;
+      if (msg.viewerPrefs) {
+        this.applyViewerPrefs(msg.viewerPrefs);
+      }
     } else if (msg.type === 'highlightGroup') {
       const targetName = msg.name.trim().toLowerCase();
       const buttons = Array.from(this.elGroupChips.querySelectorAll<HTMLButtonElement>('button.fw-chip[data-group-key]'));
@@ -2080,7 +2184,12 @@ class FemWebviewApp {
   private onDatasetLoaded(): void {
     if (!this.payload) return;
     const h = this.payload.header;
-    this.activeStep = 0;
+    const isSameFileReload = this.loadedSourcePath !== null && this.loadedSourcePath === h.sourcePath;
+    const prevField = this.activeFieldName;
+    const prevComp = this.activeComponent;
+    const prevStep = this.activeStep;
+    this.loadedSourcePath = h.sourcePath;
+    this.activeStep = isSameFileReload ? Math.min(prevStep, Math.max(0, h.timesteps.length - 1)) : 0;
 
     const baseName = h.sourcePath.split(/[\\/]/).pop() ?? h.sourcePath;
     this.elFilename.textContent = baseName;
@@ -2393,13 +2502,27 @@ class FemWebviewApp {
     this.lodEnabled = Boolean(ts0 && ts0.numSurfaceCells > 50000);
     this.elChkLod.checked = this.lodEnabled;
     this.populateFieldSelectors(ts0);
-    this.recomputeSmartDeformScale();
-    this.recomputeSmartGlyphScale();
+    if (isSameFileReload && ts0) {
+      const hasPrevField = prevField === '__solid__' || this.getCombinedFields(ts0).some((f) => f.name === prevField);
+      if (hasPrevField) {
+        this.activeFieldName = prevField;
+        this.elFieldSelect.value = prevField;
+        this.populateComponentSelector();
+        if (Array.from(this.elCompSelect.options).some((o) => o.value === prevComp)) {
+          this.activeComponent = prevComp;
+          this.elCompSelect.value = prevComp;
+        }
+      }
+    }
+    if (!isSameFileReload) {
+      this.recomputeSmartDeformScale();
+      this.recomputeSmartGlyphScale();
+    }
 
     if (h.timesteps.length > 1) {
       this.elTimebar.classList.remove('hidden');
       this.elTimeSlider.max = String(h.timesteps.length - 1);
-      this.elTimeSlider.value = '0';
+      this.elTimeSlider.value = String(this.activeStep);
     } else {
       this.elTimebar.classList.add('hidden');
       if (this.playTimer !== null) this.togglePlay();
@@ -2412,7 +2535,7 @@ class FemWebviewApp {
     }
     this.elWarpPlayBtn.disabled = !(this.deformEnabled && this.warpHarmonicEnabled && Boolean(this.deformFieldName));
 
-    this.applyActiveStep(true);
+    this.applyActiveStep(!isSameFileReload);
   }
 
   private getCombinedFields(ts: FwbTimestepMeta): FwbFieldMeta[] {
@@ -2674,13 +2797,17 @@ class FemWebviewApp {
     });
   }
 
-  private computeWarpedPoints(activePayload: DecodedFwbPayload, ts: FwbTimestepMeta): Float32Array {
+  private computeWarpedPoints(
+    activePayload: DecodedFwbPayload,
+    ts: FwbTimestepMeta,
+    outBuf?: Float32Array
+  ): Float32Array {
     const basePts = activePayload.sliceFloat32(ts.pointsBuffer);
     if (!this.deformEnabled || !this.deformFieldName) return basePts;
     const df = this.getCombinedFields(ts).find((f) => f.name === this.deformFieldName);
     if (!df || df.numTuples !== ts.numPoints) return basePts;
     const dArr = this.getFieldData(activePayload, df);
-    const warped = new Float32Array(basePts.length);
+    const warped = outBuf && outBuf.length === basePts.length ? outBuf : new Float32Array(basePts.length);
     const nc = df.numComponents;
     const harmonicMult = this.warpHarmonicEnabled ? Math.sin(this.harmonicPhase) : 1.0;
     const effScale = this.deformScale * harmonicMult;
@@ -2821,6 +2948,7 @@ class FemWebviewApp {
 
     const groupMasks = this.computeSelectedGroupMasks(groupBaseCtx.payload, groupBaseCtx.ts, polys, isVolumeSlice);
     const activeField = this.getCombinedFields(ts).find((f) => f.name === this.activeFieldName);
+    this.activeFieldMeta = activeField ?? null;
     let scalars: Float32Array = new Float32Array(0);
     let assoc: FieldAssociation = 'point';
 
@@ -3011,27 +3139,6 @@ class FemWebviewApp {
       this.actor.getProperty().setColor(0.55, 0.72, 0.88);
       this.elColorbar.classList.add('hidden');
     } else {
-      const [stepMin, stepMax] = arrayMinMax(scalars);
-      let [dataMin, dataMax] = this.globalRangeLocked
-        ? this.computeGlobalScalarRange(activeField.name, this.activeComponent)
-        : [stepMin, stepMax];
-      let minVal = this.autoRange ? dataMin : this.customMin;
-      let maxVal = this.autoRange ? dataMax : this.customMax;
-      if (this.yieldClampEnabled) {
-        maxVal = this.yieldLimit;
-        if (minVal >= maxVal) {
-          minVal = maxVal - Math.max(1e-6, Math.abs(maxVal) * 0.1 || 1);
-        }
-      }
-      if (this.colorScale === 'log10') {
-        if (minVal <= 0) minVal = Math.max(1e-6 * Math.abs(maxVal || 1), 1e-12);
-        if (maxVal <= minVal) maxVal = minVal * 10;
-      }
-      if (this.autoRange) {
-        this.elRangeMin.value = formatNum(minVal);
-        this.elRangeMax.value = formatNum(maxVal);
-      }
-
       const da = vtkDataArray.newInstance({
         name: activeField.name,
         values: scalars,
@@ -3046,30 +3153,9 @@ class FemWebviewApp {
         this.mapper.setScalarMode(ScalarMode.USE_CELL_DATA);
       }
 
-      const customPreset = getCustomColormapPreset(this.colormapName);
-      const preset = customPreset ?? vtkColorMaps.getPresetByName(this.colormapName);
-      if (preset) {
-        this.lut.applyColorMap(preset as never);
-      }
-      this.lut.setScale(this.colorScale === 'log10' ? LutScale.LOG10 : LutScale.LINEAR);
-      if (this.colorBands < 256) {
-        this.lut.setDiscretize(true);
-        this.lut.setNumberOfValues(this.colorBands);
-      } else {
-        this.lut.setDiscretize(false);
-        this.lut.setNumberOfValues(256);
-      }
-      this.lut.setUseAboveRangeColor(this.yieldClampEnabled);
-      if (this.yieldClampEnabled) {
-        this.lut.setAboveRangeColor(0.94, 0.14, 0.14, 1.0);
-      }
-      this.lut.setMappingRange(minVal, maxVal);
-      this.lut.updateRange();
-
       this.mapper.setColorMode(ColorMode.MAP_SCALARS);
       this.mapper.setScalarVisibility(true);
-      this.mapper.setScalarRange(minVal, maxVal);
-      this.updateColorbar(activeField, minVal, maxVal);
+      this.updateLutOnly(false);
     }
 
     this.minMaxWorldPts =
@@ -3078,6 +3164,7 @@ class FemWebviewApp {
         : null;
 
     this.polyData.modified();
+    this.updateUndeformedGhostGeometry(activePayload, ts, polys);
     this.outlineFilter.update();
     this.applyRepresentation();
     this.applySlicePipeline();
@@ -3093,6 +3180,204 @@ class FemWebviewApp {
       this.renderViewport();
     }
     this.updateMinMaxPinsScreenPos();
+  }
+
+  private persistViewerPrefs(): void {
+    vscode.postMessage({
+      type: 'saveViewerPrefs',
+      prefs: {
+        mousePreset: this.mousePreset,
+        bgMode: this.bgMode,
+        colormapName: this.colormapName,
+        colorBands: this.colorBands,
+        representationMode: this.representationMode,
+      },
+    });
+  }
+
+  private applyViewerPrefs(prefs: import('../types/fem.js').ViewerPreferences): void {
+    if (prefs.mousePreset && ['paraview', 'gmsh', 'abaqus', 'macTrackpad'].includes(prefs.mousePreset)) {
+      this.elMousePreset.value = prefs.mousePreset;
+      this.applyMousePreset(prefs.mousePreset);
+    }
+    if (prefs.bgMode && ['slate', 'light', 'navy'].includes(prefs.bgMode)) {
+      this.bgMode = prefs.bgMode;
+      const selBg = document.getElementById('sel-bg') as HTMLSelectElement | null;
+      if (selBg) selBg.value = prefs.bgMode;
+      this.applyBackgroundMode();
+    }
+    if (prefs.colormapName && Array.from(this.elCmapSelect.options).some((o) => o.value === prefs.colormapName)) {
+      this.colormapName = prefs.colormapName;
+      this.elCmapSelect.value = prefs.colormapName;
+    }
+    if (typeof prefs.colorBands === 'number' && [8, 12, 16, 256].includes(prefs.colorBands)) {
+      this.colorBands = prefs.colorBands;
+      this.elCmapBands.value = String(prefs.colorBands);
+    }
+    if (
+      prefs.representationMode &&
+      ['surface', 'surfaceEdges', 'wireframe', 'points'].includes(prefs.representationMode)
+    ) {
+      this.representationMode = prefs.representationMode;
+      const selRepr = document.getElementById('sel-repr') as HTMLSelectElement | null;
+      if (selRepr) selRepr.value = prefs.representationMode;
+      this.applyRepresentation();
+    }
+    if (this.payload) {
+      this.updateLutOnly();
+    }
+  }
+
+  /**
+   * Fast-path LUT & Colorbar update (< 2 ms): single source of truth for LUT/range/colorbar
+   * without rebuilding geometry, masks, or stress invariants.
+   */
+  private updateLutOnly(shouldRender = true): void {
+    if (!this.payload || this.webglFailed) return;
+    const activeField = this.activeFieldMeta;
+    const scalars = this.activeRenderScalars;
+    if (!activeField || scalars.length === 0) {
+      if (shouldRender) this.renderViewport();
+      return;
+    }
+
+    const [stepMin, stepMax] = arrayMinMax(scalars);
+    const [dataMin, dataMax] = this.globalRangeLocked
+      ? this.computeGlobalScalarRange(activeField.name, this.activeComponent)
+      : [stepMin, stepMax];
+    let minVal = this.autoRange ? dataMin : this.customMin;
+    let maxVal = this.autoRange ? dataMax : this.customMax;
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+      minVal = dataMin;
+      maxVal = dataMax;
+    }
+    if (this.yieldClampEnabled) {
+      maxVal = this.yieldLimit;
+      if (minVal >= maxVal) {
+        minVal = maxVal - Math.max(1e-6, Math.abs(maxVal) * 0.1 || 1);
+      }
+    }
+    if (this.colorScale === 'log10') {
+      if (minVal <= 0) minVal = Math.max(1e-6 * Math.abs(maxVal || 1), 1e-12);
+      if (maxVal <= minVal) maxVal = minVal * 10;
+    }
+    if (this.autoRange) {
+      this.elRangeMin.value = formatNum(minVal);
+      this.elRangeMax.value = formatNum(maxVal);
+    }
+
+    const customPreset = getCustomColormapPreset(this.colormapName);
+    const preset = customPreset ?? vtkColorMaps.getPresetByName(this.colormapName);
+    if (preset) {
+      this.lut.applyColorMap(preset as never);
+    }
+    this.lut.setScale(this.colorScale === 'log10' ? LutScale.LOG10 : LutScale.LINEAR);
+    if (this.colorBands < 256) {
+      this.lut.setDiscretize(true);
+      this.lut.setNumberOfValues(this.colorBands);
+    } else {
+      this.lut.setDiscretize(false);
+      this.lut.setNumberOfValues(256);
+    }
+    this.lut.setUseAboveRangeColor(this.yieldClampEnabled);
+    if (this.yieldClampEnabled) {
+      this.lut.setAboveRangeColor(0.94, 0.14, 0.14, 1.0);
+    }
+    this.lut.setMappingRange(minVal, maxVal);
+    this.lut.updateRange();
+
+    this.mapper.setScalarRange(minVal, maxVal);
+    this.updateColorbar(activeField, minVal, maxVal);
+    if (shouldRender) {
+      if (this.compareVisible && this.comparePayload) this.renderCompareView();
+      this.renderViewport();
+    }
+  }
+
+  /**
+   * Fast-path in-place Warp points update for smooth 60 FPS modal animation & scale tuning.
+   * Reuses warpPtsScratch (zero per-frame Float32Array allocation) and toggles ghost visibility in O(1).
+   */
+  private updateWarpPointsOnly(): void {
+    if (!this.payload || this.webglFailed) return;
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return;
+    if (
+      this.shrinkFactor < 0.9999 ||
+      this.sliceMode !== 'off' ||
+      this.glyphEnabled ||
+      this.freeEdgesEnabled ||
+      this.selectedGroupKeys.size > 0 ||
+      this.minMaxPinsEnabled ||
+      this.plotLineEnabled ||
+      stepCtx.payload === this.slicePayload
+    ) {
+      this.applyActiveStep(false);
+      return;
+    }
+
+    const baseLen = stepCtx.ts.numPoints * 3;
+    if (!this.warpPtsScratch || this.warpPtsScratch.length !== baseLen) {
+      this.warpPtsScratch = new Float32Array(baseLen);
+    }
+    const renderPts = this.computeWarpedPoints(stepCtx.payload, stepCtx.ts, this.warpPtsScratch);
+    const ptsObj = this.polyData.getPoints();
+    if (!ptsObj || ptsObj.getNumberOfPoints() * 3 !== renderPts.length) {
+      this.applyActiveStep(false);
+      return;
+    }
+    this.activeRenderPoints = renderPts;
+    ptsObj.setData(renderPts, 3);
+    ptsObj.modified();
+    this.polyData.modified();
+    if (this.cadLinesActor.getVisibility()) {
+      const cadPts = this.cadLinesPolyData.getPoints();
+      if (cadPts && cadPts.getNumberOfPoints() * 3 === renderPts.length) {
+        cadPts.setData(renderPts, 3);
+        cadPts.modified();
+        this.cadLinesPolyData.modified();
+      }
+    }
+    if (this.outlineEnabled) this.outlineFilter.update();
+    if (this.undeformedGhostEnabled && this.deformEnabled && this.ghostGeomKey === null) {
+      this.updateUndeformedGhostGeometry(stepCtx.payload, stepCtx.ts, this.activeRenderPolys);
+    } else {
+      this.ghostActor.setVisibility(this.undeformedGhostEnabled && this.deformEnabled && this.ghostGeomKey !== null);
+    }
+    this.renderViewport();
+  }
+
+  private updateUndeformedGhostGeometry(
+    activePayload: DecodedFwbPayload,
+    ts: FwbTimestepMeta,
+    polys: Uint32Array
+  ): void {
+    if (!this.undeformedGhostEnabled || !this.deformEnabled || polys.length === 0) {
+      this.ghostActor.setVisibility(false);
+      return;
+    }
+    const key = `${this.loadedSourcePath ?? ''}:${this.activeStep}:${ts.numPoints}:${polys.length}`;
+    if (this.ghostGeomKey !== key) {
+      const basePts = activePayload.sliceFloat32(ts.pointsBuffer);
+      const gp = vtkPoints.newInstance();
+      gp.setData(basePts, 3);
+      this.ghostPolyData.setPoints(gp);
+      const gPolys = vtkCellArray.newInstance();
+      gPolys.setData(polys);
+      this.ghostPolyData.setPolys(gPolys);
+      this.ghostPolyData.modified();
+      this.ghostGeomKey = key;
+    }
+    this.ghostActor.setVisibility(true);
+  }
+
+  private updateUndeformedGhostVisibility(): void {
+    const stepCtx = this.getCurrentStepTs();
+    if (!this.undeformedGhostEnabled || !this.deformEnabled || !stepCtx) {
+      this.ghostActor.setVisibility(false);
+      return;
+    }
+    this.updateUndeformedGhostGeometry(stepCtx.payload, stepCtx.ts, this.activeRenderPolys);
   }
 
   private updateGlyphPipeline(): void {
@@ -3768,38 +4053,91 @@ class FemWebviewApp {
     }
   }
 
-  private showProbeResult(pointId: number, pos: number[]): void {
+  private showProbeResult(pointId: number, pos: number[], cellId = -1): void {
     this.lastPickedPointId = pointId;
     const stepCtx = this.getCurrentStepTs();
     if (!stepCtx) return;
     const { payload: activePayload, ts } = stepCtx;
 
+    const basePts = activePayload.sliceFloat32(ts.pointsBuffer);
+    const hasBaseCoord = pointId >= 0 && pointId * 3 + 2 < basePts.length;
+    const baseXyz = hasBaseCoord
+      ? [basePts[pointId * 3], basePts[pointId * 3 + 1], basePts[pointId * 3 + 2]]
+      : null;
+
     const rows: string[] = [];
+    const plainLines: string[] = [
+      `Node #${pointId} (1-based: ${pointId + 1})${cellId >= 0 ? ` | Cell #${cellId} (1-based: ${cellId + 1})` : ''}`,
+      `XYZ: (${pos.map((v) => formatNum(v)).join(', ')})`,
+    ];
+    if (this.deformEnabled && baseXyz) {
+      plainLines.push(`Undeformed XYZ: (${baseXyz.map((v) => formatNum(v)).join(', ')})`);
+    }
+
     for (const f of this.getCombinedFields(ts)) {
-      if (f.association !== 'point' || pointId >= f.numTuples) continue;
+      const isPoint = f.association === 'point';
+      const tupleIdx = isPoint ? pointId : cellId;
+      if (tupleIdx < 0 || tupleIdx >= f.numTuples) continue;
       const arr = this.getFieldData(activePayload, f);
+      const tag = isPoint ? '' : ' <span style="opacity:0.65">[cell]</span>';
       if (f.numComponents === 1) {
-        rows.push(`<tr><td>${this.escapeHtml(f.name)}</td><td>${formatNum(arr[pointId])}</td></tr>`);
+        if (tupleIdx >= arr.length) continue;
+        const valStr = formatNum(arr[tupleIdx]);
+        rows.push(`<tr><td>${this.escapeHtml(f.name)}${tag}</td><td>${valStr}</td></tr>`);
+        plainLines.push(`${f.name}: ${valStr}`);
       } else {
-        const b = pointId * f.numComponents;
+        const b = tupleIdx * f.numComponents;
+        if (b + f.numComponents > arr.length) continue;
         let mag = 0;
-        const comps: string[] = [];
+        const compsHtml: string[] = [];
+        const compsPlain: string[] = [];
         for (let c = 0; c < f.numComponents; c++) {
           const val = arr[b + c];
           mag += val * val;
-          comps.push(formatNum(val));
+          const rawCname = f.componentNames[c] ? `${f.componentNames[c]}=` : '';
+          const valFmt = formatNum(val);
+          compsHtml.push(`${this.escapeHtml(rawCname)}${valFmt}`);
+          compsPlain.push(`${rawCname}${valFmt}`);
+        }
+        let summary = `|${formatNum(Math.sqrt(mag))}|`;
+        if (f.numComponents === 4 || f.numComponents === 6 || f.numComponents === 9) {
+          const slice = arr.subarray(b, b + f.numComponents);
+          const vm = computeStressInvariantFromBuffer(slice, f.numComponents, '__von_mises__', f.componentNames)[0];
+          const s1 = computeStressInvariantFromBuffer(slice, f.numComponents, '__principal_1__', f.componentNames)[0];
+          const s3 = computeStressInvariantFromBuffer(slice, f.numComponents, '__principal_3__', f.componentNames)[0];
+          summary = `VM=${formatNum(vm)} · σ1=${formatNum(s1)} · σ3=${formatNum(s3)}`;
         }
         rows.push(
-          `<tr><td>${this.escapeHtml(f.name)}</td><td>|${formatNum(Math.sqrt(mag))}| [${comps.slice(0, 3).join(', ')}]</td></tr>`
+          `<tr><td>${this.escapeHtml(f.name)}${tag}</td><td><div>${summary}</div><div style="font-size:10px;opacity:0.85">[${compsHtml.join(', ')}]</div></td></tr>`
         );
+        plainLines.push(`${f.name}: ${summary} [${compsPlain.join(', ')}]`);
       }
     }
 
+    const cellBadge = cellId >= 0 ? ` · <strong>Cell #${cellId}</strong>` : '';
+    const undefHtml =
+      this.deformEnabled && baseXyz
+        ? `<div style="font-size:10px;opacity:0.75">Undef: (${baseXyz.map((v) => formatNum(v)).join(', ')})</div>`
+        : '';
+
     this.elProbeCard.classList.remove('hidden');
     this.elProbeCard.innerHTML = `
-      <div><strong>Point #${pointId}</strong> (${pos.map((v) => formatNum(v)).join(', ')})</div>
-      <table>${rows.join('') || '<tr><td colspan="2">No nodal fields at point</td></tr>'}</table>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span><strong>Point #${pointId}</strong> (ID ${pointId + 1})${cellBadge}</span>
+        <button id="btn-probe-copy" class="fw-btn" style="padding:1px 6px;font-size:10px">Copy</button>
+      </div>
+      <div style="font-size:10px;opacity:0.85">(${pos.map((v) => formatNum(v)).join(', ')})</div>
+      ${undefHtml}
+      <table>${rows.join('') || '<tr><td colspan="2">No fields at picked location</td></tr>'}</table>
     `;
+    const copyText = plainLines.join('\n');
+    document.getElementById('btn-probe-copy')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void navigator.clipboard?.writeText(copyText).catch(() => {});
+      const btn = ev.currentTarget as HTMLButtonElement;
+      btn.textContent = 'Copied!';
+      setTimeout(() => (btn.textContent = 'Copy'), 1200);
+    });
   }
 
   private resetCamera(): void {

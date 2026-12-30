@@ -699,9 +699,44 @@ exports.run = async () => {
   const probeCursor = await vtuCdp.evalJs(`document.getElementById('viewport').classList.contains('pick-cursor')`);
   assert.equal(probeCursor, true);
   await cdpClickPoint(wbCdp, vtuBox.cx, vtuBox.cy);
-  const probeCard = await vtuCdp.evalJs(`({ hidden: document.getElementById('probe-card').classList.contains('hidden'), text: document.getElementById('probe-card').textContent })`);
+  const probeCard = await vtuCdp.evalJs(`({ hidden: document.getElementById('probe-card').classList.contains('hidden'), text: document.getElementById('probe-card').textContent, hasCopy: Boolean(document.getElementById('btn-probe-copy')) })`);
   assert.equal(probeCard.hidden, false, 'Real Probe canvas click must display value card');
-  assert.ok(probeCard.text.includes('Point #'), `Unexpected probe text: ${probeCard.text}`);
+  assert.ok(
+    probeCard.text.includes('Point #') && probeCard.text.includes('VM=') && probeCard.hasCopy,
+    `Expected upgraded FEA Probe card with VM= and Copy button, got: ${JSON.stringify(probeCard)}`
+  );
+
+  // v0.6.0 Package A live checks: P98/±Sym colorbar buttons, Undeformed Ghost + Warp Presets, Slice sub-controls visibility
+  const pkgARes = await vtuCdp.evalJs(`(() => {
+    const sliceHiddenInit = document.getElementById('slice-sub-controls')?.classList.contains('hidden');
+    const customHiddenInit = document.getElementById('slice-custom-normal-row')?.classList.contains('hidden');
+    document.getElementById('btn-range-p98')?.click();
+    const p98Auto = document.getElementById('chk-autorange')?.checked;
+    const p98Max = document.getElementById('inp-max')?.value;
+    document.getElementById('btn-range-sym')?.click();
+    const symMin = parseFloat(document.getElementById('inp-min')?.value || '0');
+    const symMax = parseFloat(document.getElementById('inp-max')?.value || '0');
+    document.getElementById('btn-reset-range')?.click();
+    document.querySelector('.fw-warp-preset[data-scale="10"]')?.click();
+    const warpScale10 = document.getElementById('inp-deform-scale')?.value;
+    const ghostChk = document.getElementById('chk-undeformed-ghost');
+    if (ghostChk && !ghostChk.checked) ghostChk.click();
+    const ghostOn = Boolean(ghostChk?.checked);
+    document.querySelector('.fw-warp-preset[data-scale="0"]')?.click();
+    const warpOff = !document.getElementById('chk-deform')?.checked;
+    return { sliceHiddenInit, customHiddenInit, p98Auto, p98Max, symMin, symMax, warpScale10, ghostOn, warpOff };
+  })()`);
+  assert.ok(
+    pkgARes.sliceHiddenInit &&
+      pkgARes.customHiddenInit &&
+      pkgARes.p98Auto === false &&
+      Number(pkgARes.p98Max) > 0 &&
+      Math.abs(pkgARes.symMin + pkgARes.symMax) < Math.max(1e-2, Math.abs(pkgARes.symMax) * 1e-3) &&
+      pkgARes.warpScale10 === '10' &&
+      pkgARes.ghostOn &&
+      pkgARes.warpOff,
+    `Unexpected v0.6.0 Package A live UI results: ${JSON.stringify(pkgARes)}`
+  );
 
   await vtuCdp.evalJs(`document.getElementById('btn-measure')?.click()`);
   await cdpClickPoint(wbCdp, vtuBox.cx - 35, vtuBox.cy);

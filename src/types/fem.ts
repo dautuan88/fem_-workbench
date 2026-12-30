@@ -161,6 +161,14 @@ export interface GmshRemeshOptions {
   mshVersion2?: boolean;
 }
 
+export interface ViewerPreferences {
+  mousePreset?: 'paraview' | 'gmsh' | 'abaqus' | 'macTrackpad';
+  bgMode?: 'slate' | 'light' | 'navy';
+  colormapName?: string;
+  colorBands?: number;
+  representationMode?: 'surface' | 'surfaceEdges' | 'wireframe' | 'points';
+}
+
 export type HostToWebviewMessage =
   | { type: 'status'; message: string; progress?: number; cancellable?: boolean }
   | { type: 'error'; message: string; details?: string }
@@ -184,7 +192,7 @@ export type HostToWebviewMessage =
   | { type: 'gmshExportDone'; outputPath: string }
   | { type: 'applyViewBookmark'; json: string }
   | { type: 'highlightGroup'; name: string }
-  | { type: 'syncViewerConfig'; subdivideQuadratic: boolean };
+  | { type: 'syncViewerConfig'; subdivideQuadratic: boolean; viewerPrefs?: ViewerPreferences };
 
 export type WebviewToHostMessage =
   | { type: 'ready' }
@@ -210,5 +218,6 @@ export type WebviewToHostMessage =
   | { type: 'saveVideoWebm'; suggestedName: string; webmBase64: string }
   | { type: 'saveCsvExport'; suggestedName: string; csvContent: string }
   | { type: 'setSubdivideQuadratic'; enabled: boolean }
+  | { type: 'saveViewerPrefs'; prefs: ViewerPreferences }
   | { type: 'runHostCommand'; command: string }
   | { type: 'logError'; message: string };

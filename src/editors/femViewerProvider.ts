@@ -233,7 +233,10 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         const sub = vscode.workspace
           .getConfiguration('femWorkbench')
           .get<boolean>('subdivideQuadraticElements', false);
-        await this.postMsg(webviewPanel, { type: 'syncViewerConfig', subdivideQuadratic: sub });
+        const viewerPrefs = this.context.globalState.get<import('../types/fem').ViewerPreferences>(
+          'femWorkbench.viewerPrefs'
+        );
+        await this.postMsg(webviewPanel, { type: 'syncViewerConfig', subdivideQuadratic: sub, viewerPrefs });
         await this.loadAndStream(uri, webviewPanel, newOperationToken());
         await this.trySendSiblingBookmark(uri, webviewPanel);
       } else if (msg.type === 'requestReload') {
@@ -291,6 +294,10 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         } else {
           await this.loadAndStream(uri, webviewPanel, newOperationToken());
         }
+      } else if (msg.type === 'saveViewerPrefs') {
+        const prev =
+          this.context.globalState.get<import('../types/fem').ViewerPreferences>('femWorkbench.viewerPrefs') ?? {};
+        await this.context.globalState.update('femWorkbench.viewerPrefs', { ...prev, ...msg.prefs });
       } else if (msg.type === 'runHostCommand') {
         await vscode.commands.executeCommand(msg.command);
       } else if (msg.type === 'requestCompareFile') {
@@ -301,11 +308,17 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     });
 
     const watcher = vscode.workspace.createFileSystemWatcher(uri.fsPath);
+    let fsChangeTimer: ReturnType<typeof setTimeout> | undefined;
     const onFsChange = watcher.onDidChange(() => {
-      void triggerLoad();
+      if (fsChangeTimer) clearTimeout(fsChangeTimer);
+      fsChangeTimer = setTimeout(() => {
+        fsChangeTimer = undefined;
+        void triggerLoad();
+      }, 350);
     });
 
     webviewPanel.onDidDispose(() => {
+      if (fsChangeTimer) clearTimeout(fsChangeTimer);
       if (panelState.remeshTimer) clearTimeout(panelState.remeshTimer);
       panelState.inflightCts?.dispose();
       FemViewerProvider.allPanels.delete(webviewPanel);

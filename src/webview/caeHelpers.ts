@@ -1248,3 +1248,55 @@ export function computeAsmeStressLinearization(
   };
 }
 
+/**
+ * Computes a fast percentile range [pLow, pHigh] (default P2–P98) to clip singular FEA stress
+ * outliers (e.g. re-entrant corners or rigid point loads) without O(N log N) sorting on 1M+ nodes.
+ */
+export function computePercentileRange(
+  values: Float32Array,
+  lowPct = 0.02,
+  highPct = 0.98,
+  maxSamples = 20000
+): [number, number] {
+  const n = values.length;
+  if (n === 0) return [0, 1];
+  const stride = n > maxSamples ? Math.ceil(n / maxSamples) : 1;
+  const sample: number[] = [];
+  for (let i = 0; i < n; i += stride) {
+    const v = values[i];
+    if (Number.isFinite(v)) sample.push(v);
+  }
+  if (sample.length === 0) return [0, 1];
+  sample.sort((a, b) => a - b);
+  const loIdx = Math.max(0, Math.min(sample.length - 1, Math.floor(lowPct * (sample.length - 1))));
+  const hiIdx = Math.max(loIdx, Math.min(sample.length - 1, Math.ceil(highPct * (sample.length - 1))));
+  let lo = sample[loIdx];
+  let hi = sample[hiIdx];
+  if (hi <= lo) {
+    lo = sample[0];
+    hi = sample[sample.length - 1];
+  }
+  if (hi <= lo) {
+    hi = lo + 1e-6;
+  }
+  return [lo, hi];
+}
+
+/**
+ * Computes a zero-centered symmetric range [-M, +M] where M = max(|min|, |max|),
+ * ideal for signed stress components, displacements, and Diff (B - A) fields.
+ */
+export function computeSymmetricRange(values: Float32Array): [number, number] {
+  let maxAbs = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (Number.isFinite(v)) {
+      const a = Math.abs(v);
+      if (a > maxAbs) maxAbs = a;
+    }
+  }
+  if (maxAbs <= 0) return [-1, 1];
+  return [-maxAbs, maxAbs];
+}
+
+
