@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.2] - 2026-12-30
+
+### Fixed & Hardened (Binary Gmsh Bounds Safety + Industrial Test Expansion)
+- **Zero-Python Binary Gmsh `.msh` Bounds Guard (`src/parsers/mshParser.ts`)**: Added `ensureBytes()` bounds checking before every `DataView` read across `$MeshFormat`, `$Entities`, `$Nodes` (v2 & v4), and `$Elements` (v2 & v4) so truncated or malformed binary `.msh` files fail with a clear diagnostic `Error` instead of an uncaught `RangeError: Offset is outside the bounds of the DataView`.
+- **Industrial Test Expansion (`test/malformedFuzz.test.ts`, `test/postprocMath.test.ts`, `test/perfGuard.test.ts`, `test/runTests.mjs`, `test/suite/liveVsCodeSuite.js`)**:
+  - Added malformed/0-byte/truncated-binary/NaN-Inf/dangling-ref fuzzing across all 10 Zero-Python parsers with strict rejection of `RangeError`/`TypeError`/`ReferenceError`.
+  - Added analytical continuum-mechanics verification (3D SO(3) rotation invariance of `σ1/σ2/σ3/σm/η/VonMises`, canonical hydrostatic/pure-shear/uniaxial stress states, ASME VIII Div.2 membrane/bending/Legendre-`P2` stress linearization) and exact Pure-TS ↔ Python `fem_workbench_core` numerical cross-checks across real VTU, Abaqus INP, and ANSYS CDB datasets.
+  - Added 15,000-hexahedron (< 1500 ms) performance regression guards for Z-set `.geof`+`.ut`+`.node`, Abaqus `.inp`, and Gmsh `.msh` v2.2, plus live Electron VS Code E2E coverage for Z-set `cube.ut` in Multi-Case Summary CSV, Environment Hub Singularity `.sif` picker, and untitled Python CodeLens.
+
 ## [0.5.1] - 2026-12-29
 
 ### Improved (Kaizen Deep-Audit Polish: Shared Task Runner, Linux Docker UID/GID, Singularity `--cleanenv`, Z-set `c3d13` & Endianness, Docs)
