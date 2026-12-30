@@ -8,6 +8,7 @@ import {
   validateCommText,
 } from '../parsers/commValidator.js';
 import { parseCodeAsterExport, validateCodeAsterExport } from '../parsers/exportParser.js';
+import { FemViewerProvider } from '../editors/femViewerProvider.js';
 
 export type { CommValidationIssue };
 export { validateCommText };
@@ -259,17 +260,52 @@ export class CodeAsterLanguageSupport {
 
     const selector: vscode.DocumentSelector = [{ language: 'code-aster-comm' }, { pattern: '**/*.comm' }];
 
+    const buildLiveGroupCompletions = (docUri: vscode.Uri): vscode.CompletionItem[] =>
+      FemViewerProvider.getActiveMeshGroups(docUri).map((g) => {
+        const item = new vscode.CompletionItem(g.name, vscode.CompletionItemKind.Value);
+        item.detail = `3D Mesh Group (${g.kind ?? 'group'}${typeof g.count === 'number' ? `, ${g.count}` : ''})`;
+        item.sortText = `0_${g.name}`;
+        return item;
+      });
+
     context.subscriptions.push(
-      vscode.languages.registerCompletionItemProvider(selector, {
-        provideCompletionItems: () =>
-          this.catalogCommands.map((cmd) => {
-            const item = new vscode.CompletionItem(cmd.name, vscode.CompletionItemKind.Function);
-            item.detail = cmd.signature;
-            item.documentation = new vscode.MarkdownString(cmd.summary);
-            item.insertText = new vscode.SnippetString(cmd.snippet);
-            return item;
-          }),
-      }),
+      vscode.languages.registerCompletionItemProvider(
+        selector,
+        {
+          provideCompletionItems: (document, position) => {
+            const linePrefix = document.lineAt(position).text.slice(0, position.character);
+            const liveGroups =
+              /\bGROUP_M[AN]\s*=|['"][^'"]*$/i.test(linePrefix) ? buildLiveGroupCompletions(document.uri) : [];
+            const cmdItems = this.catalogCommands.map((cmd) => {
+              const item = new vscode.CompletionItem(cmd.name, vscode.CompletionItemKind.Function);
+              item.detail = cmd.signature;
+              item.documentation = new vscode.MarkdownString(cmd.summary);
+              item.insertText = new vscode.SnippetString(cmd.snippet);
+              return item;
+            });
+            return [...liveGroups, ...cmdItems];
+          },
+        },
+        "'",
+        '"'
+      ),
+
+      vscode.languages.registerCompletionItemProvider(
+        [{ pattern: '**/*.inp' }, { language: 'python' }],
+        {
+          provideCompletionItems: (document, position) => {
+            const linePrefix = document.lineAt(position).text.slice(0, position.character);
+            if (!/\b(GROUP_M[AN]|ELSET|NSET|SURFACE|addPhysicalGroup|Physical)\b/i.test(linePrefix)) {
+              return undefined;
+            }
+            const items = buildLiveGroupCompletions(document.uri);
+            return items.length > 0 ? items : undefined;
+          },
+        },
+        '=',
+        "'",
+        '"'
+      ),
 
       vscode.languages.registerHoverProvider(selector, {
         provideHover: (document, position) => {

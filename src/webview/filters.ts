@@ -431,7 +431,8 @@ export function sampleScalarAlongLine(
   association: FieldAssociation,
   p0: [number, number, number],
   p1: [number, number, number],
-  numStations = 64
+  numStations = 64,
+  maxDistance?: number
 ): LineSample[] {
   const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
   if (len === 0 || points.length === 0 || scalars.length === 0) return [];
@@ -458,6 +459,7 @@ export function sampleScalarAlongLine(
   }
 
   const nItems = Math.min(Math.floor(sampleCoords.length / 3), scalars.length);
+  const maxDistSq = maxDistance && maxDistance > 0 ? maxDistance * maxDistance : Infinity;
   const out: LineSample[] = [];
   for (let i = 0; i < numStations; i++) {
     const t = i / Math.max(1, numStations - 1);
@@ -466,7 +468,7 @@ export function sampleScalarAlongLine(
     const qz = p0[2] + t * (p1[2] - p0[2]);
 
     let bestDistSq = Infinity;
-    let bestVal = 0;
+    let bestVal = Number.NaN;
     for (let k = 0; k < nItems; k++) {
       const dx = sampleCoords[k * 3] - qx;
       const dy = sampleCoords[k * 3 + 1] - qy;
@@ -477,7 +479,115 @@ export function sampleScalarAlongLine(
         bestVal = scalars[k];
       }
     }
-    out.push({ s: t * len, x: qx, y: qy, z: qz, value: bestVal });
+    out.push({ s: t * len, x: qx, y: qy, z: qz, value: bestDistSq <= maxDistSq ? bestVal : Number.NaN });
+  }
+  return out;
+}
+
+export interface TensorLineSample {
+  s: number;
+  tensor: [number, number, number, number, number, number];
+}
+
+/**
+ * Samples a 6-component (or 4/9-component) symmetric stress tensor along segment p0 -> p1
+ * in canonical [sxx, syy, szz, sxy, syz, sxz] order for true ASME VIII Div.2 tensor linearization.
+ */
+export function sampleTensorAlongLine(
+  points: Float32Array,
+  polys: Uint32Array,
+  rawTensor: Float32Array,
+  numComponents: number,
+  componentNames: string[],
+  association: FieldAssociation,
+  p0: [number, number, number],
+  p1: [number, number, number],
+  numStations = 64,
+  maxDistance?: number
+): TensorLineSample[] {
+  const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+  if (len === 0 || points.length === 0 || (numComponents !== 4 && numComponents !== 6 && numComponents !== 9)) {
+    return [];
+  }
+
+  let sampleCoords = points;
+  if (association !== 'point') {
+    const centroids: number[] = [];
+    let ptr = 0;
+    while (ptr < polys.length) {
+      const n = polys[ptr++];
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      for (let k = 0; k < n; k++) {
+        const pid = polys[ptr++];
+        cx += points[pid * 3];
+        cy += points[pid * 3 + 1];
+        cz += points[pid * 3 + 2];
+      }
+      if (n > 0) centroids.push(cx / n, cy / n, cz / n);
+    }
+    sampleCoords = Float32Array.from(centroids);
+  }
+
+  const upperNames = componentNames.map((n) => n.toUpperCase());
+  const isCodeAster =
+    numComponents === 6 &&
+    upperNames.length >= 6 &&
+    (upperNames[4].includes('XZ') || upperNames[4].includes('13')) &&
+    (upperNames[5].includes('YZ') || upperNames[5].includes('23'));
+  const isVoigt =
+    numComponents === 6 &&
+    upperNames.length >= 6 &&
+    (upperNames[3].includes('YZ') || upperNames[3].includes('23')) &&
+    (upperNames[5].includes('XY') || upperNames[5].includes('12'));
+
+  const nItems = Math.min(Math.floor(sampleCoords.length / 3), Math.floor(rawTensor.length / numComponents));
+  const maxDistSq = maxDistance && maxDistance > 0 ? maxDistance * maxDistance : Infinity;
+  const out: TensorLineSample[] = [];
+  for (let i = 0; i < numStations; i++) {
+    const t = i / Math.max(1, numStations - 1);
+    const qx = p0[0] + t * (p1[0] - p0[0]);
+    const qy = p0[1] + t * (p1[1] - p0[1]);
+    const qz = p0[2] + t * (p1[2] - p0[2]);
+
+    let bestDistSq = Infinity;
+    let bestIdx = -1;
+    for (let k = 0; k < nItems; k++) {
+      const dx = sampleCoords[k * 3] - qx;
+      const dy = sampleCoords[k * 3 + 1] - qy;
+      const dz = sampleCoords[k * 3 + 2] - qz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestIdx = k;
+      }
+    }
+    if (bestIdx < 0 || bestDistSq > maxDistSq) {
+      out.push({ s: t * len, tensor: [Number.NaN, Number.NaN, Number.NaN, Number.NaN, Number.NaN, Number.NaN] });
+      continue;
+    }
+    const b = bestIdx * numComponents;
+    let tensor: [number, number, number, number, number, number];
+    if (numComponents === 4) {
+      tensor = [rawTensor[b], rawTensor[b + 1], rawTensor[b + 2], rawTensor[b + 3], 0, 0];
+    } else if (numComponents === 9) {
+      tensor = [
+        rawTensor[b],
+        rawTensor[b + 4],
+        rawTensor[b + 8],
+        0.5 * (rawTensor[b + 1] + rawTensor[b + 3]),
+        0.5 * (rawTensor[b + 5] + rawTensor[b + 7]),
+        0.5 * (rawTensor[b + 2] + rawTensor[b + 6]),
+      ];
+    } else if (isCodeAster) {
+      tensor = [rawTensor[b], rawTensor[b + 1], rawTensor[b + 2], rawTensor[b + 3], rawTensor[b + 5], rawTensor[b + 4]];
+    } else if (isVoigt) {
+      tensor = [rawTensor[b], rawTensor[b + 1], rawTensor[b + 2], rawTensor[b + 5], rawTensor[b + 3], rawTensor[b + 4]];
+    } else {
+      tensor = [rawTensor[b], rawTensor[b + 1], rawTensor[b + 2], rawTensor[b + 3], rawTensor[b + 4], rawTensor[b + 5]];
+    }
+    out.push({ s: t * len, tensor });
   }
   return out;
 }

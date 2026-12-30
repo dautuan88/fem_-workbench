@@ -175,6 +175,7 @@ export function buildWebviewShellHtml(): string {
               </div>
               <input id="inp-group-filter" class="fw-input hidden" type="search" placeholder="Filter groups (Ctrl+click / click multi)..." />
               <div id="group-chips" class="fw-group-chips"></div>
+              <div id="group-integral-bar" class="fw-entity-card hidden" style="margin-top:6px;font-size:10px;line-height:1.45"></div>
             </div>
 
             <details class="fw-accordion" data-cat="color" open>
@@ -515,14 +516,22 @@ export function renderLineProfileSvg(
   let minY = Infinity;
   let maxY = -Infinity;
   for (const pt of samples) {
+    if (!Number.isFinite(pt.value)) continue;
     if (pt.value < minY) minY = pt.value;
     if (pt.value > maxY) maxY = pt.value;
   }
+  if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    return `<text x="320" y="64" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">No finite mesh samples along line (void/gap)</text>`;
+  }
   if (scl) {
-    if (scl.linStart < minY) minY = scl.linStart;
-    if (scl.linStart > maxY) maxY = scl.linStart;
-    if (scl.linEnd < minY) minY = scl.linEnd;
-    if (scl.linEnd > maxY) maxY = scl.linEnd;
+    if (Number.isFinite(scl.linStart)) {
+      if (scl.linStart < minY) minY = scl.linStart;
+      if (scl.linStart > maxY) maxY = scl.linStart;
+    }
+    if (Number.isFinite(scl.linEnd)) {
+      if (scl.linEnd < minY) minY = scl.linEnd;
+      if (scl.linEnd > maxY) maxY = scl.linEnd;
+    }
   }
   if (minY === maxY) maxY = minY + 1e-9;
 
@@ -534,13 +543,24 @@ export function renderLineProfileSvg(
   const padT = 12;
   const padB = 20;
 
-  const ptsAttr = samples
-    .map((pt) => {
-      const px = padL + (pt.s / maxS) * (W - padL - padR);
-      const py = H - padB - ((pt.value - minY) / (maxY - minY)) * (H - padT - padB);
-      return `${px.toFixed(1)},${py.toFixed(1)}`;
-    })
-    .join(' ');
+  const polyRuns: string[][] = [];
+  let curRun: string[] = [];
+  for (const pt of samples) {
+    if (!Number.isFinite(pt.value)) {
+      if (curRun.length > 0) {
+        polyRuns.push(curRun);
+        curRun = [];
+      }
+      continue;
+    }
+    const px = padL + (pt.s / maxS) * (W - padL - padR);
+    const py = H - padB - ((pt.value - minY) / (maxY - minY)) * (H - padT - padB);
+    curRun.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+  }
+  if (curRun.length > 0) polyRuns.push(curRun);
+  const polylinesSvg = polyRuns
+    .map((run) => `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${run.join(' ')}"/>`)
+    .join('\n      ');
 
   let sclLineSvg = '';
   if (scl) {
@@ -558,7 +578,7 @@ export function renderLineProfileSvg(
       <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
       <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#475569" stroke-width="1"/>
       ${sclLineSvg}
-      <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${ptsAttr}"/>
+      ${polylinesSvg}
       <text x="4" y="${padT + 8}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(maxY)}</text>
       <text x="4" y="${H - padB}" fill="#cbd5e1" font-size="10" font-family="monospace">${formatNum(minY)}</text>
       <text x="${padL}" y="${H - 5}" fill="#94a3b8" font-size="10" font-family="monospace">s=0</text>

@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -193,7 +194,6 @@ export class CodeAsterRunner {
 
     const messEntry = manifest.files.find((f) => f.type.toLowerCase() === 'mess');
     const messPath = messEntry ? path.resolve(cwd, messEntry.path) : null;
-    let pollTimer: ReturnType<typeof setInterval> | undefined;
 
     await executeTrackedFemTask({
       definition: { type: 'femWorkbench', solver: 'code_aster', exportFile: exportUri.fsPath },
@@ -206,21 +206,7 @@ export class CodeAsterRunner {
       onDidStart: () => {
         if (!messPath) return;
         const panel = this.getOrCreateConvergencePanel(messPath, fileName);
-        pollTimer = setInterval(() => {
-          void this.refreshConvergencePanel(panel, messPath);
-        }, 1200);
-        panel.onDidDispose(() => {
-          if (pollTimer) {
-            clearInterval(pollTimer);
-            pollTimer = undefined;
-          }
-        });
-      },
-      onCleanup: () => {
-        if (pollTimer) {
-          clearInterval(pollTimer);
-          pollTimer = undefined;
-        }
+        void this.refreshConvergencePanel(panel, messPath);
       },
       onStartError: (err) => {
         vscode.window.showErrorMessage(`Failed to start Code_Aster task: ${String(err)}`);
@@ -267,11 +253,47 @@ export class CodeAsterRunner {
       'femWorkbench.convergence',
       `Convergence: ${label ?? path.basename(messPath)}`,
       { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-      { enableScripts: false }
+      { enableScripts: true }
     );
     this.convergencePanels.set(messPath, panel);
-    panel.onDidDispose(() => this.convergencePanels.delete(messPath));
-    void this.refreshConvergencePanel(panel, messPath);
+
+    const msgSub = panel.webview.onDidReceiveMessage(async (msg: { type?: string; line?: number }) => {
+      if (msg.type === 'revealMessLine' && typeof msg.line === 'number') {
+        try {
+          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(messPath));
+          const ln = Math.max(0, Math.min(doc.lineCount - 1, msg.line - 1));
+          const pos = new vscode.Position(ln, 0);
+          const ed = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preserveFocus: false });
+          ed.selection = new vscode.Selection(pos, pos);
+          ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+        } catch {
+          // .mess unreadable
+        }
+      }
+    });
+
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(vscode.Uri.file(path.dirname(messPath)), path.basename(messPath))
+    );
+    let tailTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleRefresh = () => {
+      if (tailTimer) clearTimeout(tailTimer);
+      tailTimer = setTimeout(() => {
+        tailTimer = undefined;
+        void this.refreshConvergencePanel(panel, messPath);
+      }, 500);
+    };
+    const chSub = watcher.onDidChange(scheduleRefresh);
+    const crSub = watcher.onDidCreate(scheduleRefresh);
+
+    panel.onDidDispose(() => {
+      if (tailTimer) clearTimeout(tailTimer);
+      chSub.dispose();
+      crSub.dispose();
+      watcher.dispose();
+      msgSub.dispose();
+      this.convergencePanels.delete(messPath);
+    });
     return panel;
   }
 
@@ -296,12 +318,13 @@ export class CodeAsterRunner {
     }
     if (this.convergencePanels.get(messPath) !== panel) return;
     const pts = parseCodeAsterMessConvergence(text);
+    const alarms = parseCodeAsterMessDiagnostics(text);
     const note =
       pts.length === 0
-        ? 'No Newton nonlinear (STAT_NON_LINE / THER_NON_LINE) convergence rows found yet in .mess.'
-        : `Parsed ${pts.length} Newton iteration(s) from ${path.basename(messPath)}.`;
+        ? `No Newton nonlinear convergence rows yet in ${path.basename(messPath)} (live tail active · ${alarms.length} diagnostic(s)).`
+        : `Parsed ${pts.length} Newton iteration(s) from ${path.basename(messPath)} (live tail active · ${alarms.length} diagnostic(s)).`;
     try {
-      panel.webview.html = renderConvergenceHtml(path.basename(messPath), pts, note);
+      panel.webview.html = renderConvergenceHtml(path.basename(messPath), pts, note, alarms);
     } catch {
       // Panel disposed concurrently
     }
@@ -337,7 +360,8 @@ function escapeHtml(text: string): string {
 export function renderConvergenceHtml(
   title: string,
   points: CodeAsterConvergencePoint[],
-  note: string
+  note: string,
+  alarms: Array<{ severity: string; code: string; message: string; lineInMess: number }> = []
 ): string {
   const W = 680;
   const H = 240;
@@ -385,31 +409,60 @@ export function renderConvergenceHtml(
     )
     .join('');
 
+  const alarmsHtml =
+    alarms.length > 0
+      ? `<div class="alarms"><h3>Code_Aster Diagnostics (${alarms.length})</h3>${alarms
+          .slice(0, 30)
+          .map(
+            (a) =>
+              `<button class="alarm-item ${a.severity === 'error' ? 'err' : 'warn'}" data-line="${a.lineInMess}"><strong>[${escapeHtml(a.code)}]</strong> L${a.lineInMess}: ${escapeHtml(a.message)}</button>`
+          )
+          .join('')}</div>`
+      : '';
+
+  const nonce = crypto.randomBytes(16).toString('base64');
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';" />
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }
   h2 { margin: 0 0 6px; font-size: 16px; color: #38bdf8; }
+  h3 { margin: 14px 0 6px; font-size: 13px; color: #fbbf24; }
   .note { font-size: 12px; color: #94a3b8; margin-bottom: 12px; }
   svg { width: 100%; max-width: 720px; background: #0b1120; border: 1px solid rgba(148,163,184,0.22); border-radius: 8px; }
   table { border-collapse: collapse; width: 100%; max-width: 720px; margin-top: 14px; font-size: 12px; font-family: ui-monospace, monospace; }
   th, td { padding: 5px 8px; border-bottom: 1px solid rgba(148,163,184,0.18); text-align: right; }
   th:first-child, td:first-child { text-align: left; }
   th { color: #94a3b8; font-weight: 600; }
+  .alarms { max-width: 720px; display: flex; flex-direction: column; gap: 4px; }
+  .alarm-item { text-align: left; cursor: pointer; border-radius: 4px; padding: 5px 8px; font-size: 11px; font-family: ui-monospace, monospace; border: 1px solid rgba(148,163,184,0.22); background: #1e293b; color: #e2e8f0; }
+  .alarm-item.err { border-color: rgba(248,113,113,0.5); color: #fecaca; }
+  .alarm-item.warn { border-color: rgba(251,191,36,0.4); color: #fde68a; }
+  .alarm-item:hover { background: #334155; }
 </style>
 </head>
 <body>
   <h2>Code_Aster Newton Convergence: ${escapeHtml(title)}</h2>
   <div class="note">${escapeHtml(note)}</div>
   <svg viewBox="0 0 ${W} ${H}">${svgBody}</svg>
+  ${alarmsHtml}
   ${
     points.length > 0
       ? `<table><thead><tr><th>#</th><th>INST</th><th>ITER_GLOB</th><th>RESI_GLOB_RELA</th><th>RESI_GLOB_MAXI</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
       : ''
   }
+  <script nonce="${nonce}">
+    const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
+    document.querySelectorAll('.alarm-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const line = parseInt(btn.getAttribute('data-line') || '1', 10);
+        if (vscode && Number.isFinite(line)) vscode.postMessage({ type: 'revealMessLine', line });
+      });
+    });
+  </script>
 </body>
 </html>`;
 }

@@ -219,5 +219,6 @@ export type WebviewToHostMessage =
   | { type: 'saveCsvExport'; suggestedName: string; csvContent: string }
   | { type: 'setSubdivideQuadratic'; enabled: boolean }
   | { type: 'saveViewerPrefs'; prefs: ViewerPreferences }
+  | { type: 'syncMeshGroups'; groups: Array<{ name: string; kind?: string; count?: number }> }
   | { type: 'runHostCommand'; command: string }
   | { type: 'logError'; message: string };

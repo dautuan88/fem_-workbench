@@ -49,7 +49,9 @@ import {
   chooseDefaultComponent,
   ColorScaleMode,
   computeAsmeStressLinearization,
+  computeAsmeTensorStressLinearization,
   computeFieldDifference,
+  computeGroupSurfaceIntegral,
   computeHistogramBins,
   computeMinMaxLocations,
   computePercentileRange,
@@ -88,6 +90,7 @@ import {
   findSurfaceCellsTouchingNodes,
   LineSample,
   sampleScalarAlongLine,
+  sampleTensorAlongLine,
 } from './filters.js';
 
 declare function acquireVsCodeApi(): {
@@ -380,6 +383,7 @@ class FemWebviewApp {
   private elChkCadPoints!: HTMLInputElement;
   private elGroupsSection!: HTMLElement;
   private elGroupChips!: HTMLElement;
+  private elGroupIntegralBar!: HTMLElement;
   private elGroupsSummary!: HTMLElement;
   private elBtnGroupsClear!: HTMLButtonElement;
   private elGroupNodeOptRow!: HTMLElement;
@@ -523,6 +527,7 @@ class FemWebviewApp {
     this.elChkCadPoints = root.querySelector('#chk-cad-points')!;
     this.elGroupsSection = root.querySelector('#groups-section')!;
     this.elGroupChips = root.querySelector('#group-chips')!;
+    this.elGroupIntegralBar = root.querySelector('#group-integral-bar')!;
     this.elGroupsSummary = root.querySelector('#lbl-groups-summary')!;
     this.elBtnGroupsClear = root.querySelector('#btn-groups-clear')!;
     this.elGroupNodeOptRow = root.querySelector('#group-node-opt-row')!;
@@ -2184,7 +2189,16 @@ class FemWebviewApp {
   private onDatasetLoaded(): void {
     if (!this.payload) return;
     const h = this.payload.header;
+    this.ghostGeomKey = null;
     const isSameFileReload = this.loadedSourcePath !== null && this.loadedSourcePath === h.sourcePath;
+    vscode.postMessage({
+      type: 'syncMeshGroups',
+      groups: (h.groups ?? []).map((g) => ({
+        name: g.name,
+        kind: g.kind,
+        count: g.count ?? g.surfaceCellIndices?.length ?? g.nodeIndices?.length,
+      })),
+    });
     const prevField = this.activeFieldName;
     const prevComp = this.activeComponent;
     const prevStep = this.activeStep;
@@ -2958,6 +2972,79 @@ class FemWebviewApp {
       assoc = activeField.association;
     }
 
+    // Update live Physical Group Integral Bar using undeformed base-mesh geometry (physically invariant to warp scale & volume slice)
+    if (this.selectedGroupKeys.size > 0) {
+      const basePtsForInt = groupBaseCtx.payload.sliceFloat32(groupBaseCtx.ts.pointsBuffer);
+      const basePolysForInt = groupBaseCtx.payload.sliceUint32(groupBaseCtx.ts.polysBuffer);
+      const baseFields = this.getCombinedFields(groupBaseCtx.ts);
+      const baseActiveField = baseFields.find((f) => f.name === this.activeFieldName);
+      const baseScalars =
+        !isVolumeSlice
+          ? scalars
+          : baseActiveField
+            ? computeScalarArray(baseActiveField, this.getFieldData(groupBaseCtx.payload, baseActiveField), this.activeComponent)
+            : new Float32Array(0);
+      const baseAssoc: FieldAssociation = baseActiveField?.association ?? assoc;
+
+      const isExtensiveVec = (name: string) => /FORC|RF|REAC|FLUX|MOMENT/i.test(name);
+      const vecField =
+        baseActiveField &&
+        (baseActiveField.numComponents === 2 || baseActiveField.numComponents === 3) &&
+        baseActiveField.association === 'point'
+          ? baseActiveField
+          : baseFields.find(
+              (f) =>
+                f.association === 'point' &&
+                (f.numComponents === 2 || f.numComponents === 3) &&
+                isExtensiveVec(f.name)
+            ) ??
+            baseFields.find(
+              (f) =>
+                f.association === 'point' &&
+                (f.numComponents === 2 || f.numComponents === 3) &&
+                /DEPL|DISP|^U$/i.test(f.name)
+            );
+      const vecData = vecField ? this.getFieldData(groupBaseCtx.payload, vecField) : undefined;
+      const gInt = computeGroupSurfaceIntegral(
+        basePtsForInt,
+        basePolysForInt,
+        isVolumeSlice ? null : groupMasks.allowedCells,
+        groupMasks.highlightedNodes,
+        baseScalars,
+        baseAssoc,
+        vecData,
+        vecField?.numComponents ?? 0
+      );
+      const linesHtml: string[] = [];
+      if (gInt.cellCount > 0) {
+        linesHtml.push(`<strong>Area:</strong> ${formatNum(gInt.surfaceArea)} (${gInt.cellCount} faces · ${gInt.nodeCount} nodes)`);
+      } else {
+        linesHtml.push(`<strong>Selected:</strong> ${gInt.nodeCount} nodes`);
+      }
+      if (gInt.scalarMean !== null && gInt.scalarMin !== null && gInt.scalarMax !== null) {
+        const intPart = gInt.surfaceIntegral !== null ? ` · ∫dA=${formatNum(gInt.surfaceIntegral)}` : '';
+        linesHtml.push(
+          `<strong>${this.escapeHtml(baseActiveField?.name ?? 'Scalar')}:</strong> Mean=${formatNum(gInt.scalarMean)} [${formatNum(gInt.scalarMin)} .. ${formatNum(gInt.scalarMax)}]${intPart}`
+        );
+      }
+      if (gInt.vectorSum && gInt.vectorSumMag !== null && vecField) {
+        if (isExtensiveVec(vecField.name)) {
+          linesHtml.push(
+            `<strong>Σ${this.escapeHtml(vecField.name)}:</strong> (${gInt.vectorSum.map((v) => formatNum(v)).join(', ')}) |Σ|=${formatNum(gInt.vectorSumMag)}`
+          );
+        } else if (gInt.nodeCount > 0) {
+          const meanVec = gInt.vectorSum.map((v) => v / gInt.nodeCount);
+          linesHtml.push(
+            `<strong>Mean ${this.escapeHtml(vecField.name)}:</strong> (${meanVec.map((v) => formatNum(v)).join(', ')})`
+          );
+        }
+      }
+      this.elGroupIntegralBar.innerHTML = linesHtml.join('<br/>');
+      this.elGroupIntegralBar.classList.remove('hidden');
+    } else {
+      this.elGroupIntegralBar.classList.add('hidden');
+    }
+
     const needCellFilter = groupMasks.allowedCells !== null || (this.thresholdEnabled && Boolean(activeField));
     if (needCellFilter && polys.length > 0) {
       const threshSpec =
@@ -3473,6 +3560,9 @@ class FemWebviewApp {
       p1 = this.plotAxis === 'x' ? [b[1], cy, cz] : this.plotAxis === 'y' ? [cx, b[3], cz] : [cx, cy, b[5]];
     }
 
+    const modelDiag = Math.hypot(b[1] - b[0], b[3] - b[2], b[5] - b[4]);
+    const voidCutoff = modelDiag > 0 ? 0.2 * modelDiag : undefined;
+
     const samples = sampleScalarAlongLine(
       this.activeRenderPoints,
       this.activeRenderPolys,
@@ -3480,7 +3570,8 @@ class FemWebviewApp {
       this.activeRenderAssoc,
       p0,
       p1,
-      64
+      64,
+      voidCutoff
     );
     this.lastLineSamples = samples;
     if (samples.length === 0) {
@@ -3495,11 +3586,55 @@ class FemWebviewApp {
         ? `Plot Over Line (${this.activeFieldName} along picked A → B, len=${formatNum(maxS)})`
         : `Plot Over Line (${this.activeFieldName} along ${this.plotAxis.toUpperCase()} centerline)`;
 
-    const scl = this.asmeSclEnabled ? computeAsmeStressLinearization(samples) : null;
+    let scl: AsmeLinearizationResult | null = null;
+    let sclLabel = '';
+    if (this.asmeSclEnabled) {
+      const af = this.activeFieldMeta;
+      const isTensorField = Boolean(af && (af.numComponents === 4 || af.numComponents === 6 || af.numComponents === 9));
+      const curCtx = this.getCurrentStepTs();
+      if (af && isTensorField && curCtx) {
+        let rawTensor = this.getFieldData(curCtx.payload, af);
+        if (this.activeRenderAssoc !== 'point' && this.activeCellToSourceCell) {
+          const nc = af.numComponents;
+          const remapped = new Float32Array(this.activeCellToSourceCell.length * nc);
+          for (let i = 0; i < this.activeCellToSourceCell.length; i++) {
+            const srcCell = this.activeCellToSourceCell[i];
+            const srcOff = srcCell * nc;
+            if (srcOff + nc <= rawTensor.length) {
+              remapped.set(rawTensor.subarray(srcOff, srcOff + nc), i * nc);
+            }
+          }
+          rawTensor = remapped;
+        }
+        const tSamples = sampleTensorAlongLine(
+          this.activeRenderPoints,
+          this.activeRenderPolys,
+          rawTensor,
+          af.numComponents,
+          af.componentNames,
+          this.activeRenderAssoc,
+          p0,
+          p1,
+          64,
+          voidCutoff
+        );
+        const tScl = computeAsmeTensorStressLinearization(tSamples);
+        if (tScl) {
+          scl = tScl;
+          sclLabel = `ASME SCL [6-Tensor] (t=${formatNum(tScl.thickness)}): Pm=${formatNum(tScl.membrane)} | Pb=${formatNum(tScl.bending)} | Max|Pm+Pb|=${formatNum(tScl.pmPlusPbMax)} | Tresca=${formatNum(tScl.trescaPmPlusPbMax)} | Peak(A/B)=${formatNum(tScl.peakStart)} / ${formatNum(tScl.peakEnd)}`;
+        }
+      }
+      if (!scl) {
+        scl = computeAsmeStressLinearization(samples);
+        if (scl) {
+          sclLabel = `ASME SCL [scalar approx] (t=${formatNum(scl.thickness)}): Pm=${formatNum(scl.membrane)} | Pb=${formatNum(scl.bending)} | Max|Pm+Pb|=${formatNum(scl.pmPlusPbMax)} | Peak(A/B)=${formatNum(scl.peakStart)} / ${formatNum(scl.peakEnd)}`;
+        }
+      }
+    }
     this.lastAsmeScl = scl;
     if (scl) {
       this.elAsmeSclBar.classList.remove('hidden');
-      this.elAsmeSclBar.textContent = `ASME SCL (t=${formatNum(scl.thickness)}): Pm=${formatNum(scl.membrane)} | Pb=${formatNum(scl.bending)} | Max|Pm+Pb|=${formatNum(scl.pmPlusPbMax)} | Peak(A/B)=${formatNum(scl.peakStart)} / ${formatNum(scl.peakEnd)}`;
+      this.elAsmeSclBar.textContent = sclLabel;
     } else {
       this.elAsmeSclBar.classList.add('hidden');
     }

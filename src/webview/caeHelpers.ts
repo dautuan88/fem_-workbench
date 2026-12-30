@@ -1299,4 +1299,278 @@ export function computeSymmetricRange(values: Float32Array): [number, number] {
   return [-maxAbs, maxAbs];
 }
 
+export interface AsmeTensorLinearizationResult extends AsmeLinearizationResult {
+  mode: 'tensor6';
+  membraneTensor: [number, number, number, number, number, number];
+  bendingTensor: [number, number, number, number, number, number];
+  trescaPm: number;
+  trescaPmPlusPbMax: number;
+}
+
+function tensorVonMises(t: readonly [number, number, number, number, number, number]): number {
+  const [sxx, syy, szz, sxy, syz, sxz] = t;
+  const d1 = sxx - syy;
+  const d2 = syy - szz;
+  const d3 = szz - sxx;
+  return Math.sqrt(Math.max(0, 0.5 * (d1 * d1 + d2 * d2 + d3 * d3 + 6 * (sxy * sxy + syz * syz + sxz * sxz))));
+}
+
+function tensorTresca(t: readonly [number, number, number, number, number, number]): number {
+  const buf = new Float32Array([t[0], t[1], t[2], t[3], t[4], t[5]]);
+  const s1 = computeStressInvariantFromBuffer(buf, 6, '__principal_1__', ['XX', 'YY', 'ZZ', 'XY', 'YZ', 'XZ'])[0];
+  const s3 = computeStressInvariantFromBuffer(buf, 6, '__principal_3__', ['XX', 'YY', 'ZZ', 'XY', 'YZ', 'XZ'])[0];
+  return Math.abs(s1 - s3);
+}
+
+/**
+ * True ASME BPVC Section VIII Div.2 Part 5 Stress Linearization on a 6-component symmetric
+ * stress tensor [sxx, syy, szz, sxy, syz, sxz]: linearizes each component independently along
+ * the SCL, then evaluates Von Mises & Tresca equivalents of Pm, Pb, Pm±Pb, and Peak F tensors.
+ * Fixes the scalar-Von-Mises bug where pure bending yielded Pb = 0.
+ */
+export function computeAsmeTensorStressLinearization(
+  samples: ReadonlyArray<{ s: number; tensor: readonly [number, number, number, number, number, number] }>
+): AsmeTensorLinearizationResult | null {
+  const valid = samples.filter(
+    (pt) => Number.isFinite(pt.s) && pt.tensor.every((v) => Number.isFinite(v))
+  );
+  if (valid.length < 2) return null;
+  const s0 = valid[0].s;
+  const sEnd = valid[valid.length - 1].s;
+  const t = sEnd - s0;
+  if (!Number.isFinite(t) || t <= 1e-12) return null;
+
+  // Preserve NaN void gaps inside [s0, sEnd] so computeAsmeStressLinearization skips void segments
+  // rather than trapezoidally bridging across holes/cavities.
+  const firstValidIdx = samples.findIndex((pt) => Number.isFinite(pt.s) && pt.tensor.every((v) => Number.isFinite(v)));
+  let lastValidIdx = samples.length - 1;
+  while (
+    lastValidIdx > firstValidIdx &&
+    !(Number.isFinite(samples[lastValidIdx].s) && samples[lastValidIdx].tensor.every((v) => Number.isFinite(v)))
+  ) {
+    lastValidIdx--;
+  }
+  const bounded = samples.slice(firstValidIdx, lastValidIdx + 1);
+
+  const pm: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  const pb: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  const linStartT: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  const linEndT: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  const peakStartT: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  const peakEndT: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+
+  for (let c = 0; c < 6; c++) {
+    const compRes = computeAsmeStressLinearization(bounded.map((pt) => ({ s: pt.s, value: pt.tensor[c] })));
+    if (!compRes) return null;
+    pm[c] = compRes.membrane;
+    pb[c] = compRes.bending;
+    linStartT[c] = compRes.linStart;
+    linEndT[c] = compRes.linEnd;
+    peakStartT[c] = compRes.peakStart;
+    peakEndT[c] = compRes.peakEnd;
+  }
+
+  const membrane = tensorVonMises(pm);
+  const bending = tensorVonMises(pb);
+  const linStart = tensorVonMises(linStartT);
+  const linEnd = tensorVonMises(linEndT);
+  const peakStart = tensorVonMises(peakStartT);
+  const peakEnd = tensorVonMises(peakEndT);
+  const trescaPm = tensorTresca(pm);
+  const trescaPmPlusPbMax = Math.max(tensorTresca(linStartT), tensorTresca(linEndT));
+
+  let maxAbsPeak = 0;
+  for (const pt of valid) {
+    const u = ((pt.s - s0) / t) * 2 - 1;
+    const pkT: [number, number, number, number, number, number] = [
+      pt.tensor[0] - (pm[0] + pb[0] * u),
+      pt.tensor[1] - (pm[1] + pb[1] * u),
+      pt.tensor[2] - (pm[2] + pb[2] * u),
+      pt.tensor[3] - (pm[3] + pb[3] * u),
+      pt.tensor[4] - (pm[4] + pb[4] * u),
+      pt.tensor[5] - (pm[5] + pb[5] * u),
+    ];
+    const pkVm = tensorVonMises(pkT);
+    if (pkVm > maxAbsPeak) maxAbsPeak = pkVm;
+  }
+
+  return {
+    mode: 'tensor6',
+    thickness: t,
+    membrane,
+    bending,
+    linStart,
+    linEnd,
+    peakStart,
+    peakEnd,
+    maxAbsPeak,
+    pmPlusPbMax: Math.max(linStart, linEnd),
+    membraneTensor: pm,
+    bendingTensor: pb,
+    trescaPm,
+    trescaPmPlusPbMax,
+  };
+}
+
+export interface GroupIntegralSummary {
+  surfaceArea: number;
+  cellCount: number;
+  nodeCount: number;
+  scalarMin: number | null;
+  scalarMax: number | null;
+  scalarMean: number | null;
+  surfaceIntegral: number | null;
+  vectorSum: [number, number, number] | null;
+  vectorSumMag: number | null;
+}
+
+/**
+ * Computes exact surface area, area-weighted mean, surface integral, min/max, and nodal
+ * 3D vector sum (e.g. reaction forces FORC_NODA / RF) on selected Physical Groups.
+ */
+export function computeGroupSurfaceIntegral(
+  points: Float32Array,
+  polys: Uint32Array,
+  selectedCellIndices: ReadonlySet<number> | null,
+  selectedNodeIndices: ReadonlySet<number>,
+  scalars: Float32Array,
+  association: 'point' | 'cell' | 'gauss' | 'elno' | 'field',
+  vectorData?: Float32Array,
+  vectorNumComponents = 0
+): GroupIntegralSummary {
+  let surfaceArea = 0;
+  let cellCount = 0;
+  let intScalar = 0;
+  let sMin = Infinity;
+  let sMax = -Infinity;
+  const touchedNodes = new Set<number>();
+
+  if (selectedCellIndices && selectedCellIndices.size > 0 && polys.length > 0) {
+    let ptr = 0;
+    let ci = 0;
+    while (ptr < polys.length) {
+      const n = polys[ptr++];
+      if (n <= 0 || ptr + n > polys.length) break;
+      if (selectedCellIndices.has(ci)) {
+        cellCount++;
+        const i0 = polys[ptr];
+        const x0 = points[i0 * 3];
+        const y0 = points[i0 * 3 + 1];
+        const z0 = points[i0 * 3 + 2];
+        let cellArea = 0;
+        let cellIntScalar = 0;
+        const v0 = association === 'point' && i0 < scalars.length ? scalars[i0] : Number.NaN;
+        for (let k = 0; k < n; k++) {
+          const pid = polys[ptr + k];
+          touchedNodes.add(pid);
+          if (association === 'point' && pid < scalars.length && Number.isFinite(scalars[pid])) {
+            const v = scalars[pid];
+            if (v < sMin) sMin = v;
+            if (v > sMax) sMax = v;
+          }
+          if (k >= 1 && k + 1 < n) {
+            const ia = polys[ptr + k];
+            const ib = polys[ptr + k + 1];
+            const ax = points[ia * 3] - x0;
+            const ay = points[ia * 3 + 1] - y0;
+            const az = points[ia * 3 + 2] - z0;
+            const bx = points[ib * 3] - x0;
+            const by = points[ib * 3 + 1] - y0;
+            const bz = points[ib * 3 + 2] - z0;
+            const cx = ay * bz - az * by;
+            const cy = az * bx - ax * bz;
+            const cz = ax * by - ay * bx;
+            const triArea = 0.5 * Math.hypot(cx, cy, cz);
+            cellArea += triArea;
+            if (association === 'point' && ia < scalars.length && ib < scalars.length) {
+              const va = scalars[ia];
+              const vb = scalars[ib];
+              if (Number.isFinite(v0) && Number.isFinite(va) && Number.isFinite(vb)) {
+                cellIntScalar += ((v0 + va + vb) / 3) * triArea;
+              }
+            }
+          }
+        }
+        surfaceArea += cellArea;
+        if (association === 'point') {
+          intScalar += cellIntScalar;
+        } else if (ci < scalars.length && Number.isFinite(scalars[ci])) {
+          const v = scalars[ci];
+          intScalar += v * cellArea;
+          if (v < sMin) sMin = v;
+          if (v > sMax) sMax = v;
+        }
+      }
+      ptr += n;
+      ci++;
+    }
+  }
+
+  for (const nid of selectedNodeIndices) {
+    touchedNodes.add(nid);
+  }
+
+  let nodalSum = 0;
+  let nodalCnt = 0;
+  if (cellCount === 0 && touchedNodes.size > 0 && association === 'point' && scalars.length > 0) {
+    for (const nid of touchedNodes) {
+      if (nid < scalars.length && Number.isFinite(scalars[nid])) {
+        const v = scalars[nid];
+        nodalSum += v;
+        nodalCnt++;
+        if (v < sMin) sMin = v;
+        if (v > sMax) sMax = v;
+      }
+    }
+  }
+
+  let vectorSum: [number, number, number] | null = null;
+  let vectorSumMag: number | null = null;
+  if (vectorData && (vectorNumComponents === 2 || vectorNumComponents === 3) && touchedNodes.size > 0) {
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let validVecs = 0;
+    for (const nid of touchedNodes) {
+      const b = nid * vectorNumComponents;
+      if (b + vectorNumComponents <= vectorData.length) {
+        const vx = vectorData[b];
+        const vy = vectorData[b + 1];
+        const vz = vectorNumComponents >= 3 ? vectorData[b + 2] : 0;
+        if (Number.isFinite(vx) && Number.isFinite(vy) && Number.isFinite(vz)) {
+          sx += vx;
+          sy += vy;
+          sz += vz;
+          validVecs++;
+        }
+      }
+    }
+    if (validVecs > 0) {
+      vectorSum = [sx, sy, sz];
+      vectorSumMag = Math.hypot(sx, sy, sz);
+    }
+  }
+
+  const hasScalar = Number.isFinite(sMin) && Number.isFinite(sMax);
+  const scalarMean =
+    surfaceArea > 0 && hasScalar
+      ? intScalar / surfaceArea
+      : nodalCnt > 0
+        ? nodalSum / nodalCnt
+        : null;
+
+  return {
+    surfaceArea,
+    cellCount,
+    nodeCount: touchedNodes.size,
+    scalarMin: hasScalar ? sMin : null,
+    scalarMax: hasScalar ? sMax : null,
+    scalarMean,
+    surfaceIntegral: surfaceArea > 0 && hasScalar ? intScalar : null,
+    vectorSum,
+    vectorSumMag,
+  };
+}
+
+
 

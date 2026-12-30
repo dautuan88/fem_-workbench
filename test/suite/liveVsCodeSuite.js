@@ -678,11 +678,17 @@ exports.run = async () => {
     if (lineBtn) lineBtn.click();
     if (nodeBtn) nodeBtn.click();
     const summary = document.getElementById('lbl-groups-summary')?.textContent || '';
+    const integralBar = document.getElementById('group-integral-bar');
+    const integralVisible = Boolean(integralBar && !integralBar.classList.contains('hidden'));
+    const integralText = integralBar?.textContent || '';
     document.getElementById('btn-groups-all')?.click();
-    return { hasBoth: Boolean(lineBtn && nodeBtn), summary };
+    return { hasBoth: Boolean(lineBtn && nodeBtn), summary, integralVisible, integralText };
   })()`);
-  assert.equal(vtuMultiGrp.hasBoth && vtuMultiGrp.summary === '2 selected', true,
-    `Expected VTU multi-select Line+Node in VS Code, got ${JSON.stringify(vtuMultiGrp)}`);
+  assert.equal(
+    vtuMultiGrp.hasBoth && vtuMultiGrp.summary === '2 selected' && vtuMultiGrp.integralVisible && vtuMultiGrp.integralText.includes('Selected:'),
+    true,
+    `Expected VTU multi-select Line+Node + Group Integral Bar in VS Code, got ${JSON.stringify(vtuMultiGrp)}`
+  );
 
   // Real canvas pointer orbit, Probe hit, Measure distance, and Picked A->B Plot Over Line
   const isoBtn = await getSelectorScreenPoint(wbCdp, vtuCdp, '#viewcube .cam-preset[data-view="iso"]');

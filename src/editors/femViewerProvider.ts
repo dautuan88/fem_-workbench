@@ -58,6 +58,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       reload?: () => Promise<void>;
       lazyPvdSteps?: LazyPvdStepSpec[];
       lazyPvdStepCache?: Map<number, Uint8Array>;
+      groups?: Array<{ name: string; kind?: string; count?: number }>;
     }
   >();
 
@@ -71,6 +72,32 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         void state.reload();
       }
     }
+  }
+
+  public static getActiveMeshGroups(
+    docUri?: vscode.Uri
+  ): Array<{ name: string; kind?: string; count?: number }> {
+    const docDir = docUri ? path.dirname(docUri.fsPath) : null;
+    const seen = new Map<string, { name: string; kind?: string; count?: number }>();
+    const addFrom = (groups?: Array<{ name: string; kind?: string; count?: number }>) => {
+      if (!groups) return;
+      for (const g of groups) {
+        if (g.name && !seen.has(g.name)) seen.set(g.name, g);
+      }
+    };
+    if (docDir) {
+      for (const state of FemViewerProvider.allPanels.values()) {
+        if (path.dirname(state.uri.fsPath) === docDir) {
+          addFrom(state.groups);
+        }
+      }
+    }
+    if (seen.size === 0) {
+      for (const state of FemViewerProvider.allPanels.values()) {
+        addFrom(state.groups);
+      }
+    }
+    return Array.from(seen.values());
   }
 
   public static notifyGroupSelection(docUri: vscode.Uri, groupName: string): void {
@@ -189,6 +216,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       reload: undefined as (() => Promise<void>) | undefined,
       lazyPvdSteps: undefined as LazyPvdStepSpec[] | undefined,
       lazyPvdStepCache: undefined as Map<number, Uint8Array> | undefined,
+      groups: [] as Array<{ name: string; kind?: string; count?: number }>,
     };
     FemViewerProvider.allPanels.set(webviewPanel, panelState);
 
@@ -298,6 +326,17 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         const prev =
           this.context.globalState.get<import('../types/fem').ViewerPreferences>('femWorkbench.viewerPrefs') ?? {};
         await this.context.globalState.update('femWorkbench.viewerPrefs', { ...prev, ...msg.prefs });
+      } else if (msg.type === 'syncMeshGroups') {
+        panelState.groups = Array.isArray(msg.groups)
+          ? msg.groups
+              .filter((g) => g && typeof g.name === 'string' && g.name.length > 0)
+              .slice(0, 5000)
+              .map((g) => ({
+                name: g.name,
+                kind: typeof g.kind === 'string' ? g.kind : undefined,
+                count: typeof g.count === 'number' && Number.isFinite(g.count) ? g.count : undefined,
+              }))
+          : [];
       } else if (msg.type === 'runHostCommand') {
         await vscode.commands.executeCommand(msg.command);
       } else if (msg.type === 'requestCompareFile') {

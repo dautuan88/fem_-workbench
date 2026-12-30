@@ -9,10 +9,14 @@ import { parseAbaqusInpText, parseAnsysCdbText } from '../src/parsers/inpCdbPars
 import { computeVonMisesFromBuffer, parseVtkFileBuffer } from '../src/parsers/vtkParser.js';
 import {
   computeAsmeStressLinearization,
+  computeAsmeTensorStressLinearization,
+  computeGroupSurfaceIntegral,
   computePercentileRange,
   computeStressInvariantFromBuffer,
   computeSymmetricRange,
 } from '../src/webview/caeHelpers.js';
+import { renderLineProfileSvg } from '../src/webview/charts.js';
+import { sampleScalarAlongLine, sampleTensorAlongLine } from '../src/webview/filters.js';
 
 function rotateStressTensor3D(
   s: [number, number, number, number, number, number],
@@ -149,6 +153,70 @@ test('Colorbar range helpers: P98 clips singular stress outliers and Symmetric z
   const [zLo, zHi] = computeSymmetricRange(new Float32Array([0, 0, Number.NaN]));
   assert.equal(zLo, -1);
   assert.equal(zHi, 1);
+});
+
+test('ASME VIII Div.2 6-Tensor SCL recovers exact pure-bending Pb=100 (where scalar Von Mises wrongly yields Pb=0)', () => {
+  const N = 101;
+  const t = 10;
+  const samples = Array.from({ length: N }, (_, i) => {
+    const s = (i / (N - 1)) * t;
+    const sxx = -100 + (200 * s) / t; // Pure bending: -100 -> 0 -> +100
+    return { s, tensor: [sxx, 0, 0, 0, 0, 0] as const };
+  });
+  const res = computeAsmeTensorStressLinearization(samples);
+  assert.ok(res, 'Expected valid 6-tensor ASME SCL result');
+  assert.ok(Math.abs(res.membrane) < 1e-3, `Expected Pm=0 on pure bending, got ${res.membrane}`);
+  assert.ok(Math.abs(res.bending - 100) < 1e-2, `Expected Pb=100 on pure bending, got ${res.bending}`);
+  assert.ok(Math.abs(res.pmPlusPbMax - 100) < 1e-2, `Expected Max|Pm+Pb|=100, got ${res.pmPlusPbMax}`);
+  assert.ok(Math.abs(res.trescaPmPlusPbMax - 100) < 1e-2, `Expected Tresca=100, got ${res.trescaPmPlusPbMax}`);
+  assert.ok(res.peakStart < 1e-2 && res.peakEnd < 1e-2);
+});
+
+test('Group Surface Integral computes exact quad Area, Surface Integral, Mean & Nodal Reaction Force Sum + void-gap cutoff', () => {
+  // Single 2x3 quad in z=0 plane -> exact area = 6.0; linear field f(x,y)=10+5x+10y -> [10,20,50,40], exact mean=30, integral=180
+  const pts = new Float32Array([0, 0, 0, 2, 0, 0, 2, 3, 0, 0, 3, 0]);
+  const polys = new Uint32Array([4, 0, 1, 2, 3]);
+  const scalars = new Float32Array([10, 20, 50, 40]);
+  const rf = new Float32Array([10, -5, 2, 10, -5, 2, 10, -5, 2, 10, -5, 2]);
+  const res = computeGroupSurfaceIntegral(pts, polys, new Set([0]), new Set(), scalars, 'point', rf, 3);
+  assert.ok(Math.abs(res.surfaceArea - 6.0) < 1e-5, `Expected area 6.0, got ${res.surfaceArea}`);
+  assert.ok(res.scalarMean !== null && Math.abs(res.scalarMean - 30.0) < 1e-4);
+  assert.ok(res.surfaceIntegral !== null && Math.abs(res.surfaceIntegral - 180.0) < 1e-3);
+  assert.deepEqual(res.vectorSum, [40, -20, 8]);
+  assert.ok(res.vectorSumMag !== null && Math.abs(res.vectorSumMag - Math.hypot(40, -20, 8)) < 1e-4);
+
+  // Void-gap cutoff: line from x=0 to x=10 across a void where mesh only exists at x in [0,2]
+  const line = sampleScalarAlongLine(pts, polys, scalars, 'point', [0, 0, 0], [10, 0, 0], 11, 0.5);
+  assert.ok(Number.isFinite(line[0].value), 'Start point on mesh must be finite');
+  assert.ok(Number.isNaN(line[10].value), 'Far point in void must emit NaN when maxDistance is set');
+
+  // sampleTensorAlongLine: Code_Aster (XX,YY,ZZ,XY,XZ,YZ) & Voigt (XX,YY,ZZ,YZ,XZ,XY) ordering + void cutoff
+  const caTensor = new Float32Array(4 * 6);
+  const voigtTensor = new Float32Array(4 * 6);
+  for (let i = 0; i < 4; i++) {
+    // True tensor: sxx=100, syy=20, szz=0, sxy=50, syz=10, sxz=30
+    caTensor.set([100, 20, 0, 50, 30, 10], i * 6); // Code_Aster: XY, XZ, YZ
+    voigtTensor.set([100, 20, 0, 10, 30, 50], i * 6); // Voigt: YZ, XZ, XY
+  }
+  const caLine = sampleTensorAlongLine(pts, polys, caTensor, 6, ['SIXX', 'SIYY', 'SIZZ', 'SIXY', 'SIXZ', 'SIYZ'], 'point', [0, 0, 0], [10, 0, 0], 11, 0.5);
+  const voigtLine = sampleTensorAlongLine(pts, polys, voigtTensor, 6, ['XX', 'YY', 'ZZ', 'YZ', 'XZ', 'XY'], 'point', [0, 0, 0], [10, 0, 0], 11, 0.5);
+  assert.deepEqual(caLine[0].tensor, [100, 20, 0, 50, 10, 30]);
+  assert.deepEqual(voigtLine[0].tensor, [100, 20, 0, 50, 10, 30]);
+  assert.ok(Number.isNaN(caLine[10].tensor[0]), 'Far point in void must emit NaN tensor when maxDistance is set');
+
+  // renderLineProfileSvg with interior NaN void gap emits 2 disconnected M-segments and zero "NaN" tokens
+  const svgGap = renderLineProfileSvg(
+    [
+      { s: 0, x: 0, y: 0, z: 0, value: 10 },
+      { s: 1, x: 1, y: 0, z: 0, value: 20 },
+      { s: 2, x: 2, y: 0, z: 0, value: Number.NaN },
+      { s: 3, x: 3, y: 0, z: 0, value: 30 },
+      { s: 4, x: 4, y: 0, z: 0, value: 40 },
+    ],
+    (n) => n.toFixed(1)
+  );
+  assert.ok(!svgGap.includes('NaN'), `SVG must never contain NaN tokens: ${svgGap}`);
+  assert.equal((svgGap.match(/<polyline\b/g) || []).length, 2, `Expected 2 disconnected <polyline> runs across NaN gap: ${svgGap}`);
 });
 
 function resolvePythonWithCore(root: string): string | null {

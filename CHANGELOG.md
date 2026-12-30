@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.0] - 2026-12-30
+
+### Added (Deep Engineering Analysis & IDE-Native FEA Intelligence — Package B)
+- **True 6-Component Tensor ASME VIII Div. 2 Stress Linearization (`src/webview/caeHelpers.ts`, `src/webview/filters.ts`, `src/webview/index.ts`)**:
+  - Linearizes each of the 6 stress components ($\sigma_{xx}, \sigma_{yy}, \sigma_{zz}, \sigma_{xy}, \sigma_{yz}, \sigma_{xz}$) independently along the SCL before computing Von Mises & Tresca equivalents for $P_m$, $P_b$, $\max|P_m + P_b|$, and Peak $F$ — fixing the scalar-Von-Mises defect where pure bending reported $P_b = 0$.
+  - Adds `maxDistance` void-gap cutoff to `sampleScalarAlongLine()` / `sampleTensorAlongLine()` and transparently labels scalar-only fallback as `[scalar approx]`.
+- **Instant Physical Group Integral Bar (`src/webview/caeHelpers.ts`, `src/webview/charts.ts`, `src/webview/index.ts`)**: Selecting any Physical Group immediately displays exact **Surface Area**, **Area-Weighted Mean / Min / Max**, **Surface Integral ($\int f\,dA$)**, and **Nodal Vector Sum ($\Sigma F_x, \Sigma F_y, \Sigma F_z$)** for instant reaction-force equilibrium checks (`FORC_NODA` / `RF` / `DEPL`).
+- **Live `.mess` Convergence Tail & Clickable Diagnostics (`src/solvers/codeAsterRunner.ts`)**: The Convergence Monitor now auto-tails `.mess` updates in real time via a debounced `FileSystemWatcher` and lists clickable `<E>`/`<F>`/`<A>` Code_Aster diagnostics that jump straight to the offending line.
+- **Live 3D Mesh Group IntelliSense (`src/editors/femViewerProvider.ts`, `src/solvers/commLanguageSupport.ts`)**: Syncs loaded 3D mesh group names (`GROUP_MA`, `GROUP_NO`, `ELSET`, `NSET`, `Physical`) directly into `.comm`, `.inp`, and `.py` editor autocompletion, plus resets `ghostGeomKey` on same-file reload.
+
 ## [0.6.0] - 2026-12-30
 
 ### Improved (First-Principles UX/UI & Performance Overhaul — Package A)
