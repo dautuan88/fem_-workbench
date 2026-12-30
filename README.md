@@ -22,8 +22,8 @@
 
 ![Gmsh Python Script to 3D Mesh, Salome-Meca & Z-set Live Demo](media/gmsh_zset_salome_demo.gif)
 
-- **Gmsh Python Script → 1-Click 3D Mesh (`import gmsh` / `import gmsh as g`)**: Open any Gmsh Python script and click the inline **CodeLens (`▶ Generate Gmsh Mesh & Visualize`)** or the **Editor Title Bar Play button** — FEM Workbench executes your script and automatically opens the generated 3D mesh (`.msh`/`.med`/`.vtu`) side-by-side in the WebGL viewer with mesh quality metrics (`SICN`, `Gamma`, `AR`) and CAD surface tag picking.
-- **Salome / Salome-Meca Script Execution (`import salome` / `smeshBuilder`)**: Automatically detects Salome Python meshing scripts and launches them via **Native `salome -t`**, **Singularity / Apptainer `.sif`** (`salome_meca*.sif` with `--cleanenv`), **Docker / Podman**, or a **Custom Command Template**, auto-opening generated `.med`/`.rmed` meshes beside the editor.
+- **Gmsh Python Script → 1-Click 3D Mesh (`import gmsh` / `from gmsh import ...` / `import pygmsh`)**: Open any Gmsh Python script and click the inline **CodeLens (`▶ Generate Gmsh Mesh & Visualize`)** or the **Editor Title Bar Play button** — FEM Workbench executes your script and automatically opens the generated 3D mesh (`.msh`/`.med`/`.vtu`) side-by-side in the WebGL viewer with mesh quality metrics (`SICN`, `Gamma`, `AR`) and CAD surface tag picking.
+- **Salome / Salome-Meca Script Execution (`import salome` / `import salome_notebook` / `SMESH` / `GEOM`)**: Automatically detects Salome Python meshing scripts and launches them via **Native `salome -t`**, **Singularity / Apptainer `.sif`** (`salome_meca*.sif` with `--cleanenv`), **Docker / Podman**, or a **Custom Command Template**, auto-opening generated `.med`/`.rmed` meshes beside the editor.
 - **Z-set (ZéBuLoN) Zero-Python Postprocessing & `Zrun` Runner**: Open `.geof` meshes and `.ut`/`.utp` (+ `.node`/`.ctnod`/`.integ`) multi-timestep results directly with **Zero Python** (automatic `U`, 6-component `SIG`/`ETO`/`EIN`, `SIG_VonMises`, Principal Stresses `σ1/σ2/σ3`, and Multi-Case CSV), plus 1-click **`▶ Run Z-set (Zrun) & Visualize`** CodeLens on Z-set `.inp` decks and `Muscat`/`BasicTools`/`zset` Python scripts.
 
 ---
@@ -46,7 +46,7 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 | ![VTU Postprocessing](media/screenshots/vtu_postproc.png) | ![Gmsh Desktop Studio](media/screenshots/gmsh_studio.png) |
 | **Code_Aster `.export` Graphical Form + Validated `.comm` IntelliSense** | **Abaqus `.inp` Assembly (`*BOUNDARY` / `*CLOAD` 3D Arrows & Sets)** |
 | ![Code_Aster Workbench](media/screenshots/code_aster_workbench.png) | ![Abaqus Precheck](media/screenshots/abaqus_precheck.png) |
-| **Gmsh Python Script (`import gmsh as gm`) → Auto-Opened 3D Mesh Beside Editor** | **Z-set (ZéBuLoN) `.ut` Multi-Timestep Stress (`SIG σ1`, Zero-Python)** |
+| **Gmsh Python Script (`import gmsh`) → Auto-Opened 3D Mesh Beside Editor** | **Z-set (ZéBuLoN) `.ut` Multi-Timestep Stress (`SIG σ1`, Zero-Python)** |
 | ![Gmsh Python Script to 3D Mesh](media/screenshots/gmsh_script_run.png) | ![Z-set Multi-Timestep Results](media/screenshots/zset_ut_results.png) |
 
 **Synchronized Split Compare (A/B + Diff B−A) & Top-25 Extremes SpreadSheet View:**

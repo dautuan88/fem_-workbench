@@ -528,6 +528,9 @@ exports.run = async () => {
       'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/abaqus_precheck.png',
       'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/split_compare.png',
       'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/video_poster.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/gmsh_zset_salome_demo.gif',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/gmsh_script_run.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/zset_ut_results.png',
     ];
     for (const u of urls) {
       const resp = await fetch(u, { method: 'HEAD', redirect: 'follow' });

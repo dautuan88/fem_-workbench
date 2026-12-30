@@ -2540,8 +2540,14 @@ test('v0.3.0 Smart FEM Python Script Detector (gmsh/salome/code_aster/fenicsx/ab
   assert.equal(detectFemPythonScript('import gmsh as gm\ngm.initialize()')?.kind, 'gmsh');
   assert.equal(detectFemPythonScript('import os, gmsh as g\ng.initialize()')?.kind, 'gmsh');
   assert.equal(detectFemPythonScript('from gmsh.model import occ')?.kind, 'gmsh');
+  assert.equal(detectFemPythonScript('import pygmsh\nwith pygmsh.geo.Geometry() as g: pass')?.kind, 'gmsh');
+  assert.equal(detectFemPythonScript('from pygmsh import occ')?.kind, 'gmsh');
   assert.equal(detectFemPythonScript('import sys, salome as sal')?.kind, 'salome');
   assert.equal(detectFemPythonScript('import salome\nfrom salome.smesh import smeshBuilder')?.kind, 'salome');
+  assert.equal(detectFemPythonScript('import salome_notebook\nnotebook = salome_notebook.NoteBook()')?.kind, 'salome');
+  assert.equal(detectFemPythonScript('from GEOM import geomBuilder\nimport geompy')?.kind, 'salome');
+  assert.equal(detectFemPythonScript('import pyzset')?.kind, 'zset_py');
+  assert.equal(detectFemPythonScript('from pymapdl import launch_mapdl')?.kind, 'ansys_py');
   assert.equal(detectFemPythonScript('import code_aster\nfrom code_aster.Commands import *')?.kind, 'code_aster_py');
   assert.equal(detectFemPythonScript('from dolfinx import mesh, fem')?.kind, 'fenicsx');
   const abqCae = detectFemPythonScript('from abaqus import *\nmdb.models["Model-1"]');

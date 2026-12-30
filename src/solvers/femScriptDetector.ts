@@ -30,7 +30,7 @@ const FENICSX_PY_RE = new RegExp(
   'm'
 );
 const SALOME_PY_RE = new RegExp(
-  `${IMPORT_PREFIX}(?:salome|SMESH|GEOM)\\b|^[ \\t]*from[ \\t]+(?:salome|SMESH)(?:\\.\\w+)*[ \\t]+import\\b`,
+  `${IMPORT_PREFIX}(?:salome|salome_notebook|SMESH|smesh|GEOM|geompy)\\b|^[ \\t]*from[ \\t]+(?:salome|salome_notebook|SMESH|smesh|GEOM|geompy)(?:\\.\\w+)*[ \\t]+import\\b`,
   'm'
 );
 const ABAQUS_PY_RE = new RegExp(
@@ -40,15 +40,15 @@ const ABAQUS_PY_RE = new RegExp(
 const ABAQUS_CAE_RE =
   /(?:from[ \t]+abaqus[ \t]+import\b|from[ \t]+caeModules\b|\bmdb\.models\b|\bsession\.openOdb\b)/;
 const ANSYS_PY_RE = new RegExp(
-  `${IMPORT_PREFIX}(?:ansys\\.mapdl|ansys\\.dpf|pymapdl)\\b|^[ \\t]*from[ \\t]+(?:ansys\\.mapdl|ansys\\.dpf)(?:\\.\\w+)*[ \\t]+import\\b`,
+  `${IMPORT_PREFIX}(?:ansys\\.mapdl|ansys\\.dpf|pymapdl)\\b|^[ \\t]*from[ \\t]+(?:ansys\\.mapdl|ansys\\.dpf|pymapdl)(?:\\.\\w+)*[ \\t]+import\\b`,
   'm'
 );
 const ZSET_PY_RE = new RegExp(
-  `${IMPORT_PREFIX}(?:Muscat|BasicTools|zset|Zset)\\b|^[ \\t]*from[ \\t]+(?:Muscat|BasicTools|zset|Zset)(?:\\.\\w+)*[ \\t]+import\\b`,
+  `${IMPORT_PREFIX}(?:Muscat|BasicTools|zset|Zset|pyzset)\\b|^[ \\t]*from[ \\t]+(?:Muscat|BasicTools|zset|Zset|pyzset)(?:\\.\\w+)*[ \\t]+import\\b`,
   'm'
 );
 const GMSH_PY_RE = new RegExp(
-  `${IMPORT_PREFIX}gmsh\\b|^[ \\t]*from[ \\t]+gmsh(?:\\.\\w+)*[ \\t]+import\\b`,
+  `${IMPORT_PREFIX}(?:gmsh|pygmsh)\\b|^[ \\t]*from[ \\t]+(?:gmsh|pygmsh)(?:\\.\\w+)*[ \\t]+import\\b`,
   'm'
 );
 

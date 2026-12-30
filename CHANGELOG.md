@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.2] - 2026-12-30
+
+### Improved (Broader Smart FEM Script Detection + Full Public Media Verification)
+- **Expanded Python Import Auto-Detection (`src/solvers/femScriptDetector.ts`)**: Broadened smart script detection beyond `import gmsh`/`import salome` to also cover `import salome_notebook`, `from GEOM import ...`, `import geompy`, `import smesh`, `import pygmsh`/`from pygmsh import ...`, `from pymapdl import ...`, and `import pyzset`.
+- **Marketplace Docs & Post-Release Media Audit (`README.md`, `test/suite/liveVsCodeSuite.js`)**: Clarified universal `import gmsh` / `import salome` examples in `README.md` and added the 3 new `v0.7.1` Marketplace media assets (`gmsh_zset_salome_demo.gif`, `gmsh_script_run.png`, `zset_ut_results.png`) to the automated `FEM_VERIFY_PUBLIC_MEDIA=1` HTTP 200 gate (`12` public URLs).
+
 ## [0.7.1] - 2026-12-30
 
 ### Added (Marketplace Video Demo for Gmsh / Salome / Z-set + Detailed Step-by-Step Live Electron E2E Gate)
