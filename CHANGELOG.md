@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.1] - 2026-12-30
+
+### Added (Marketplace Video Demo for Gmsh / Salome / Z-set + Detailed Step-by-Step Live Electron E2E Gate)
+- **Marketplace Video Demo & Screenshots (`media/gmsh_zset_salome_demo.gif`, `media/screenshots/gmsh_script_run.png`, `media/screenshots/zset_ut_results.png`, `README.md`)**: Added a live animated walkthrough and dedicated Marketplace section showcasing 1-click **Gmsh Python script → 3D mesh auto-open**, **Salome / Salome-Meca** script auto-detection (Native / Singularity `.sif` / Docker), and **Z-set (ZéBuLoN)** Zero-Python `.geof`/`.ut` postprocessing & `Zrun` `.inp` CodeLens.
+- **Detailed Step-by-Step Live Electron VS Code Verification (`test/suite/liveVsCodeSuite.js`, `AGENTS.md`)**: Added numbered `[STEP k/N]` audit logging (`summary.stepAudit`) with per-step timings and expanded live Electron VS Code E2E checks covering 6-Tensor ASME VIII Div.2 SCL (`SIGM` + `Tresca=`), live 3D Mesh Group IntelliSense in `.comm`, and `globalState` viewer preference persistence across tabs.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added (Deep Engineering Analysis & IDE-Native FEA Intelligence — Package B)

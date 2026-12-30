@@ -298,6 +298,25 @@ async function waitForViewerReady(cdp, expectedSubstr, timeoutMs = 20000) {
 }
 
 exports.run = async () => {
+  const DEMO_DIR = process.env.FEM_CAPTURE_DEMO_DIR || '';
+  if (DEMO_DIR) fs.mkdirSync(DEMO_DIR, { recursive: true });
+  const stepAudit = [];
+  let lastStepAt = Date.now();
+  const recordStep = (name, detail) => {
+    const now = Date.now();
+    const dt = now - lastStepAt;
+    lastStepAt = now;
+    const idx = String(stepAudit.length + 1).padStart(2, '0');
+    stepAudit.push({ step: Number(idx), name, durationMs: dt, detail });
+    console.log(`[STEP ${idx}] ${name} (+${dt}ms) — ${detail}`);
+  };
+  const captureDemoShot = async (cdpClient, fileName) => {
+    if (!DEMO_DIR) return;
+    await cdpClient.call('Page.bringToFront').catch(() => {});
+    await new Promise((r) => setTimeout(r, 350));
+    const shot = await cdpClient.call('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(DEMO_DIR, fileName), Buffer.from(shot.data, 'base64'));
+  };
   const hasH5py = checkPythonModule(PY_EXE, 'h5py');
   const hasNumpy = checkPythonModule(PY_EXE, 'numpy');
   const hasGmsh = checkPythonModule(PY_EXE, 'gmsh');
@@ -348,6 +367,7 @@ exports.run = async () => {
     return Boolean(coldTitleBtnRect);
   }, 8000);
   assert.equal(coldTitleBtnVisible, true, 'REX v0.3.1: Editor Title Bar must render Run FEM Script button on cold-opened import gmsh as gm file');
+  await captureDemoShot(wbCdp, '01_gmsh_script_codelens.png');
   let coldClickOpenedViewer = false;
   if (hasGmsh) {
     const preClickIframes = await (async () => {
@@ -363,11 +383,12 @@ exports.run = async () => {
     await waitForViewerReady(coldGmshCdp, 'cold_start_gmsh_as.py', 25000);
     const coldStats = await coldGmshCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
     assert.ok(!coldStats.includes('0 vol') && /vol/.test(coldStats), `Real CDP click on Run FEM Script button must render 3D Gmsh mesh, got: ${coldStats}`);
+    await captureDemoShot(wbCdp, '02_gmsh_script_3d_mesh.png');
     coldGmshCdp.ws.close();
     coldClickOpenedViewer = true;
   }
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-  console.log(`[kaizen-stage] 0. coldStartPythonActivation done (wasActiveBeforePy=${wasActiveBeforePy}, coldClickOpenedViewer=${coldClickOpenedViewer})`);
+  recordStep('Cold-Start Gmsh Python Script -> 3D Mesh Auto-Open', `wasActiveBeforePy=${wasActiveBeforePy}, opened3D=${coldClickOpenedViewer}`);
 
   await ext.activate();
   if (EXPECTED_VERSION) {
@@ -884,6 +905,69 @@ exports.run = async () => {
       invCheck.titles.__triaxiality__.includes('(η)'),
     `Expected Principal/Hydrostatic/Triaxiality colorbar titles, got: ${JSON.stringify(invCheck.titles)}`
   );
+
+  // v0.7.0 Live 6-Tensor ASME VIII Div.2 SCL check directly on 6-component SIGM tensor
+  const tensorSclCheck = await vtuCdp.evalJs(`(() => {
+    document.getElementById('btn-plot-line')?.click();
+    const ax = document.getElementById('sel-plot-axis');
+    ax.value = 'x';
+    ax.dispatchEvent(new Event('change'));
+    const scl = document.getElementById('chk-asme-scl');
+    if (scl && !scl.checked) scl.click();
+    return document.getElementById('asme-scl-bar')?.textContent || '';
+  })()`);
+  assert.ok(
+    tensorSclCheck.includes('ASME SCL [6-Tensor]') && tensorSclCheck.includes('Tresca='),
+    `Expected live 6-Tensor ASME SCL with Tresca on SIGM field, got: ${tensorSclCheck}`
+  );
+  await captureDemoShot(wbCdp, '03_vtu_asme_6tensor_scl.png');
+  await vtuCdp.evalJs(`document.getElementById('btn-close-chart')?.click();`);
+  recordStep('VTU 6-Tensor ASME VIII Div.2 SCL + Group Integral + Package A Controls', tensorSclCheck);
+
+  // v0.7.0 Live 3D Mesh Group IntelliSense check (open .comm while VTU viewer has synced groups)
+  {
+    const commLiveDoc = await vscode.workspace.openTextDocument({
+      language: 'code-aster-comm',
+      content: "CHAR = AFFE_CHAR_MECA(DDL_IMPO=_F(GROUP_MA='",
+    });
+    const liveComps = await vscode.commands.executeCommand(
+      'vscode.executeCompletionItemProvider',
+      commLiveDoc.uri,
+      new vscode.Position(0, 44)
+    );
+    const liveLabels = (liveComps?.items || []).map((i) => (typeof i.label === 'string' ? i.label : i.label.label));
+    assert.ok(
+      liveLabels.some((l) => /Feature_Edges|Fixed_End/i.test(l)),
+      `Expected live 3D mesh group IntelliSense in .comm, got: ${JSON.stringify(liveLabels.slice(0, 15))}`
+    );
+    recordStep('Live 3D Mesh Group IntelliSense (.comm)', `matched groups=${liveLabels.filter((l) => /Feature_Edges|Fixed_End/i.test(l)).join(',')}`);
+  }
+
+  // v0.6.0 Global Viewer Preferences persistence check across tabs (mousePreset: abaqus -> 2nd tab -> restore paraview)
+  {
+    await vtuCdp.evalJs(`(() => {
+      const m = document.getElementById('sel-mouse-preset');
+      m.value = 'abaqus';
+      m.dispatchEvent(new Event('change'));
+    })()`);
+    await new Promise((r) => setTimeout(r, 250));
+    const prevIdsPref = await listIframeIds();
+    const prefVtpCdp = await openNewWebviewTarget(prevIdsPref, () =>
+      vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(WS_DIR, 'pressure_vessel.vtp')), 'femWorkbench.viewer')
+    );
+    await waitForViewerReady(prefVtpCdp, 'pressure_vessel.vtp');
+    const persistedPreset = await prefVtpCdp.evalJs(`document.getElementById('sel-mouse-preset')?.value || ''`);
+    assert.equal(persistedPreset, 'abaqus', `Expected globalState mousePreset='abaqus' to persist to 2nd viewer tab, got: ${persistedPreset}`);
+    await prefVtpCdp.evalJs(`(() => {
+      const m = document.getElementById('sel-mouse-preset');
+      m.value = 'paraview';
+      m.dispatchEvent(new Event('change'));
+    })()`);
+    await new Promise((r) => setTimeout(r, 200));
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    prefVtpCdp.ws.close();
+    recordStep('Global Viewer Preferences Persistence', `tab1->tab2 mousePreset=${persistedPreset} (restored paraview)`);
+  }
 
   // v0.2.9 Live Zero-Dependency WebM Animation Recording (#btn-record-webm)
   await vtuCdp.evalJs(`document.getElementById('btn-screenshot')?.click(); document.getElementById('btn-record-webm')?.click();`);
@@ -1585,6 +1669,8 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         salomeLenses.some((l) => (l.command?.title || '').includes('Run Salome Mesh & Visualize')),
       `Expected Salome CodeLens on demo_salome_mesh.py, got: ${JSON.stringify(salomeLenses)}`
     );
+    await captureDemoShot(wbCdp, '04_salome_script_codelens.png');
+    recordStep('Salome Python Script Auto-Detection & CodeLens', 'Run Salome Mesh & Visualize verified');
     // Test live femWorkbench.runFemScript on Gmsh script -> opens Gmsh 3D Studio beside editor!
     if (hasGmsh) {
       const pIdsSmart = await listIframeIds();
@@ -1693,6 +1779,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       await waitForViewerReady(zGeofCdp, 'multielements3D.geof', 20000);
       const zGeofStats = await zGeofCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
       assert.ok(zGeofStats.includes('131 pts') && !zGeofStats.includes('0 vol'), `Expected real Z-set multielements3D.geof (131 pts, >0 vol), got: ${zGeofStats}`);
+      await captureDemoShot(wbCdp, '05_zset_geof_mesh.png');
       zGeofCdp.ws.close();
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
@@ -1737,6 +1824,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       assert.equal(zUtRes.tsMax, 3, `Expected 4 timesteps (max=3) on real Z-set cube.ut, got: ${JSON.stringify(zUtRes)}`);
       assert.ok(zUtRes.timeLbl.includes('(4/4)'), `Expected timebar label (4/4) on cube.ut, got: ${zUtRes.timeLbl}`);
       assert.ok(zUtRes.hasU && zUtRes.hasSig && zUtRes.hasVm && zUtRes.hasPrincipal1, `Expected U, SIG, SIG_VonMises, and σ1 on real Z-set cube.ut, got: ${JSON.stringify(zUtRes)}`);
+      await captureDemoShot(wbCdp, '06_zset_ut_results.png');
       zUtCdp.ws.close();
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
@@ -1759,8 +1847,9 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         8000
       );
       assert.equal(zInpBtnVis, true, 'Expected Run Z-set button in Editor Title Bar for Z-set .inp deck');
+      await captureDemoShot(wbCdp, '07_zset_inp_codelens.png');
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-      console.log(`[kaizen-stage] 6e. zsetLiveE2E done (${zGeofStats}, cbTitle=${zUtRes.cbTitle})`);
+      recordStep('Z-set (.geof + .ut 4-step SIG σ1 + .inp CodeLens)', `${zGeofStats}, cbTitle=${zUtRes.cbTitle}`);
     }
 
     // 6f) v0.5.0 Live Electron VS Code E2E for SolverRuntimeAdapter Custom Command Template (FEniCSx customCommand -> writes .vtu)
@@ -2012,6 +2101,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but DOLFINx environment was not found.');
   }
 
+  summary.stepAudit = stepAudit;
   wbCdp.ws.close();
   fs.writeFileSync(path.join(OUT_DIR, 'live_vscode_report.json'), JSON.stringify(summary, null, 2), 'utf8');
   console.log('KAIZEN_LIVE_VSCODE_OK:', JSON.stringify(summary));
