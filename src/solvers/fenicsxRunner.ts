@@ -72,14 +72,32 @@ export class FenicsxRunner {
 
   public async runSimulation(scriptUri: vscode.Uri, useMpi: boolean): Promise<void> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
-    const py = await this.pythonBridge.resolvePythonPath();
-    const probe = await this.pythonBridge.probeEnvironment(py).catch(() => null);
     const scriptName = path.basename(scriptUri.fsPath);
     const cwd = path.dirname(scriptUri.fsPath);
-    const runner = cfg.get<string>('fenicsx.runner', 'auto').trim();
+    const runner = (cfg.get<string>('fenicsx.runner', 'auto').trim() || 'auto').toLowerCase();
     const customCommand = cfg.get<string>('fenicsx.customCommand', '').trim();
     const singularityImage = cfg.get<string>('fenicsx.singularityImage', '').trim();
     const dockerImage = cfg.get<string>('fenicsx.dockerImage', 'dolfinx/dolfinx:stable').trim();
+    const configuredFenicsxPy = cfg.get<string>('fenicsx.pythonPath', '').trim();
+
+    const needsPythonProbe = !customCommand && (runner === 'auto' || runner === 'native');
+    let py = configuredFenicsxPy || 'python3';
+    let probe: Awaited<ReturnType<PythonBridge['probeEnvironment']>> | null = null;
+    let nativeDolfinxReady = false;
+
+    if (needsPythonProbe) {
+      py = configuredFenicsxPy || (await this.pythonBridge.resolvePythonPath());
+      probe = await this.pythonBridge.probeEnvironment(py).catch(() => null);
+      nativeDolfinxReady = Boolean(probe?.fenicsxReady);
+      // Auto-discover any local Conda/venv Python with DOLFINx installed when the active Python lacks it
+      if (!nativeDolfinxReady) {
+        const discoveredDolfinxPy = await this.pythonBridge.findPythonWithModule('dolfinx', configuredFenicsxPy);
+        if (discoveredDolfinxPy) {
+          py = discoveredDolfinxPy;
+          nativeDolfinxReady = true;
+        }
+      }
+    }
 
     let ranks = cfg.get<number>('fenicsx.mpiProcesses', 4);
     if (useMpi) {
@@ -100,7 +118,7 @@ export class FenicsxRunner {
       singularityImage,
       dockerImage,
       pythonExecutable: py,
-      nativeDolfinxReady: Boolean(probe?.fenicsxReady),
+      nativeDolfinxReady,
       useMpi,
       ranks,
       mpiCommand: mpiCmd,
@@ -123,7 +141,7 @@ export class FenicsxRunner {
         return;
       }
       const action = await vscode.window.showWarningMessage(
-        `DOLFINx was not detected in '${probe?.pythonExecutable ?? py}' (and no Singularity/Docker DOLFINx runtime found). Run anyway or select another environment?`,
+        `DOLFINx was not detected in '${probe?.pythonExecutable ?? py}' (and no Singularity/Docker DOLFINx runtime found). Run anyway or configure FEniCSx?`,
         'Run Anyway',
         'Select Environment',
         'Cancel'

@@ -16,6 +16,16 @@ import {
   summarizeOperatingStatus,
 } from './onboardingHelpers.js';
 
+import {
+  ContainerEngine,
+  ContainerSolverKind,
+  isValidContainerImageTag,
+  listLocalContainerImages,
+  rankContainerImagesForSolver,
+} from './solverRuntimeAdapter.js';
+
+export type ConfigurableSolverId = 'code_aster' | 'salome' | 'fenicsx' | 'zset' | 'abaqus' | 'ansys';
+
 const execFileAsync = promisify(execFile);
 
 interface BasePythonSpec {
@@ -57,7 +67,11 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           e.affectsConfiguration('femWorkbench.operatingMode') ||
           e.affectsConfiguration('femWorkbench.pythonPath') ||
           e.affectsConfiguration('femWorkbench.codeAster') ||
-          e.affectsConfiguration('femWorkbench.fenicsx')
+          e.affectsConfiguration('femWorkbench.salome') ||
+          e.affectsConfiguration('femWorkbench.fenicsx') ||
+          e.affectsConfiguration('femWorkbench.zset') ||
+          e.affectsConfiguration('femWorkbench.abaqusPath') ||
+          e.affectsConfiguration('femWorkbench.ansys')
         ) {
           void this.refreshStatusBar(true);
         }
@@ -180,10 +194,16 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
         action: () => this.setupLocalVenvInteractive(),
       },
       {
-        label: '$(beaker) Configure Code_Aster Runner (Native / Singularity .sif / Docker / Podman)',
+        label: '$(tools) Configure Solver Runners, Paths & Docker Versions...',
+        description: 'Code_Aster • Salome / Salome-Meca • FEniCSx • Z-set • Abaqus • ANSYS',
+        detail: 'Browse local executables, select .sif images, or pick installed Docker/Podman image versions per solver',
+        action: () => this.configureSolverRunnerInteractive(),
+      },
+      {
+        label: '$(beaker) Configure Code_Aster Runner (Native / Singularity .sif / Docker)',
         description: vscode.workspace.getConfiguration('femWorkbench').get<string>('codeAster.runner', 'auto'),
-        detail: 'Choose auto-detect, Salome-Meca Singularity (.sif), Docker/Podman container, or custom executable/template',
-        action: () => this.configureCodeAsterRunnerInteractive(),
+        detail: 'Quick shortcut for Code_Aster executable, .sif container, or local Docker image/tag',
+        action: () => this.configureSolverRunnerInteractive('code_aster'),
       },
       {
         label:
@@ -212,6 +232,132 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
     }
   }
 
+  private getConfigTarget(): vscode.ConfigurationTarget {
+    return vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global;
+  }
+
+  private async pickDockerImageInteractive(
+    solver: ContainerSolverKind,
+    currentImage: string,
+    defaultPlaceholder: string
+  ): Promise<{ engine: ContainerEngine; imageTag: string } | undefined> {
+    const { engine, images } = await listLocalContainerImages();
+    const chosenEngine: ContainerEngine = engine ?? 'docker';
+    const ranked = rankContainerImagesForSolver(images, solver, currentImage);
+
+    type ImgItem = vscode.QuickPickItem & { imageTag?: string; custom?: boolean };
+    const items: ImgItem[] = ranked.map((img) => {
+      const isCurrent = currentImage.trim() && img.ref.toLowerCase() === currentImage.trim().toLowerCase();
+      return {
+        label: `${img.matchesSolver ? '$(star-full)' : '$(vm)'} ${img.ref}${isCurrent ? ' (Current)' : ''}`,
+        description: `${chosenEngine} • ${img.size || 'local image'}`,
+        detail: img.matchesSolver
+          ? `Recommended local ${solver} image (${img.repository}:${img.tag})`
+          : `Local ${chosenEngine} image`,
+        imageTag: img.ref,
+      };
+    });
+
+    items.push({
+      label: '$(edit) Enter custom Docker / Podman image:tag...',
+      description: currentImage || defaultPlaceholder,
+      detail:
+        images.length === 0
+          ? `No local ${chosenEngine} images detected (ensure Docker/Podman daemon is running or enter tag manually)`
+          : 'Type any Docker Hub or local image:tag manually',
+      custom: true,
+    });
+
+    const picked = await vscode.window.showQuickPick(items, {
+      placeHolder:
+        images.length > 0
+          ? `Select local ${chosenEngine} image & version for ${solver} (${images.length} installed)`
+          : `Enter Docker / Podman image:tag for ${solver}`,
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (!picked) return undefined;
+
+    if (picked.custom || !picked.imageTag) {
+      const entered = await vscode.window.showInputBox({
+        prompt: `Docker / Podman image:tag for ${solver}`,
+        value: currentImage || defaultPlaceholder,
+        validateInput: (v) =>
+          isValidContainerImageTag(v)
+            ? null
+            : 'Enter a valid image:tag (no spaces and cannot start with "-")',
+      });
+      if (!entered?.trim() || !isValidContainerImageTag(entered)) return undefined;
+      return { engine: chosenEngine, imageTag: entered.trim() };
+    }
+    return { engine: chosenEngine, imageTag: picked.imageTag };
+  }
+
+  public async configureSolverRunnerInteractive(solverId?: ConfigurableSolverId): Promise<string | undefined> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    let chosenSolver = solverId;
+    if (!chosenSolver) {
+      const pickedSolver = await vscode.window.showQuickPick<
+        vscode.QuickPickItem & { id: ConfigurableSolverId }
+      >(
+        [
+          {
+            id: 'code_aster',
+            label: '$(beaker) Code_Aster',
+            description: `${cfg.get<string>('codeAster.runner', 'auto')} | Docker: ${cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest')}`,
+            detail: 'Auto-detect, browse run_aster/as_run/cave, select .sif, or pick local Docker image version',
+          },
+          {
+            id: 'salome',
+            label: '$(circuit-board) Salome / Salome-Meca',
+            description: `${cfg.get<string>('salome.runner', 'auto')} | Docker: ${cfg.get<string>('salome.dockerImage', '') || 'auto'}`,
+            detail: 'Auto-detect, browse salome executable, select .sif, or pick local Docker image version',
+          },
+          {
+            id: 'fenicsx',
+            label: '$(flame) FEniCSx / DOLFINx',
+            description: `${cfg.get<string>('fenicsx.runner', 'auto')} | Docker: ${cfg.get<string>('fenicsx.dockerImage', 'dolfinx/dolfinx:stable')}`,
+            detail: 'Auto-detect, pick/browse DOLFINx Conda/venv Python, select .sif, or pick local Docker image version',
+          },
+          {
+            id: 'zset',
+            label: '$(symbol-event) Z-set (ZéBuLoN)',
+            description: cfg.get<string>('zset.runner', 'Zrun'),
+            detail: 'Browse Zrun executable/wrapper script or configure custom HPC/SSH template',
+          },
+          {
+            id: 'abaqus',
+            label: '$(package) Abaqus',
+            description: cfg.get<string>('abaqusPath', '') || 'abaqus (PATH)',
+            detail: 'Browse abaqus executable/wrapper script or configure Remote SSH host for .odb extraction',
+          },
+          {
+            id: 'ansys',
+            label: '$(rocket) ANSYS (PyMAPDL / Mechanical)',
+            description: cfg.get<string>('ansys.runner', '') || 'auto (Python)',
+            detail: 'Browse ANSYS/PyMAPDL executable or Python interpreter, or custom command template',
+          },
+        ],
+        {
+          placeHolder: 'Select a FEM solver to configure executable path, .sif image, or Docker version',
+          matchOnDescription: true,
+          matchOnDetail: true,
+        }
+      );
+      if (!pickedSolver) return undefined;
+      chosenSolver = pickedSolver.id;
+    }
+
+    if (chosenSolver === 'code_aster') return this.configureCodeAsterRunnerInteractive();
+    if (chosenSolver === 'salome') return this.configureSalomeRunnerInteractive();
+    if (chosenSolver === 'fenicsx') return this.configureFenicsxRunnerInteractive();
+    if (chosenSolver === 'zset') return this.configureSimpleCliSolverInteractive('zset');
+    if (chosenSolver === 'abaqus') return this.configureSimpleCliSolverInteractive('abaqus');
+    return this.configureSimpleCliSolverInteractive('ansys');
+  }
+
   public async configureCodeAsterRunnerInteractive(): Promise<string | undefined> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest');
@@ -224,19 +370,24 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           choice: 'auto',
         },
         {
+          label: `$(vm) Select Local Docker / Podman Image & Version...`,
+          description: dockerImage || 'Choose from locally installed Docker/Podman images',
+          choice: 'docker',
+        },
+        {
           label: `$(package) Select Salome-Meca / Code_Aster Singularity (.sif) Image...`,
           description: sifImage || 'Official Salome-Meca Apptainer/Singularity container (Linux/HPC)',
           choice: 'singularity',
         },
         {
-          label: `$(vm) Use Built-In Docker / Podman Container Runner (${dockerImage})`,
-          description: 'Runs Code_Aster cleanly inside Docker or rootless Podman on macOS, Windows & Linux',
-          choice: 'docker',
-        },
-        {
-          label: '$(folder-opened) Browse Custom Executable / Wrapper Script...',
+          label: '$(folder-opened) Browse Executable / Wrapper Script...',
           description: 'Pick run_aster, as_run, cave, .sh, or .bat script',
           choice: 'browse',
+        },
+        {
+          label: '$(terminal) Custom Shell Command Template...',
+          description: 'Supports {file}, {stem}, {dir}, {wslDir}',
+          choice: 'template',
         },
       ],
       { placeHolder: 'Configure how FEM Workbench executes Code_Aster studies' }
@@ -245,10 +396,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
     if (picked.choice === 'browse') {
       return this.browseCodeAsterRunnerInteractive();
     }
-    const target =
-      vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
-        ? vscode.ConfigurationTarget.Workspace
-        : vscode.ConfigurationTarget.Global;
+    const target = this.getConfigTarget();
     if (picked.choice === 'singularity') {
       const sifPicked = await vscode.window.showOpenDialog({
         canSelectMany: false,
@@ -266,20 +414,355 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
       );
       return 'singularity';
     }
-    await cfg.update('codeAster.runner', picked.choice, target);
     if (picked.choice === 'docker') {
-      const enteredImg = await vscode.window.showInputBox({
-        prompt: 'Docker / Podman image tag for Code_Aster',
-        value: dockerImage,
-        validateInput: (v) => (v.trim() ? null : 'Container image tag cannot be empty'),
-      });
-      if (enteredImg && enteredImg.trim() !== dockerImage) {
-        await cfg.update('codeAster.dockerImage', enteredImg.trim(), target);
-      }
+      const chosen = await this.pickDockerImageInteractive('code_aster', dockerImage, 'local/code-aster:latest');
+      if (!chosen) return undefined;
+      await cfg.update('codeAster.dockerImage', chosen.imageTag, target);
+      await cfg.update('codeAster.runner', chosen.engine, target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(
+        `FEM Workbench Code_Aster ${chosen.engine} image set to '${chosen.imageTag}'.`
+      );
+      return chosen.imageTag;
     }
+    if (picked.choice === 'template') {
+      const tpl = await vscode.window.showInputBox({
+        prompt: 'Custom Code_Aster shell command template ({file}, {stem}, {dir}, {wslDir})',
+        value: cfg.get<string>('codeAster.runner', 'auto').includes('{')
+          ? cfg.get<string>('codeAster.runner', '')
+          : 'module load code_aster && run_aster {file}',
+        validateInput: (v) => (v.trim() ? null : 'Template cannot be empty'),
+      });
+      if (!tpl?.trim()) return undefined;
+      await cfg.update('codeAster.runner', tpl.trim(), target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(`FEM Workbench Code_Aster custom template saved.`);
+      return tpl.trim();
+    }
+    await cfg.update('codeAster.runner', 'auto', target);
     await this.refreshStatusBar(true);
-    void vscode.window.showInformationMessage(`FEM Workbench Code_Aster runner set to '${picked.choice}'.`);
-    return picked.choice;
+    void vscode.window.showInformationMessage(`FEM Workbench Code_Aster runner set to 'auto'.`);
+    return 'auto';
+  }
+
+  public async configureSalomeRunnerInteractive(): Promise<string | undefined> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    const dockerImage = cfg.get<string>('salome.dockerImage', '');
+    const sifImage = cfg.get<string>('salome.singularityImage', '');
+    const picked = await vscode.window.showQuickPick(
+      [
+        {
+          label: '$(search) Auto-Detect (Native salome -> Singularity .sif -> Docker/Podman)',
+          description: 'Recommended cross-platform default',
+          choice: 'auto',
+        },
+        {
+          label: '$(vm) Select Local Docker / Podman Image & Version...',
+          description: dockerImage || 'e.g. simvia/salome:latest (lists installed local images)',
+          choice: 'docker',
+        },
+        {
+          label: '$(package) Select Salome / Salome-Meca Singularity (.sif) Image...',
+          description: sifImage || 'Official Salome-Meca .sif container',
+          choice: 'singularity',
+        },
+        {
+          label: '$(folder-opened) Browse Salome Executable / Wrapper Script...',
+          description: 'Pick salome, runSalome, salome_meca, .sh, or .bat',
+          choice: 'browse',
+        },
+        {
+          label: '$(terminal) Custom Shell Command Template...',
+          description: 'Supports {file}, {stem}, {dir}, {wslDir}',
+          choice: 'template',
+        },
+      ],
+      { placeHolder: 'Configure how FEM Workbench executes Salome / Salome-Meca meshing scripts' }
+    );
+    if (!picked) return undefined;
+    const target = this.getConfigTarget();
+
+    if (picked.choice === 'browse') {
+      const browsed = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        canSelectFiles: true,
+        canSelectFolders: false,
+        title: 'Select Salome / Salome-Meca Executable or Wrapper Script',
+      });
+      if (!browsed || browsed.length === 0) return undefined;
+      await cfg.update('salome.runner', browsed[0].fsPath, target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(`FEM Workbench Salome runner set to '${browsed[0].fsPath}'.`);
+      return browsed[0].fsPath;
+    }
+    if (picked.choice === 'singularity') {
+      const sifPicked = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        canSelectFiles: true,
+        canSelectFolders: false,
+        filters: { 'Singularity / Apptainer Image': ['sif', 'simg'] },
+        title: 'Select Salome / Salome-Meca Singularity (.sif) Image',
+      });
+      if (!sifPicked || sifPicked.length === 0) return undefined;
+      await cfg.update('salome.singularityImage', sifPicked[0].fsPath, target);
+      await cfg.update('salome.runner', 'singularity', target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(
+        `FEM Workbench Salome Singularity image set to '${path.basename(sifPicked[0].fsPath)}'.`
+      );
+      return 'singularity';
+    }
+    if (picked.choice === 'docker') {
+      const chosen = await this.pickDockerImageInteractive('salome', dockerImage, 'simvia/salome:latest');
+      if (!chosen) return undefined;
+      await cfg.update('salome.dockerImage', chosen.imageTag, target);
+      await cfg.update('salome.runner', chosen.engine, target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(
+        `FEM Workbench Salome ${chosen.engine} image set to '${chosen.imageTag}'.`
+      );
+      return chosen.imageTag;
+    }
+    if (picked.choice === 'template') {
+      const curSalRunner = cfg.get<string>('salome.runner', 'auto');
+      const tpl = await vscode.window.showInputBox({
+        prompt: 'Custom Salome shell command template ({file}, {stem}, {dir}, {wslDir})',
+        value: curSalRunner.includes('{') ? curSalRunner : 'salome -t --shutdown-servers=1 {file}',
+        validateInput: (v) => (v.trim() ? null : 'Template cannot be empty'),
+      });
+      if (!tpl?.trim()) return undefined;
+      await cfg.update('salome.runner', tpl.trim(), target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(`FEM Workbench Salome custom template saved.`);
+      return tpl.trim();
+    }
+    await cfg.update('salome.runner', 'auto', target);
+    await this.refreshStatusBar(true);
+    void vscode.window.showInformationMessage(`FEM Workbench Salome runner set to 'auto'.`);
+    return 'auto';
+  }
+
+  public async configureFenicsxRunnerInteractive(): Promise<string | undefined> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    const dockerImage = cfg.get<string>('fenicsx.dockerImage', 'dolfinx/dolfinx:stable');
+    const sifImage = cfg.get<string>('fenicsx.singularityImage', '');
+    const fenicsxPy = cfg.get<string>('fenicsx.pythonPath', '');
+    const picked = await vscode.window.showQuickPick(
+      [
+        {
+          label: '$(search) Auto-Detect (Conda/venv/.deb DOLFINx -> Singularity .sif -> Docker/Podman)',
+          description: 'Recommended cross-platform default',
+          choice: 'auto',
+        },
+        {
+          label: '$(python) Select / Browse DOLFINx Python / Conda Environment...',
+          description: fenicsxPy || 'Pick a Conda/venv/system Python with dolfinx installed',
+          choice: 'python',
+        },
+        {
+          label: '$(vm) Select Local Docker / Podman Image & Version...',
+          description: dockerImage || 'e.g. dolfinx/dolfinx:stable (lists installed local images)',
+          choice: 'docker',
+        },
+        {
+          label: '$(package) Select FEniCSx / DOLFINx Singularity (.sif) Image...',
+          description: sifImage || 'Apptainer/Singularity .sif container (Linux/HPC)',
+          choice: 'singularity',
+        },
+        {
+          label: '$(terminal) Custom Shell Command Template...',
+          description: 'Supports {file}, {stem}, {dir}, {wslDir}, {ranks}',
+          choice: 'template',
+        },
+      ],
+      { placeHolder: 'Configure how FEM Workbench executes FEniCSx / DOLFINx simulations' }
+    );
+    if (!picked) return undefined;
+    const target = this.getConfigTarget();
+
+    if (picked.choice === 'python') {
+      const candidates = await this.pythonBridge.discoverPythonCandidates();
+      const pyItems: Array<vscode.QuickPickItem & { pythonPath?: string }> = candidates.map((c) => ({
+        label: c.label,
+        description: c.pythonPath,
+        pythonPath: c.pythonPath,
+      }));
+      pyItems.push({
+        label: '$(folder-opened) Browse Python Executable...',
+        description: 'Select Conda, Miniforge, venv, or system Python binary',
+      });
+      const pyPicked = await vscode.window.showQuickPick(pyItems, {
+        placeHolder: 'Select Python interpreter for FEniCSx / DOLFINx',
+      });
+      if (!pyPicked) return undefined;
+      let chosenPy = pyPicked.pythonPath;
+      if (!chosenPy) {
+        const browsed = await vscode.window.showOpenDialog({
+          canSelectMany: false,
+          canSelectFiles: true,
+          canSelectFolders: false,
+          title: 'Select FEniCSx / DOLFINx Python Executable',
+        });
+        if (!browsed || browsed.length === 0) return undefined;
+        chosenPy = browsed[0].fsPath;
+      }
+      await cfg.update('fenicsx.pythonPath', chosenPy, target);
+      await cfg.update('fenicsx.customCommand', '', target);
+      await cfg.update('fenicsx.runner', 'native', target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(`FEM Workbench FEniCSx Python set to '${chosenPy}'.`);
+      return chosenPy;
+    }
+    if (picked.choice === 'singularity') {
+      const sifPicked = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        canSelectFiles: true,
+        canSelectFolders: false,
+        filters: { 'Singularity / Apptainer Image': ['sif', 'simg'] },
+        title: 'Select FEniCSx / DOLFINx Singularity (.sif) Image',
+      });
+      if (!sifPicked || sifPicked.length === 0) return undefined;
+      await cfg.update('fenicsx.singularityImage', sifPicked[0].fsPath, target);
+      await cfg.update('fenicsx.customCommand', '', target);
+      await cfg.update('fenicsx.runner', 'singularity', target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(
+        `FEM Workbench FEniCSx Singularity image set to '${path.basename(sifPicked[0].fsPath)}'.`
+      );
+      return 'singularity';
+    }
+    if (picked.choice === 'docker') {
+      const chosen = await this.pickDockerImageInteractive('fenicsx', dockerImage, 'dolfinx/dolfinx:stable');
+      if (!chosen) return undefined;
+      await cfg.update('fenicsx.dockerImage', chosen.imageTag, target);
+      await cfg.update('fenicsx.customCommand', '', target);
+      await cfg.update('fenicsx.runner', chosen.engine, target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(
+        `FEM Workbench FEniCSx ${chosen.engine} image set to '${chosen.imageTag}'.`
+      );
+      return chosen.imageTag;
+    }
+    if (picked.choice === 'template') {
+      const tpl = await vscode.window.showInputBox({
+        prompt: 'Custom FEniCSx shell command template ({file}, {stem}, {dir}, {wslDir}, {ranks})',
+        value: cfg.get<string>('fenicsx.customCommand', '') || 'mpirun -n {ranks} python3 {file}',
+        validateInput: (v) => (v.trim() ? null : 'Template cannot be empty'),
+      });
+      if (!tpl?.trim()) return undefined;
+      await cfg.update('fenicsx.customCommand', tpl.trim(), target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(`FEM Workbench FEniCSx custom template saved.`);
+      return tpl.trim();
+    }
+    await cfg.update('fenicsx.customCommand', '', target);
+    await cfg.update('fenicsx.runner', 'auto', target);
+    await this.refreshStatusBar(true);
+    void vscode.window.showInformationMessage(`FEM Workbench FEniCSx runner set to 'auto'.`);
+    return 'auto';
+  }
+
+  private async configureSimpleCliSolverInteractive(
+    solver: 'zset' | 'abaqus' | 'ansys'
+  ): Promise<string | undefined> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    const meta =
+      solver === 'zset'
+        ? {
+            name: 'Z-set (ZéBuLoN)',
+            settingKey: 'zset.runner',
+            defaultVal: 'Zrun',
+            sampleTemplate: 'module load zset && Zrun {stem}',
+          }
+        : solver === 'abaqus'
+          ? {
+              name: 'Abaqus',
+              settingKey: 'abaqusPath',
+              defaultVal: '',
+              sampleTemplate: 'module load abaqus && abaqus python {file}',
+            }
+          : {
+              name: 'ANSYS (PyMAPDL / Mechanical)',
+              settingKey: 'ansys.runner',
+              defaultVal: '',
+              sampleTemplate: 'python3 {file}',
+            };
+
+    const current = cfg.get<string>(meta.settingKey, meta.defaultVal);
+    const items: Array<vscode.QuickPickItem & { choice: string }> = [
+      {
+        label: `$(search) Auto-Detect on PATH (${meta.defaultVal || 'default'})`,
+        description: 'Reset to default auto-detection',
+        choice: 'auto',
+      },
+      {
+        label: `$(folder-opened) Browse ${meta.name} Executable / Wrapper Script...`,
+        description: current || 'Pick local executable, .sh, or .bat script',
+        choice: 'browse',
+      },
+      {
+        label: '$(terminal) Custom Shell Command Template...',
+        description: 'Supports {file}, {stem}, {dir}, {wslDir}',
+        choice: 'template',
+      },
+    ];
+    if (solver === 'abaqus') {
+      items.push({
+        label: '$(remote) Configure Remote SSH Host for .odb Extraction...',
+        description: cfg.get<string>('abaqusSshHost', '') || 'e.g. user@hpc.company.com',
+        choice: 'ssh',
+      });
+    }
+
+    const picked = await vscode.window.showQuickPick(items, {
+      placeHolder: `Configure ${meta.name} executable path or runner`,
+    });
+    if (!picked) return undefined;
+    const target = this.getConfigTarget();
+
+    if (picked.choice === 'browse') {
+      const browsed = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        canSelectFiles: true,
+        canSelectFolders: false,
+        title: `Select ${meta.name} Executable or Wrapper Script`,
+      });
+      if (!browsed || browsed.length === 0) return undefined;
+      await cfg.update(meta.settingKey, browsed[0].fsPath, target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(`FEM Workbench ${meta.name} path set to '${browsed[0].fsPath}'.`);
+      return browsed[0].fsPath;
+    }
+    if (picked.choice === 'template') {
+      const tpl = await vscode.window.showInputBox({
+        prompt: `Custom ${meta.name} shell command template ({file}, {stem}, {dir}, {wslDir})`,
+        value: current.includes('{') ? current : meta.sampleTemplate,
+        validateInput: (v) => (v.trim() ? null : 'Template cannot be empty'),
+      });
+      if (!tpl?.trim()) return undefined;
+      await cfg.update(meta.settingKey, tpl.trim(), target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(`FEM Workbench ${meta.name} custom template saved.`);
+      return tpl.trim();
+    }
+    if (picked.choice === 'ssh' && solver === 'abaqus') {
+      const host = await vscode.window.showInputBox({
+        prompt: 'SSH host with Abaqus installed (e.g. user@hpc.company.com, empty to clear)',
+        value: cfg.get<string>('abaqusSshHost', ''),
+      });
+      if (host === undefined) return undefined;
+      await cfg.update('abaqusSshHost', host.trim(), target);
+      void vscode.window.showInformationMessage(
+        host.trim()
+          ? `FEM Workbench Abaqus Remote SSH host set to '${host.trim()}'.`
+          : 'FEM Workbench Abaqus Remote SSH host cleared.'
+      );
+      return host.trim();
+    }
+    await cfg.update(meta.settingKey, meta.defaultVal, target);
+    await this.refreshStatusBar(true);
+    void vscode.window.showInformationMessage(`FEM Workbench ${meta.name} reset to auto-detect.`);
+    return meta.defaultVal || 'auto';
   }
 
   public async browseCodeAsterRunnerInteractive(): Promise<string | undefined> {
@@ -554,10 +1037,12 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           ? `FEM Workbench is in Visualizer-Only Mode (FEniCSx execution check skipped for '${contextLabel}'). Switch to Auto Mode or select a Conda/Remote SSH Python with dolfinx.`
           : `FEniCSx (DOLFINx) was not detected for '${contextLabel}'. Select an existing Conda/venv/SSH Python, or view Docker & Remote SSH setup.`;
       const buttons = opts.onRunAnyway
-        ? ['Select Python Env', 'Install & SSH Guide', 'Run Anyway', modeSwitchBtn]
-        : ['Select Python Env', 'Install & SSH Guide', modeSwitchBtn];
+        ? ['Configure FEniCSx / Docker', 'Select Python Env', 'Install & SSH Guide', 'Run Anyway', modeSwitchBtn]
+        : ['Configure FEniCSx / Docker', 'Select Python Env', 'Install & SSH Guide', modeSwitchBtn];
       const action = await vscode.window.showWarningMessage(msg, ...buttons);
-      if (action === 'Select Python Env' && opts.onSelectPython) {
+      if (action === 'Configure FEniCSx / Docker') {
+        await this.configureSolverRunnerInteractive('fenicsx');
+      } else if (action === 'Select Python Env' && opts.onSelectPython) {
         await opts.onSelectPython();
         await this.refreshStatusBar(true);
       } else if (action === 'Install & SSH Guide') {

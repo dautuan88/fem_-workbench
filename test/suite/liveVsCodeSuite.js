@@ -11,6 +11,8 @@ const OUT_DIR = process.env.FEM_OUT_DIR;
 const PY_EXE = process.env.FEM_PYTHON_PATH || '';
 const DOLFINX_PY = process.env.FEM_DOLFINX_PYTHON || '';
 const HAS_DOCKER_ASTER = process.env.FEM_HAS_DOCKER_ASTER === '1';
+const HAS_DOCKER_SALOME = process.env.FEM_HAS_DOCKER_SALOME === '1';
+const HAS_DOCKER_FENICSX = process.env.FEM_HAS_DOCKER_FENICSX === '1';
 const REQUIRE_LIVE_SOLVERS = process.env.FEM_REQUIRE_LIVE_SOLVERS === '1';
 const EXPECTED_VERSION = process.env.FEM_EXPECTED_VERSION || '';
 const LIVE_RMED_PATH = process.env.FEM_LIVE_RMED_PATH || '';
@@ -1886,21 +1888,66 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       } finally {
         await cfgCustom.update('fenicsx.customCommand', prevCustomCmd, vscode.ConfigurationTarget.Global);
       }
-      console.log('[kaizen-stage] 6f. customRuntimeTemplate done');
+
+      // Also verify v0.8.0 femWorkbench.ansys.runner custom template on an ansys_py script
+      const ansysScriptPath = path.join(customDir, 'custom_ansys_demo.py');
+      const ansysOutPath = path.join(customDir, 'ansys_tpl_out.vtu');
+      if (fs.existsSync(ansysOutPath)) fs.unlinkSync(ansysOutPath);
+      fs.writeFileSync(
+        ansysScriptPath,
+        [
+          'try:',
+          '    from ansys.mapdl.core import launch_mapdl',
+          'except ImportError:',
+          '    launch_mapdl = None',
+          'with open("ansys_tpl_out.vtu", "w", encoding="utf-8") as f:',
+          '    f.write("OK_ANSYS_RUNNER")',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      const prevAnsysRunner = cfgCustom.inspect('ansys.runner')?.globalValue;
+      try {
+        await cfgCustom.update('ansys.runner', `"${PY_EXE}" "{file}"`, vscode.ConfigurationTarget.Global);
+        await vscode.commands.executeCommand('femWorkbench.runFemScript', vscode.Uri.file(ansysScriptPath));
+        const ansysRanOk = await waitUntil(() => fs.existsSync(ansysOutPath), 15000);
+        assert.equal(ansysRanOk, true, 'v0.8.0: Expected femWorkbench.ansys.runner custom template to execute and create ansys_tpl_out.vtu');
+        await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+      } finally {
+        await cfgCustom.update('ansys.runner', prevAnsysRunner, vscode.ConfigurationTarget.Global);
+      }
+      console.log('[kaizen-stage] 6f. customRuntimeTemplate (fenicsx + ansys.runner) done');
     }
 
-    // 6g) Live Electron VS Code E2E: Environment Hub -> Configure Code_Aster Runner -> Singularity (.sif) option
+    // 6g) v0.8.0 Live Electron VS Code E2E: Universal Solver Configurator (6 solvers + local Docker version/tag list + .sif)
     {
-      const hubSifPromise = vscode.commands.executeCommand('femWorkbench.environmentHub');
-      await driveQuickPick(wbCdp, 'Configure Code_Aster Runner');
+      const cfgSolversPromise = vscode.commands.executeCommand('femWorkbench.configureSolverRunner');
+      await waitForQuickInput(wbCdp, 'Code_Aster');
+      const solverListText = await wbCdp.evalJs(`document.querySelector('.quick-input-widget')?.textContent || ''`);
+      for (const expectedSolver of ['Code_Aster', 'Salome', 'FEniCSx', 'Z-set', 'Abaqus', 'ANSYS']) {
+        assert.ok(
+          solverListText.includes(expectedSolver),
+          `v0.8.0: Expected '${expectedSolver}' in Configure Solver Runner QuickPick, got: ${solverListText.slice(0, 300)}`
+        );
+      }
+      await driveQuickPick(wbCdp, 'Code_Aster');
       await waitForQuickInput(wbCdp, 'Singularity');
-      const hasSifOpt = await wbCdp.evalJs(
-        `(document.querySelector('.quick-input-widget')?.textContent || '').includes('Singularity (.sif)')`
-      );
-      assert.equal(hasSifOpt, true, 'Expected Singularity (.sif) option in Configure Code_Aster Runner QuickPick');
+      const caOptsText = await wbCdp.evalJs(`document.querySelector('.quick-input-widget')?.textContent || ''`);
+      assert.ok(caOptsText.includes('Singularity (.sif)'), 'Expected Singularity (.sif) option for Code_Aster');
+      assert.ok(caOptsText.includes('Docker / Podman Image & Version'), 'Expected Docker / Podman Image & Version option');
+      await driveQuickPick(wbCdp, 'Docker / Podman Image & Version');
+      await waitForQuickInput(wbCdp, HAS_DOCKER_ASTER ? 'aster' : 'Enter custom Docker');
+      const dockerListText = await wbCdp.evalJs(`document.querySelector('.quick-input-widget')?.textContent || ''`);
+      if (HAS_DOCKER_ASTER) {
+        assert.ok(
+          /aster|salome_meca/i.test(dockerListText),
+          `v0.8.0: Expected local Docker Code_Aster image tags in version picker, got: ${dockerListText.slice(0, 300)}`
+        );
+      }
       await sendQuickInputKey(wbCdp, 'Escape', 'Escape', 27, '');
-      await hubSifPromise;
-      console.log('[kaizen-stage] 6g. envHubSingularityPicker done');
+      await cfgSolversPromise;
+      recordStep('v0.8.0 Universal Solver Configurator (6 solvers + Docker tags)', `hasDockerAster=${HAS_DOCKER_ASTER}`);
+      console.log('[kaizen-stage] 6g. universalSolverConfigurator done');
     }
 
     // 6h) Live Electron VS Code E2E: Untitled Python buffer CodeLens detection (no file on disk)
@@ -2079,29 +2126,116 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
 
   if (DOLFINX_PY) {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
-    await cfg.update('pythonPath', DOLFINX_PY, vscode.ConfigurationTarget.Global);
     const fxScript = vscode.Uri.file(path.join(WS_DIR, 'fenicsx_demo.py'));
+    // v0.8.0: Run FEniCSx serial WITHOUT manually overriding femWorkbench.pythonPath — proves Conda DOLFINx auto-discovery!
     await vscode.commands.executeCommand('femWorkbench.runFenicsx', fxScript);
-    const serialOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam.pvd')), 25000);
-    assert.equal(serialOk, true, 'Expected live FEniCSx serial task to create fenicsx_beam.pvd');
+    const serialOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam.pvd')), 30000);
+    assert.equal(serialOk, true, 'Expected live FEniCSx serial task (auto-discovered Conda DOLFINx) to create fenicsx_beam.pvd');
     await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
     for (const f of fs.readdirSync(WS_DIR)) {
       if (f.startsWith('fenicsx_beam')) fs.unlinkSync(path.join(WS_DIR, f));
     }
-    const mpiPromise = vscode.commands.executeCommand('femWorkbench.runFenicsxMpi', fxScript);
-    await waitUntil(() => wbCdp.evalJs('Boolean(document.querySelector(".quick-input-widget") && getComputedStyle(document.querySelector(".quick-input-widget")).display !== "none" && (document.querySelector(".quick-input-widget").textContent || "").includes("MPI"))'), 8000);
-    await wbCdp.call('Page.bringToFront').catch(() => {});
-    await wbCdp.evalJs('document.querySelector(".quick-input-widget input")?.focus()');
-    await wbCdp.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-    await wbCdp.call('Input.dispatchKeyEvent', { type: 'char', text: '\r', unmodifiedText: '\r', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-    await wbCdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-    await mpiPromise;
-    const mpiOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam_p1_000001.vtu')), 25000);
-    assert.equal(mpiOk, true, 'Expected live FEniCSx MPI task to produce rank-1 .vtu');
-    summary.stages.liveFenicsx = { serialOk, mpiOk };
-    console.log('[kaizen-stage] 10b. liveFenicsx serial+mpi done');
+    // Also verify explicit femWorkbench.fenicsx.pythonPath setting with MPI execution
+    const prevFxPy = cfg.inspect('fenicsx.pythonPath')?.globalValue;
+    let mpiOk = false;
+    try {
+      await cfg.update('fenicsx.pythonPath', DOLFINX_PY, vscode.ConfigurationTarget.Global);
+      const mpiPromise = vscode.commands.executeCommand('femWorkbench.runFenicsxMpi', fxScript);
+      await waitUntil(() => wbCdp.evalJs('Boolean(document.querySelector(".quick-input-widget") && getComputedStyle(document.querySelector(".quick-input-widget")).display !== "none" && (document.querySelector(".quick-input-widget").textContent || "").includes("MPI"))'), 8000);
+      await wbCdp.call('Page.bringToFront').catch(() => {});
+      await wbCdp.evalJs('document.querySelector(".quick-input-widget input")?.focus()');
+      await wbCdp.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await wbCdp.call('Input.dispatchKeyEvent', { type: 'char', text: '\r', unmodifiedText: '\r', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await wbCdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await mpiPromise;
+      mpiOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam_p1_000001.vtu')), 30000);
+      assert.equal(mpiOk, true, 'Expected live FEniCSx MPI task (via femWorkbench.fenicsx.pythonPath) to produce rank-1 .vtu');
+      await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+    } finally {
+      await cfg.update('fenicsx.pythonPath', prevFxPy, vscode.ConfigurationTarget.Global);
+    }
+
+    let dockerFxOk = false;
+    if (HAS_DOCKER_FENICSX) {
+      for (const f of fs.readdirSync(WS_DIR)) {
+        if (f.startsWith('fenicsx_beam')) fs.unlinkSync(path.join(WS_DIR, f));
+      }
+      const prevFxRunner = cfg.inspect('fenicsx.runner')?.globalValue;
+      try {
+        await cfg.update('fenicsx.runner', 'docker', vscode.ConfigurationTarget.Global);
+        await vscode.commands.executeCommand('femWorkbench.runFenicsx', fxScript);
+        dockerFxOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam.pvd')), 35000);
+        assert.equal(dockerFxOk, true, 'Expected live FEniCSx Docker (dolfinx/dolfinx:stable) to create fenicsx_beam.pvd');
+        await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+      } finally {
+        await cfg.update('fenicsx.runner', prevFxRunner, vscode.ConfigurationTarget.Global);
+      }
+    }
+    summary.stages.liveFenicsx = { serialOk, mpiOk, dockerFxOk };
+    recordStep('Live FEniCSx (Conda Auto-Discover Serial + MPI + Docker)', JSON.stringify(summary.stages.liveFenicsx));
+    console.log('[kaizen-stage] 10b. liveFenicsx serial+mpi+docker done');
   } else if (REQUIRE_LIVE_SOLVERS) {
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but DOLFINx environment was not found.');
+  }
+
+  // 10c. Live Salome / Salome-Meca Docker Python Meshing -> .med -> 3D Viewer
+  if (HAS_DOCKER_SALOME) {
+    const salomeDir = path.join(WS_DIR, 'salome_live_test');
+    fs.mkdirSync(salomeDir, { recursive: true });
+    const salomeScriptPath = path.join(salomeDir, 'salome_live_box.py');
+    const salomeMedPath = path.join(salomeDir, 'salome_live_box.med');
+    if (fs.existsSync(salomeMedPath)) fs.unlinkSync(salomeMedPath);
+    fs.writeFileSync(
+      salomeScriptPath,
+      [
+        'import os',
+        'import salome',
+        'salome.salome_init()',
+        'from salome.geom import geomBuilder',
+        'from salome.smesh import smeshBuilder',
+        'geompy = geomBuilder.New()',
+        'box = geompy.MakeBoxDXDYDZ(10.0, 20.0, 30.0)',
+        'smesh = smeshBuilder.New()',
+        'mesh = smesh.Mesh(box, "SalomeLiveBox")',
+        'mesh.Segment().NumberOfSegments(2)',
+        'mesh.Quadrangle()',
+        'mesh.Hexahedron()',
+        'mesh.Compute()',
+        'mesh.ExportMED(os.path.abspath("salome_live_box.med"), 0, 41, 1)',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const salDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(salomeScriptPath));
+    await vscode.window.showTextDocument(salDoc, { preview: false });
+    const salLenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', salDoc.uri);
+    assert.ok(
+      Array.isArray(salLenses) &&
+        salLenses.some((l) => l.command?.command === 'femWorkbench.runFemScript' && /Salome/i.test(l.command?.title || '')),
+      `Expected Salome CodeLens on salome_live_box.py, got: ${JSON.stringify(salLenses)}`
+    );
+    await vscode.commands.executeCommand('femWorkbench.runFemScript', salDoc.uri);
+    const salomeMedOk = await waitUntil(() => fs.existsSync(salomeMedPath) && fs.statSync(salomeMedPath).size > 1000, 45000);
+    assert.equal(salomeMedOk, true, 'Expected live Salome Docker script to generate salome_live_box.med');
+    await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+
+    const pSal = await listIframeIds();
+    const salCdp = await openNewWebviewTarget(pSal, () =>
+      vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(salomeMedPath), 'femWorkbench.viewer')
+    );
+    await waitForViewerReady(salCdp, 'salome_live_box.med', 20000);
+    const salStats = await salCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+    assert.ok(
+      salStats.includes('27 pts') && salStats.includes('8 vol'),
+      `Expected 27 pts & 8 vol on Salome-generated salome_live_box.med, got: ${salStats}`
+    );
+    salCdp.ws.close();
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    summary.stages.liveSalome = { salomeMedOk, salStats };
+    recordStep('Live Salome Docker Meshing (.py -> .med -> 3D Viewer)', salStats);
+    console.log('[kaizen-stage] 10c. liveSalome meshing + 3D viewer done');
+  } else if (REQUIRE_LIVE_SOLVERS) {
+    assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but no Salome Docker image was found.');
   }
 
   summary.stepAudit = stepAudit;

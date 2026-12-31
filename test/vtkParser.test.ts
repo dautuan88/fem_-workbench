@@ -37,6 +37,11 @@ import {
 import {
   buildContainerCommand,
   expandCommandTemplate,
+  getExtraExecutableDirs,
+  isImageMatchingSolver,
+  isValidContainerImageTag,
+  parseDockerImagesOutput,
+  rankContainerImagesForSolver,
   resolveCodeAsterExecution,
   resolveFenicsxExecution,
   resolveSalomeExecution,
@@ -2820,7 +2825,7 @@ test('v0.5.0 SolverRuntimeAdapter: Native/.deb, Singularity/Apptainer .sif, Dock
   );
   assert.equal(salShared?.runtimeKind, 'singularity');
   assert.equal(salShared?.executable, 'singularity');
-  assert.deepEqual(salShared?.args.slice(-3), ['salome', '-t', 'build_pipe.py']);
+  assert.deepEqual(salShared?.args.slice(-4), ['salome', '-t', '--shutdown-servers=1', 'build_pipe.py']);
 
   // 4. FEniCSx MPI in Docker container (dolfinx/dolfinx:stable) when native DOLFINx absent
   const fxDockerMpi = await resolveFenicsxExecution(
@@ -2864,4 +2869,206 @@ test('v0.5.0 SolverRuntimeAdapter: Native/.deb, Singularity/Apptainer .sif, Dock
   );
   assert.equal(fxCustom?.runtimeKind, 'custom-template');
   assert.equal(fxCustom?.shellCommandLine, 'module load fenicsx && mpirun -n 6 python3 solve.py');
+});
+
+test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ranking, and auto-fallback', async () => {
+  // 1. Extra GUI PATH dirs cover macOS Docker Desktop & Homebrew, Linux /usr/local/bin, and Windows Docker/Podman
+  const macDirs = getExtraExecutableDirs('darwin', '/Users/alice', {});
+  assert.ok(macDirs.includes('/Applications/Docker.app/Contents/Resources/bin'));
+  assert.ok(macDirs.includes('/opt/homebrew/bin'));
+  assert.ok(macDirs.includes('/usr/local/bin'));
+  const winDirs = getExtraExecutableDirs('win32', 'C:\\Users\\alice', {
+    ProgramFiles: 'C:\\Program Files',
+    LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+  });
+  assert.ok(winDirs.some((d) => d.includes('Docker\\Docker\\resources\\bin')));
+  assert.ok(winDirs.some((d) => d.includes('RedHat\\Podman')));
+
+  // 2. Parse `docker images` output (filters <none>, dedupes, preserves repo:tag and size)
+  const rawDockerOut = [
+    'local/code-aster:latest\t2.18GB',
+    'aster-dev:v17.2\t3.17GB',
+    '<none>:<none>\t120MB',
+    'simvia/salome:9.16.0\t5.02GB',
+    'dolfinx/dolfinx:v0.9.0\t1.07GB',
+    'dolfinx/dolfinx:stable\t1.07GB',
+    'alpine:latest\t26.6MB',
+    'local/code-aster:latest\t2.18GB',
+  ].join('\n');
+  const parsedImgs = parseDockerImagesOutput(rawDockerOut);
+  assert.equal(parsedImgs.length, 6);
+  assert.equal(parsedImgs[0].repository, 'local/code-aster');
+  assert.equal(parsedImgs[0].tag, 'latest');
+  assert.equal(parsedImgs[0].size, '2.18GB');
+
+  // 3. Solver matching & ranking puts preferred tag first, then matching solver images, then unrelated images
+  assert.equal(isImageMatchingSolver('aster-dev:v17.2', 'code_aster'), true);
+  assert.equal(isImageMatchingSolver('simvia/salome:9.16.0', 'salome'), true);
+  assert.equal(isImageMatchingSolver('dolfinx/dolfinx:v0.9.0', 'fenicsx'), true);
+  assert.equal(isImageMatchingSolver('alpine:latest', 'fenicsx'), false);
+
+  const rankedFx = rankContainerImagesForSolver(parsedImgs, 'fenicsx', 'dolfinx/dolfinx:v0.9.0');
+  assert.equal(rankedFx[0].ref, 'dolfinx/dolfinx:v0.9.0');
+  assert.equal(rankedFx[0].matchesSolver, true);
+  assert.equal(rankedFx[1].ref, 'dolfinx/dolfinx:stable');
+  assert.equal(rankedFx[rankedFx.length - 1].matchesSolver, false);
+
+  // 4. Auto-fallback picks locally installed Salome & FEniCSx & Code_Aster images even when default tag differs
+  //    AND uses resolved absolute docker binary path (for macOS GUI VS Code missing PATH)
+  const mkProbes = (images = parsedImgs): RuntimeProbes => ({
+    commandExists: async (cmd) => cmd === 'docker',
+    resolveCommand: async (cmd) => (cmd === 'docker' ? '/Applications/Docker.app/Contents/Resources/bin/docker' : null),
+    fileExists: async () => false,
+    detectSingularityEngine: async () => null,
+    detectContainerEngine: async () => 'docker',
+    containerImageExists: async () => false,
+    listContainerImages: async () => images,
+  });
+
+  const salAuto = await resolveSalomeExecution(
+    {
+      runner: 'auto',
+      singularityImage: '',
+      dockerImage: '',
+      workDir: '/work/mesh',
+      scriptName: 'gen_pipe.py',
+      platform: 'darwin',
+      arch: 'arm64',
+    },
+    mkProbes()
+  );
+  assert.equal(salAuto?.runtimeKind, 'docker');
+  assert.equal(salAuto?.executable, '/Applications/Docker.app/Contents/Resources/bin/docker');
+  assert.ok(salAuto?.args.includes('simvia/salome:9.16.0'));
+  assert.ok(salAuto?.args.includes('linux/amd64'));
+  assert.ok(salAuto?.args.includes('--shutdown-servers=1'));
+
+  const caAuto = await resolveCodeAsterExecution(
+    {
+      runner: 'auto',
+      singularityImage: '',
+      dockerImage: 'nonexistent/aster:99',
+      dockerPlatform: '',
+      workDir: '/work/study',
+      targetFile: 'pipe.export',
+      mode: 'export',
+      platform: 'linux',
+      arch: 'x64',
+    },
+    mkProbes()
+  );
+  assert.equal(caAuto?.runtimeKind, 'docker');
+  assert.ok(caAuto?.args.includes('aster-dev:v17.2') || caAuto?.args.includes('local/code-aster:latest'));
+
+  const fxAuto = await resolveFenicsxExecution(
+    {
+      runner: 'auto',
+      customCommand: '',
+      singularityImage: '',
+      dockerImage: 'dolfinx/dolfinx:missing-tag',
+      pythonExecutable: 'python3',
+      nativeDolfinxReady: false,
+      useMpi: false,
+      ranks: 1,
+      mpiCommand: 'mpirun',
+      workDir: '/work/fx',
+      scriptName: 'solve.py',
+      platform: 'darwin',
+    },
+    mkProbes()
+  );
+  assert.equal(fxAuto?.runtimeKind, 'docker');
+  assert.equal(fxAuto?.executable, '/Applications/Docker.app/Contents/Resources/bin/docker');
+  assert.ok(fxAuto?.args.includes('dolfinx/dolfinx:stable') || fxAuto?.args.includes('dolfinx/dolfinx:v0.9.0'));
+
+  // 5. Chief Engineer REX regressions:
+  // (a) runner='singularity' falls back to apptainer on Apptainer-only HPC systems
+  const sifApptainer = await resolveCodeAsterExecution(
+    {
+      runner: 'singularity',
+      singularityImage: '/opt/sif/salome_meca.sif',
+      dockerImage: '',
+      dockerPlatform: '',
+      workDir: '/hpc/case',
+      targetFile: 'study.export',
+      mode: 'export',
+    },
+    {
+      commandExists: async (cmd) => cmd === 'apptainer',
+      resolveCommand: async (cmd) => (cmd === 'apptainer' ? '/usr/bin/apptainer' : null),
+      fileExists: async (p) => p === '/opt/sif/salome_meca.sif',
+      detectSingularityEngine: async () => 'apptainer',
+      detectContainerEngine: async () => null,
+      containerImageExists: async () => false,
+    }
+  );
+  assert.equal(sifApptainer?.runtimeKind, 'singularity');
+  assert.equal(sifApptainer?.executable, '/usr/bin/apptainer');
+
+  // (b) Full-path cave binary still passes ['run', 'study.export']
+  const caveFull = await resolveCodeAsterExecution(
+    {
+      runner: '/opt/aster/bin/cave',
+      singularityImage: '',
+      dockerImage: '',
+      dockerPlatform: '',
+      workDir: '/work',
+      targetFile: 'study.export',
+      mode: 'export',
+    },
+    {
+      commandExists: async (cmd) => cmd === '/opt/aster/bin/cave',
+      resolveCommand: async (cmd) => (cmd === '/opt/aster/bin/cave' ? '/opt/aster/bin/cave' : null),
+      fileExists: async () => false,
+      detectSingularityEngine: async () => null,
+      detectContainerEngine: async () => null,
+      containerImageExists: async () => false,
+    }
+  );
+  assert.equal(caveFull?.runtimeKind, 'native');
+  assert.equal(caveFull?.executable, '/opt/aster/bin/cave');
+  assert.deepEqual(caveFull?.args, ['run', 'study.export']);
+
+  // (c) Explicit runner='docker' allows unpulled Docker Hub image tag & rejects flag-injection tags
+  assert.equal(isValidContainerImageTag('dolfinx/dolfinx:v0.9.0'), true);
+  assert.equal(isValidContainerImageTag('--privileged'), false);
+  assert.equal(isValidContainerImageTag('bad image:tag'), false);
+  assert.throws(() => buildContainerCommand('docker', '--privileged', undefined, '/work', ['python3']));
+
+  const explicitUnpulled = await resolveFenicsxExecution(
+    {
+      runner: 'docker',
+      customCommand: '',
+      singularityImage: '',
+      dockerImage: 'dolfinx/dolfinx:v0.9.0',
+      pythonExecutable: 'python3',
+      nativeDolfinxReady: false,
+      useMpi: false,
+      ranks: 1,
+      mpiCommand: 'mpirun',
+      workDir: '/work/fx',
+      scriptName: 'solve.py',
+    },
+    mkProbes([])
+  );
+  assert.equal(explicitUnpulled?.runtimeKind, 'docker');
+  assert.ok(explicitUnpulled?.args.includes('dolfinx/dolfinx:v0.9.0'));
+
+  const rejectedInjection = await resolveFenicsxExecution(
+    {
+      runner: 'docker',
+      customCommand: '',
+      singularityImage: '',
+      dockerImage: '--privileged',
+      pythonExecutable: 'python3',
+      nativeDolfinxReady: false,
+      useMpi: false,
+      ranks: 1,
+      mpiCommand: 'mpirun',
+      workDir: '/work/fx',
+      scriptName: 'solve.py',
+    },
+    mkProbes([])
+  );
+  assert.equal(rejectedInjection, null);
 });

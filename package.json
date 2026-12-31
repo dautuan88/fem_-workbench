@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome-Meca, FEniCSx, Gmsh & Z-set (Native, Singularity .sif, Docker, Podman).",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -222,6 +222,12 @@
         "title": "Environment Hub & Solver Mode",
         "category": "FEM Workbench",
         "icon": "$(layers)"
+      },
+      {
+        "command": "femWorkbench.configureSolverRunner",
+        "title": "Configure Solver Runner, Path & Docker Version",
+        "category": "FEM Workbench",
+        "icon": "$(tools)"
       },
       {
         "command": "femWorkbench.setupLocalPython",
@@ -586,6 +592,11 @@
           "default": "auto",
           "description": "FEniCSx / DOLFINx runtime: 'auto' (prefers native/.deb/Conda Python, then Singularity/Apptainer .sif, then Docker/Podman), or force a specific runtime."
         },
+        "femWorkbench.fenicsx.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional dedicated Python interpreter path for FEniCSx / DOLFINx (e.g. a Conda env with dolfinx). Empty = auto-detect across femWorkbench.pythonPath and installed Conda/venv environments."
+        },
         "femWorkbench.fenicsx.singularityImage": {
           "type": "string",
           "default": "",
@@ -634,7 +645,7 @@
         "femWorkbench.salome.dockerImage": {
           "type": "string",
           "default": "",
-          "description": "Optional Docker/Podman image tag for running headless Salome meshing scripts (`salome -t`)."
+          "description": "Optional Docker/Podman image tag for running headless Salome meshing scripts (`salome -t`, e.g. `simvia/salome:latest`). Empty = auto-detect any locally installed Salome Docker/Podman image."
         },
         "femWorkbench.autoOpenResults": {
           "type": "boolean",
@@ -660,6 +671,11 @@
           "type": "string",
           "default": "Zrun",
           "description": "Executable or path for running Z-set (ZéBuLoN) .inp decks (e.g. `Zrun` on PATH or full path on Linux / Remote SSH)."
+        },
+        "femWorkbench.ansys.runner": {
+          "type": "string",
+          "default": "",
+          "description": "Optional executable path or custom command template for running ANSYS / PyMAPDL scripts (empty = use selected FEM Python environment)."
         },
         "femWorkbench.subdivideQuadraticElements": {
           "type": "boolean",

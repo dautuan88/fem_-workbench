@@ -34,17 +34,24 @@ function detectDolfinxPython(defaultPython) {
   return '';
 }
 
-function detectCodeAsterDocker() {
+function detectDockerImageMatching(regex) {
   try {
-    const out = execFileSync('docker', ['images', '-q', 'local/code-aster:latest'], {
+    const out = execFileSync('docker', ['images', '--format', '{{.Repository}}:{{.Tag}}'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 5000,
-    }).trim();
-    return Boolean(out);
+    });
+    return out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .some((ref) => ref && !ref.includes('<none>') && regex.test(ref));
   } catch {
     return false;
   }
+}
+
+function detectCodeAsterDocker() {
+  return detectDockerImageMatching(/code[_-]?aster|salome[_-]?meca|\baster\b|aster[-_]/i);
 }
 
 function prepareIsolatedWorkspace(wsDir, pyExe) {
@@ -118,6 +125,8 @@ async function main() {
   const pyExe = findProjectPython(repoRoot);
   const dolfinxPy = detectDolfinxPython(pyExe);
   const hasDockerAster = detectCodeAsterDocker();
+  const hasDockerSalome = detectDockerImageMatching(/salome/i);
+  const hasDockerFenicsx = detectDockerImageMatching(/dolfinx|fenics/i);
   const cdpPort = await allocateEphemeralPort();
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-live-vscode-'));
@@ -176,6 +185,8 @@ async function main() {
       FEM_PYTHON_PATH: pyExe || '',
       FEM_DOLFINX_PYTHON: dolfinxPy,
       FEM_HAS_DOCKER_ASTER: hasDockerAster ? '1' : '0',
+      FEM_HAS_DOCKER_SALOME: hasDockerSalome ? '1' : '0',
+      FEM_HAS_DOCKER_FENICSX: hasDockerFenicsx ? '1' : '0',
       FEM_REQUIRE_LIVE_SOLVERS: requireSolvers ? '1' : '0',
       FEM_EXPECTED_VERSION: expectedVersion,
       FEM_LIVE_RMED_PATH: process.env.FEM_LIVE_RMED_PATH || '',
@@ -185,11 +196,12 @@ async function main() {
   proc.stdout.on('data', (d) => process.stdout.write(d.toString()));
   proc.stderr.on('data', (d) => process.stderr.write(d.toString()));
 
+  const timeoutMs = requireSolvers ? 240_000 : 150_000;
   const timer = setTimeout(() => {
-    console.error('Live VS Code Kaizen suite timed out after 150s');
+    console.error(`Live VS Code Kaizen suite timed out after ${Math.round(timeoutMs / 1000)}s`);
     proc.kill('SIGKILL');
     process.exit(1);
-  }, 150_000);
+  }, timeoutMs);
 
   const exitCode = await new Promise((resolve) => {
     proc.on('exit', (code, sig) => resolve(sig ? 1 : (code ?? 1)));

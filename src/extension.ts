@@ -48,7 +48,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const viewerProvider = new FemViewerProvider(context, pythonBridge, onboarding);
   const fenicsxRunner = new FenicsxRunner(pythonBridge, viewerProvider, onboarding);
-  const smartScriptRunner = new SmartScriptRunner(pythonBridge, fenicsxRunner, viewerProvider);
+  const smartScriptRunner = new SmartScriptRunner(pythonBridge, fenicsxRunner, viewerProvider, onboarding);
   const scriptCodeLensProvider = new FemScriptCodeLensProvider();
   const commSupport = new CodeAsterLanguageSupport(context);
   const explorer = new FemProjectExplorer(context.extensionUri);
@@ -261,6 +261,19 @@ export function activate(context: vscode.ExtensionContext): void {
         () => fenicsxRunner.selectEnvironmentInteractive().then(() => undefined),
         () => fenicsxRunner.inspectEnvironment()
       );
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.configureSolverRunner', async (solverId?: unknown) => {
+      const valid =
+        solverId === 'code_aster' ||
+        solverId === 'salome' ||
+        solverId === 'fenicsx' ||
+        solverId === 'zset' ||
+        solverId === 'abaqus' ||
+        solverId === 'ansys'
+          ? solverId
+          : undefined;
+      await onboarding.configureSolverRunnerInteractive(valid);
     }),
 
     vscode.commands.registerCommand('femWorkbench.setupLocalPython', async () => {

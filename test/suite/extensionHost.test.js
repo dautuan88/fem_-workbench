@@ -29,6 +29,7 @@ async function run() {
     'femWorkbench.convertToVtu',
     'femWorkbench.createProjectManifest',
     'femWorkbench.environmentHub',
+    'femWorkbench.configureSolverRunner',
     'femWorkbench.setupLocalPython',
     'femWorkbench.setOperatingMode',
     'femWorkbench.openSetupGuide',

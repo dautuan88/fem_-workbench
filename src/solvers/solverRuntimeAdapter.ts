@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveDefaultDockerPlatform } from './onboardingHelpers.js';
@@ -9,6 +10,14 @@ const execFileAsync = promisify(execFile);
 export type ContainerEngine = 'docker' | 'podman';
 export type SingularityEngine = 'apptainer' | 'singularity';
 export type SolverRuntimeKind = 'native' | 'singularity' | 'docker' | 'podman' | 'custom-template';
+export type ContainerSolverKind = 'code_aster' | 'salome' | 'fenicsx';
+
+export interface LocalContainerImage {
+  ref: string;
+  repository: string;
+  tag: string;
+  size: string;
+}
 
 export interface ResolvedSolverCommand {
   runtimeKind: SolverRuntimeKind;
@@ -28,10 +37,13 @@ export interface CommandTemplateContext {
 
 export interface RuntimeProbes {
   commandExists: (cmd: string) => Promise<boolean>;
+  /** Optional resolver returning an absolute path when a binary lives outside VS Code's GUI PATH. */
+  resolveCommand?: (cmd: string) => Promise<string | null>;
   fileExists: (filePath: string) => Promise<boolean>;
   detectSingularityEngine: () => Promise<SingularityEngine | null>;
   detectContainerEngine: () => Promise<ContainerEngine | null>;
   containerImageExists: (engine: ContainerEngine, imageTag: string) => Promise<boolean>;
+  listContainerImages?: (engine: ContainerEngine) => Promise<LocalContainerImage[]>;
 }
 
 export function toWslPath(hostDir: string): string {
@@ -59,14 +71,23 @@ export function buildSingularityCommand(
   engine: SingularityEngine,
   sifPath: string,
   workDir: string,
-  innerArgs: string[]
+  innerArgs: string[],
+  executableOverride?: string
 ): ResolvedSolverCommand {
   return {
     runtimeKind: 'singularity',
     label: `${engine} (${path.basename(sifPath)})`,
-    executable: engine,
+    executable: executableOverride || engine,
     args: ['exec', '--cleanenv', '--bind', `${workDir}:/work`, '--pwd', '/work', sifPath, ...innerArgs],
   };
+}
+
+/**
+ * Validate a Docker/Podman image reference (rejects whitespace and leading `-` flag injection).
+ */
+export function isValidContainerImageTag(imageTag: string): boolean {
+  const trimmed = imageTag.trim();
+  return trimmed.length > 0 && !trimmed.startsWith('-') && !/\s/.test(trimmed);
 }
 
 export function buildContainerCommand(
@@ -75,8 +96,11 @@ export function buildContainerCommand(
   platform: string | undefined,
   workDir: string,
   innerArgs: string[],
-  hostOpts?: { platform?: NodeJS.Platform; uid?: number; gid?: number }
+  hostOpts?: { platform?: NodeJS.Platform; uid?: number; gid?: number; executableOverride?: string }
 ): ResolvedSolverCommand {
+  if (!isValidContainerImageTag(imageTag)) {
+    throw new Error(`Invalid container image reference: '${imageTag}'`);
+  }
   const hostMount = workDir.replace(/\\/g, '/');
   const hostPlatform = hostOpts?.platform ?? process.platform;
   const args = ['run', '--rm'];
@@ -85,36 +109,110 @@ export function buildContainerCommand(
     const uid = hostOpts?.uid ?? (typeof process.getuid === 'function' ? process.getuid() : undefined);
     const gid = hostOpts?.gid ?? (typeof process.getgid === 'function' ? process.getgid() : undefined);
     if (uid !== undefined && gid !== undefined) {
-      args.push('-u', `${uid}:${gid}`);
+      args.push('-u', `${uid}:${gid}`, '-e', 'HOME=/tmp');
     }
   }
   if (platform) args.push('--platform', platform);
-  args.push('-v', `${hostMount}:/work`, '-w', '/work', imageTag, ...innerArgs);
+  args.push('-v', `${hostMount}:/work`, '-w', '/work', imageTag.trim(), ...innerArgs);
   return {
     runtimeKind: engine,
-    label: `${engine} (${imageTag})`,
-    executable: engine,
+    label: `${engine} (${imageTag.trim()})`,
+    executable: hostOpts?.executableOverride || engine,
     args,
   };
 }
 
-export async function commandExistsOnPath(cmd: string): Promise<boolean> {
-  if (!cmd) return false;
-  if (cmd.includes('/') || cmd.includes('\\')) {
-    try {
-      await fs.access(cmd);
-      return true;
-    } catch {
-      return false;
+/**
+ * Standard binary search directories that macOS/Linux/Windows GUI VS Code sessions often omit from PATH
+ * (e.g. Docker Desktop, Homebrew, Podman, Rancher Desktop, OrbStack, Conda/Miniforge, user ~/.local/bin).
+ */
+export function getExtraExecutableDirs(
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir(),
+  envVars: Record<string, string | undefined> = process.env
+): string[] {
+  if (platform === 'win32') {
+    const p = path.win32;
+    const dirs: string[] = [];
+    const pf = envVars.ProgramFiles || 'C:\\Program Files';
+    const pf86 = envVars['ProgramFiles(x86)'];
+    const localApp = envVars.LOCALAPPDATA;
+    dirs.push(
+      p.join(pf, 'Docker', 'Docker', 'resources', 'bin'),
+      p.join(pf, 'RedHat', 'Podman'),
+      p.join(homeDir, '.rd', 'bin')
+    );
+    if (localApp) {
+      dirs.push(p.join(localApp, 'Programs', 'Podman'));
     }
+    if (pf86) {
+      dirs.push(p.join(pf86, 'Docker', 'Docker', 'resources', 'bin'));
+    }
+    return dirs;
   }
-  const locator = process.platform === 'win32' ? 'where' : 'which';
+
+  const dirs = [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/opt/podman/bin',
+    path.posix.join(homeDir, '.local', 'bin'),
+    path.posix.join(homeDir, '.rd', 'bin'),
+    path.posix.join(homeDir, '.orbstack', 'bin'),
+    '/opt/anaconda3/bin',
+    '/opt/miniconda3/bin',
+    '/opt/miniforge3/bin',
+    path.posix.join(homeDir, 'miniforge3', 'bin'),
+    path.posix.join(homeDir, 'mambaforge', 'bin'),
+    path.posix.join(homeDir, 'miniconda3', 'bin'),
+    path.posix.join(homeDir, 'anaconda3', 'bin'),
+  ];
+  if (platform === 'darwin') {
+    dirs.unshift('/Applications/Docker.app/Contents/Resources/bin');
+  }
+  return dirs;
+}
+
+async function isExistingFile(filePath: string): Promise<boolean> {
   try {
-    await execFileAsync(locator, [cmd], { timeout: 3000 });
-    return true;
+    const st = await fs.stat(filePath);
+    return st.isFile();
   } catch {
     return false;
   }
+}
+
+export async function resolveCommandPath(cmd: string): Promise<string | null> {
+  const trimmed = cmd.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('/') || trimmed.includes('\\')) {
+    return (await isExistingFile(trimmed)) ? trimmed : null;
+  }
+  const locator = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    const { stdout } = await execFileAsync(locator, [trimmed], { timeout: 3000 });
+    const first = stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean);
+    if (first && (await isExistingFile(first))) return first;
+  } catch {
+    // Fall through to standard OS install directories omitted from GUI VS Code PATH
+  }
+
+  const pathApi = process.platform === 'win32' ? path.win32 : path.posix;
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of getExtraExecutableDirs()) {
+    for (const ext of exts) {
+      const candidate = pathApi.join(dir, trimmed.endsWith(ext) ? trimmed : `${trimmed}${ext}`);
+      if (await isExistingFile(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+export async function commandExistsOnPath(cmd: string): Promise<boolean> {
+  return Boolean(await resolveCommandPath(cmd));
 }
 
 export async function fileExistsOnDisk(filePath: string): Promise<boolean> {
@@ -128,43 +226,164 @@ export async function fileExistsOnDisk(filePath: string): Promise<boolean> {
 }
 
 export async function detectSingularityEngine(): Promise<SingularityEngine | null> {
-  if (await commandExistsOnPath('apptainer')) return 'apptainer';
-  if (await commandExistsOnPath('singularity')) return 'singularity';
+  if (await resolveCommandPath('apptainer')) return 'apptainer';
+  if (await resolveCommandPath('singularity')) return 'singularity';
   return null;
 }
 
 export async function detectContainerEngine(): Promise<ContainerEngine | null> {
-  if (await commandExistsOnPath('docker')) return 'docker';
-  if (await commandExistsOnPath('podman')) return 'podman';
+  if (await resolveCommandPath('docker')) return 'docker';
+  if (await resolveCommandPath('podman')) return 'podman';
   return null;
 }
 
 export async function containerImageExists(engine: ContainerEngine, imageTag: string): Promise<boolean> {
   if (!imageTag) return false;
+  const bin = (await resolveCommandPath(engine)) ?? engine;
   try {
-    await execFileAsync(engine, ['image', 'inspect', imageTag], { timeout: 2500 });
+    await execFileAsync(bin, ['image', 'inspect', imageTag], { timeout: 3500 });
     return true;
   } catch {
     return false;
   }
 }
 
+/**
+ * Parse `docker images --format "{{.Repository}}:{{.Tag}}\t{{.Size}}"` output into structured image refs.
+ */
+export function parseDockerImagesOutput(stdout: string): LocalContainerImage[] {
+  const seen = new Set<string>();
+  const images: LocalContainerImage[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const [rawRef, rawSize = ''] = line.split('\t');
+    const ref = (rawRef || '').trim();
+    if (!ref || ref.includes('<none>')) continue;
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    const lastColon = ref.lastIndexOf(':');
+    const repository = lastColon > 0 ? ref.slice(0, lastColon) : ref;
+    const tag = lastColon > 0 ? ref.slice(lastColon + 1) : 'latest';
+    images.push({ ref, repository, tag, size: rawSize.trim() });
+  }
+  return images;
+}
+
+export function isImageMatchingSolver(imageRef: string, solver: ContainerSolverKind): boolean {
+  const lower = imageRef.toLowerCase();
+  if (solver === 'code_aster') {
+    return /code[_-]?aster|salome[_-]?meca|\baster\b|aster[-_]/.test(lower);
+  }
+  if (solver === 'salome') {
+    return /salome/.test(lower);
+  }
+  return /dolfinx|fenics/.test(lower);
+}
+
+/**
+ * Rank local Docker/Podman images so solver-matching images (and the preferred default tag) appear first.
+ */
+export function rankContainerImagesForSolver(
+  images: LocalContainerImage[],
+  solver: ContainerSolverKind,
+  preferredRef = ''
+): Array<LocalContainerImage & { matchesSolver: boolean }> {
+  const prefLower = preferredRef.trim().toLowerCase();
+  return images
+    .map((img) => ({ ...img, matchesSolver: isImageMatchingSolver(img.ref, solver) }))
+    .sort((a, b) => {
+      const aPref = prefLower && a.ref.toLowerCase() === prefLower ? 1 : 0;
+      const bPref = prefLower && b.ref.toLowerCase() === prefLower ? 1 : 0;
+      if (aPref !== bPref) return bPref - aPref;
+      if (a.matchesSolver !== b.matchesSolver) return a.matchesSolver ? -1 : 1;
+      return a.ref.localeCompare(b.ref);
+    });
+}
+
+export async function listLocalContainerImages(engine?: ContainerEngine): Promise<{
+  engine: ContainerEngine | null;
+  images: LocalContainerImage[];
+}> {
+  const enginesToTry: ContainerEngine[] = engine ? [engine] : ['docker', 'podman'];
+  let firstAvailableEngine: ContainerEngine | null = null;
+  for (const eng of enginesToTry) {
+    const bin = await resolveCommandPath(eng);
+    if (!bin) continue;
+    if (!firstAvailableEngine) firstAvailableEngine = eng;
+    try {
+      const { stdout } = await execFileAsync(
+        bin,
+        ['images', '--format', '{{.Repository}}:{{.Tag}}\t{{.Size}}'],
+        { timeout: 4500 }
+      );
+      return { engine: eng, images: parseDockerImagesOutput(stdout) };
+    } catch {
+      // Daemon stopped or unavailable — try next container engine (e.g. podman when docker is stopped)
+    }
+  }
+  return { engine: firstAvailableEngine, images: [] };
+}
+
 export function createDefaultRuntimeProbes(): RuntimeProbes {
   return {
     commandExists: commandExistsOnPath,
+    resolveCommand: resolveCommandPath,
     fileExists: fileExistsOnDisk,
     detectSingularityEngine,
     detectContainerEngine,
     containerImageExists,
+    listContainerImages: async (engine) => (await listLocalContainerImages(engine)).images,
   };
+}
+
+async function resolveExecutableForProbe(cmd: string, probes: RuntimeProbes): Promise<string> {
+  if (probes.resolveCommand) {
+    const resolved = await probes.resolveCommand(cmd);
+    if (resolved) return resolved;
+  }
+  return cmd;
+}
+
+async function pickContainerImageTag(
+  engine: ContainerEngine,
+  configuredTag: string,
+  solver: ContainerSolverKind,
+  allowAutoFallback: boolean,
+  probes: RuntimeProbes
+): Promise<string | null> {
+  const trimmed = configuredTag.trim();
+  if (trimmed && !isValidContainerImageTag(trimmed)) {
+    return null;
+  }
+  if (trimmed && (await probes.containerImageExists(engine, trimmed))) {
+    return trimmed;
+  }
+  // When user explicitly forced Docker/Podman with a valid Docker Hub image:tag, let `docker run` pull it on demand
+  if (!allowAutoFallback) {
+    return trimmed || null;
+  }
+  if (!probes.listContainerImages) {
+    return null;
+  }
+  const localImages = await probes.listContainerImages(engine);
+  const ranked = rankContainerImagesForSolver(localImages, solver, trimmed);
+  const best = ranked.find((img) => img.matchesSolver);
+  return best ? best.ref : null;
 }
 
 async function resolveSingularityEngineForRunner(
   runner: string,
   probes: RuntimeProbes
 ): Promise<SingularityEngine | null> {
-  if (runner === 'apptainer' || runner === 'singularity') {
-    return (await probes.commandExists(runner)) ? runner : null;
+  if (runner === 'apptainer') {
+    if (await probes.commandExists('apptainer')) return 'apptainer';
+    return probes.detectSingularityEngine();
+  }
+  if (runner === 'singularity') {
+    if (await probes.commandExists('singularity')) return 'singularity';
+    // Fall back to apptainer on modern Linux/HPC systems without a singularity symlink
+    return probes.detectSingularityEngine();
   }
   return probes.detectSingularityEngine();
 }
@@ -223,11 +442,13 @@ export async function resolveCodeAsterExecution(
     const candidates = runner === 'auto' ? (cfg.mode === 'export' ? ['run_aster', 'as_run', 'cave'] : ['run_aster']) : [runner];
     for (const bin of candidates) {
       if (await probes.commandExists(bin)) {
-        const args = bin === 'cave' ? ['run', cfg.targetFile] : [cfg.targetFile];
+        const execPath = await resolveExecutableForProbe(bin, probes);
+        const baseName = path.basename(bin).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+        const args = baseName === 'cave' ? ['run', cfg.targetFile] : [cfg.targetFile];
         return {
           runtimeKind: 'native',
           label: `Native (${path.basename(bin)})`,
-          executable: bin,
+          executable: execPath,
           args,
         };
       }
@@ -239,28 +460,38 @@ export async function resolveCodeAsterExecution(
     const sifPath = cfg.singularityImage.trim();
     const singEngine = await resolveSingularityEngineForRunner(runner, probes);
     if (singEngine && (await probes.fileExists(sifPath))) {
-      return buildSingularityCommand(singEngine, sifPath, cfg.workDir, ['run_aster', cfg.targetFile]);
+      const singPath = await resolveExecutableForProbe(singEngine, probes);
+      return buildSingularityCommand(singEngine, sifPath, cfg.workDir, ['run_aster', cfg.targetFile], singPath);
     }
   }
 
   // 3. Docker / Podman
-  if ((runner === 'auto' || runner === 'docker' || runner === 'podman') && cfg.dockerImage.trim()) {
-    const imageTag = cfg.dockerImage.trim();
+  if (runner === 'auto' || runner === 'docker' || runner === 'podman') {
     const containerEngine = await resolveContainerEngineForRunner(runner, probes);
-    if (containerEngine && (await probes.containerImageExists(containerEngine, imageTag))) {
-      const dockerPlatform = resolveDefaultDockerPlatform(
-        cfg.platform ?? process.platform,
-        cfg.arch ?? process.arch,
-        cfg.dockerPlatform
-      );
-      return buildContainerCommand(
+    if (containerEngine) {
+      const imageTag = await pickContainerImageTag(
         containerEngine,
-        imageTag,
-        dockerPlatform,
-        cfg.workDir,
-        ['run_aster', cfg.targetFile],
-        { platform: cfg.platform }
+        cfg.dockerImage,
+        'code_aster',
+        runner === 'auto',
+        probes
       );
+      if (imageTag) {
+        const dockerPlatform = resolveDefaultDockerPlatform(
+          cfg.platform ?? process.platform,
+          cfg.arch ?? process.arch,
+          cfg.dockerPlatform
+        );
+        const enginePath = await resolveExecutableForProbe(containerEngine, probes);
+        return buildContainerCommand(
+          containerEngine,
+          imageTag,
+          dockerPlatform,
+          cfg.workDir,
+          ['run_aster', cfg.targetFile],
+          { platform: cfg.platform, executableOverride: enginePath }
+        );
+      }
     }
   }
 
@@ -302,11 +533,12 @@ export async function resolveSalomeExecution(
   if (!isExplicitContainer) {
     const salomeBin = runner === 'auto' ? 'salome' : runner;
     if (await probes.commandExists(salomeBin)) {
+      const execPath = await resolveExecutableForProbe(salomeBin, probes);
       return {
         runtimeKind: 'native',
         label: `Native (${path.basename(salomeBin)})`,
-        executable: salomeBin,
-        args: ['-t', cfg.scriptName],
+        executable: execPath,
+        args: ['-t', '--shutdown-servers=1', cfg.scriptName],
       };
     }
   }
@@ -315,27 +547,43 @@ export async function resolveSalomeExecution(
   if ((runner === 'auto' || runner === 'singularity' || runner === 'apptainer') && sifPath) {
     const singEngine = await resolveSingularityEngineForRunner(runner, probes);
     if (singEngine && (await probes.fileExists(sifPath))) {
-      return buildSingularityCommand(singEngine, sifPath, cfg.workDir, ['salome', '-t', cfg.scriptName]);
+      const singPath = await resolveExecutableForProbe(singEngine, probes);
+      return buildSingularityCommand(
+        singEngine,
+        sifPath,
+        cfg.workDir,
+        ['salome', '-t', '--shutdown-servers=1', cfg.scriptName],
+        singPath
+      );
     }
   }
 
-  if ((runner === 'auto' || runner === 'docker' || runner === 'podman') && cfg.dockerImage.trim()) {
-    const imageTag = cfg.dockerImage.trim();
+  if (runner === 'auto' || runner === 'docker' || runner === 'podman') {
     const containerEngine = await resolveContainerEngineForRunner(runner, probes);
-    if (containerEngine && (await probes.containerImageExists(containerEngine, imageTag))) {
-      const dockerPlatform = resolveDefaultDockerPlatform(
-        cfg.platform ?? process.platform,
-        cfg.arch ?? process.arch,
-        cfg.dockerPlatform ?? ''
-      );
-      return buildContainerCommand(
+    if (containerEngine) {
+      const imageTag = await pickContainerImageTag(
         containerEngine,
-        imageTag,
-        dockerPlatform,
-        cfg.workDir,
-        ['salome', '-t', cfg.scriptName],
-        { platform: cfg.platform }
+        cfg.dockerImage,
+        'salome',
+        runner === 'auto',
+        probes
       );
+      if (imageTag) {
+        const dockerPlatform = resolveDefaultDockerPlatform(
+          cfg.platform ?? process.platform,
+          cfg.arch ?? process.arch,
+          cfg.dockerPlatform ?? ''
+        );
+        const enginePath = await resolveExecutableForProbe(containerEngine, probes);
+        return buildContainerCommand(
+          containerEngine,
+          imageTag,
+          dockerPlatform,
+          cfg.workDir,
+          ['salome', '-t', '--shutdown-servers=1', cfg.scriptName],
+          { platform: cfg.platform, executableOverride: enginePath }
+        );
+      }
     }
   }
 
@@ -405,18 +653,29 @@ export async function resolveFenicsxExecution(
     const sifPath = cfg.singularityImage.trim();
     const singEngine = await resolveSingularityEngineForRunner(runner, probes);
     if (singEngine && (await probes.fileExists(sifPath))) {
-      return buildSingularityCommand(singEngine, sifPath, cfg.workDir, innerContainerArgs);
+      const singPath = await resolveExecutableForProbe(singEngine, probes);
+      return buildSingularityCommand(singEngine, sifPath, cfg.workDir, innerContainerArgs, singPath);
     }
   }
 
-  // 3. Docker / Podman (`dolfinx/dolfinx:stable` or custom image)
-  if ((runner === 'auto' || runner === 'docker' || runner === 'podman') && cfg.dockerImage.trim()) {
-    const imageTag = cfg.dockerImage.trim();
+  // 3. Docker / Podman (`dolfinx/dolfinx:stable` or any locally installed dolfinx/fenics image)
+  if (runner === 'auto' || runner === 'docker' || runner === 'podman') {
     const containerEngine = await resolveContainerEngineForRunner(runner, probes);
-    if (containerEngine && (await probes.containerImageExists(containerEngine, imageTag))) {
-      return buildContainerCommand(containerEngine, imageTag, undefined, cfg.workDir, innerContainerArgs, {
-        platform: cfg.platform,
-      });
+    if (containerEngine) {
+      const imageTag = await pickContainerImageTag(
+        containerEngine,
+        cfg.dockerImage,
+        'fenicsx',
+        runner === 'auto',
+        probes
+      );
+      if (imageTag) {
+        const enginePath = await resolveExecutableForProbe(containerEngine, probes);
+        return buildContainerCommand(containerEngine, imageTag, undefined, cfg.workDir, innerContainerArgs, {
+          platform: cfg.platform,
+          executableOverride: enginePath,
+        });
+      }
     }
   }
 

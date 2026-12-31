@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { FemViewerProvider } from '../editors/femViewerProvider.js';
 import { isZsetInpText } from '../parsers/zsetParser.js';
+import { ConfigurableSolverId, EnvironmentOnboardingManager } from './environmentOnboarding.js';
 import {
   detectFemPythonScript,
   FemScriptDetection,
@@ -13,10 +14,10 @@ import {
 import { FenicsxRunner } from './fenicsxRunner.js';
 import { executeTrackedFemTask } from './femTaskRunner.js';
 import {
-  commandExistsOnPath,
   expandCommandTemplate,
   isCustomCommandTemplate,
   resolveCodeAsterExecution,
+  resolveCommandPath,
   resolveSalomeExecution,
 } from './solverRuntimeAdapter.js';
 
@@ -69,7 +70,8 @@ export class SmartScriptRunner {
   constructor(
     private readonly pythonBridge: PythonBridge,
     private readonly fenicsxRunner: FenicsxRunner,
-    private readonly viewerProvider: FemViewerProvider
+    private readonly viewerProvider: FemViewerProvider,
+    private readonly onboarding?: EnvironmentOnboardingManager
   ) {}
 
   public async runScriptAndVisualize(uri: vscode.Uri): Promise<void> {
@@ -175,23 +177,29 @@ export class SmartScriptRunner {
     const stem = path.basename(uri.fsPath, path.extname(uri.fsPath));
 
     let shellCommandLine: string | undefined;
+    let resolvedZrun = zrunBin;
     if (isCustomCommandTemplate(zrunBin)) {
       shellCommandLine = expandCommandTemplate(zrunBin, { file: fileName, stem, dir: scriptDir });
-    } else if (!(await commandExistsOnPath(zrunBin))) {
-      void this.promptMissingRunner(
-        `Z-set runner ('${zrunBin}') was not found on PATH. Configure 'femWorkbench.zset.runner' (executable or template like 'module load zset && Zrun {stem}') or run on a Remote SSH Linux host with Z-set installed.`,
-        'femWorkbench.zset.runner'
-      );
-      return;
+    } else {
+      const foundZrun = await resolveCommandPath(zrunBin);
+      if (!foundZrun) {
+        void this.promptMissingRunner(
+          `Z-set runner ('${zrunBin}') was not found on PATH. Browse to your Zrun binary or configure a custom template.`,
+          'femWorkbench.zset.runner',
+          'zset'
+        );
+        return;
+      }
+      resolvedZrun = foundZrun;
     }
 
     await this.executeFemTaskAndAutoOpen({
       targetUri: uri,
       scriptDir,
       label: 'Z-set',
-      taskName: `Z-set (${shellCommandLine ? 'custom' : path.basename(zrunBin)}): ${stem}`,
+      taskName: `Z-set (${shellCommandLine ? 'custom' : path.basename(resolvedZrun)}): ${stem}`,
       solverId: 'zset',
-      executable: zrunBin,
+      executable: resolvedZrun,
       args: [stem],
       shellCommandLine,
       failMessage: (code) =>
@@ -274,7 +282,8 @@ export class SmartScriptRunner {
 
       void this.promptMissingRunner(
         `Code_Aster runner (native 'run_aster', Singularity/Apptainer .sif, or Docker/Podman image) was not found.`,
-        'femWorkbench.codeAster.runner'
+        'femWorkbench.codeAster.runner',
+        'code_aster'
       );
       return null;
     }
@@ -293,38 +302,77 @@ export class SmartScriptRunner {
         return { executable: resolved.executable, args: resolved.args, shellCommandLine: resolved.shellCommandLine };
       }
       void this.promptMissingRunner(
-        `Salome runner (native 'salome', Singularity/Apptainer Salome-Meca .sif, or Docker/Podman image) was not found. Configure 'femWorkbench.salome.runner' or 'femWorkbench.salome.singularityImage'.`,
-        'femWorkbench.salome.singularityImage'
+        `Salome runner (native 'salome', Singularity/Apptainer Salome-Meca .sif, or Docker/Podman image) was not found.`,
+        'femWorkbench.salome.runner',
+        'salome'
       );
       return null;
     }
 
     if (det.kind === 'abaqus_py') {
       const abaqusCfg = cfg.get<string>('abaqusPath', '').trim() || 'abaqus';
-      if (await commandExistsOnPath(abaqusCfg)) {
+      const stem = path.basename(scriptName, path.extname(scriptName));
+      if (isCustomCommandTemplate(abaqusCfg)) {
+        return {
+          executable: '',
+          args: [],
+          shellCommandLine: expandCommandTemplate(abaqusCfg, { file: scriptName, stem, dir: scriptDir }),
+        };
+      }
+      const foundAbaqus = await resolveCommandPath(abaqusCfg);
+      if (foundAbaqus) {
         return det.abaqusUsesCae
-          ? { executable: abaqusCfg, args: ['cae', `noGUI=${scriptName}`] }
-          : { executable: abaqusCfg, args: ['python', scriptName] };
+          ? { executable: foundAbaqus, args: ['cae', `noGUI=${scriptName}`] }
+          : { executable: foundAbaqus, args: ['python', scriptName] };
       }
       void this.promptMissingRunner(
-        `Abaqus CLI ('${abaqusCfg}') was not found on this machine. Configure 'femWorkbench.abaqusPath' or run on a machine/Remote SSH host with Abaqus installed.`,
-        'femWorkbench.abaqusPath'
+        `Abaqus CLI ('${abaqusCfg}') was not found on this machine. Browse to your Abaqus binary or run on a Remote SSH host with Abaqus installed.`,
+        'femWorkbench.abaqusPath',
+        'abaqus'
       );
       return null;
     }
 
-    // ansys_py (PyMAPDL / PyDPF runs in the selected Python environment)
+    // ansys_py (PyMAPDL / PyDPF — uses femWorkbench.ansys.runner if configured, else selected Python)
+    const ansysCfg = cfg.get<string>('ansys.runner', '').trim();
+    if (ansysCfg) {
+      const stem = path.basename(scriptName, path.extname(scriptName));
+      if (isCustomCommandTemplate(ansysCfg)) {
+        return {
+          executable: '',
+          args: [],
+          shellCommandLine: expandCommandTemplate(ansysCfg, { file: scriptName, stem, dir: scriptDir }),
+        };
+      }
+      const foundAnsys = await resolveCommandPath(ansysCfg);
+      if (foundAnsys) {
+        return { executable: foundAnsys, args: [scriptName] };
+      }
+      void this.promptMissingRunner(
+        `Configured ANSYS runner ('${ansysCfg}') was not found. Browse to your ANSYS/Python executable or reset to auto.`,
+        'femWorkbench.ansys.runner',
+        'ansys'
+      );
+      return null;
+    }
     const py = await this.pythonBridge.resolvePythonPath();
     return { executable: py, args: [scriptName] };
   }
 
-  private async promptMissingRunner(message: string, settingKey: string): Promise<void> {
+  private async promptMissingRunner(
+    message: string,
+    settingKey: string,
+    solverId?: ConfigurableSolverId
+  ): Promise<void> {
     const pick = await vscode.window.showWarningMessage(
       `FEM Workbench: ${message}`,
-      'Configure Setting',
+      'Configure Solver...',
+      'Open Settings',
       'Open Setup Guide'
     );
-    if (pick === 'Configure Setting') {
+    if (pick === 'Configure Solver...' && this.onboarding) {
+      await this.onboarding.configureSolverRunnerInteractive(solverId);
+    } else if (pick === 'Open Settings' || (pick === 'Configure Solver...' && !this.onboarding)) {
       await vscode.commands.executeCommand('workbench.action.openSettings', settingKey);
     } else if (pick === 'Open Setup Guide') {
       await vscode.commands.executeCommand('femWorkbench.openSetupGuide');

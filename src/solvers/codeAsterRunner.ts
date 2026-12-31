@@ -74,19 +74,20 @@ export class CodeAsterRunner {
         };
       }
       if (resolved.runtimeKind === 'docker' || resolved.runtimeKind === 'podman') {
+        const matchedImg = /\(([^)]+)\)$/.exec(resolved.label)?.[1] ?? dockerImage;
         return {
           available: true,
           cmd: resolved.executable,
           extraArgs: [],
           source: resolved.runtimeKind,
-          dockerImage,
+          dockerImage: matchedImg,
           dockerPlatform,
         };
       }
       return {
         available: true,
         cmd: resolved.executable,
-        extraArgs: resolved.executable === 'cave' ? ['run'] : [],
+        extraArgs: resolved.args[0] === 'run' ? ['run'] : [],
         source: configured === 'auto' ? 'path' : 'configured',
       };
     }

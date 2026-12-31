@@ -165,6 +165,49 @@ export class PythonBridge implements vscode.Disposable {
     return process.platform === 'win32' ? 'python' : 'python3';
   }
 
+  /**
+   * Search the preferred Python path, current resolved Python, and all discovered Conda/venv/system
+   * interpreters for one that has `moduleName` (e.g. `dolfinx`) installed.
+   */
+  public async findPythonWithModule(moduleName: string, preferredPath = ''): Promise<string | null> {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(moduleName)) return null;
+    const checkOne = async (pyPath: string): Promise<string | null> => {
+      if (!pyPath) return null;
+      try {
+        const { stdout } = await execFileAsync(
+          pyPath,
+          ['-c', `import importlib.util as u; print(1 if u.find_spec('${moduleName}') else 0)`],
+          { timeout: 3000 }
+        );
+        return stdout.trim() === '1' ? pyPath : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const push = (p: string | undefined) => {
+      const t = (p ?? '').trim();
+      if (!t || seen.has(t)) return;
+      seen.add(t);
+      ordered.push(t);
+    };
+
+    push(preferredPath);
+    push(await this.resolvePythonPath());
+    for (const first of ordered) {
+      const hit = await checkOne(first);
+      if (hit) return hit;
+    }
+
+    const candidates = await this.discoverPythonCandidates();
+    const rest = candidates.map((c) => c.pythonPath).filter((p) => !seen.has(p));
+    if (rest.length === 0) return null;
+    const results = await Promise.all(rest.map((p) => checkOne(p)));
+    return results.find((r): r is string => Boolean(r)) ?? null;
+  }
+
   public async discoverPythonCandidates(): Promise<PythonCandidate[]> {
     const seen = new Set<string>();
     const results: PythonCandidate[] = [];

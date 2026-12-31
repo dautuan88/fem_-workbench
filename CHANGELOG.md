@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.8.0] - 2026-12-31
+
+### Added & Fixed (Universal Solver Path & Docker Version Picker + Smart Auto-Discovery for Salome, Code_Aster & FEniCSx)
+- **Universal Solver Runner, Path & Docker Version Configurator (`src/solvers/environmentOnboarding.ts`, `femWorkbench.configureSolverRunner`)**:
+  - Added 1-click **Browse Executable / Wrapper Script**, **Select `.sif` Singularity/Apptainer Image**, **Custom Command Template**, and **Local Docker / Podman Image & Version Picker** for **all 6 solvers**: **Code_Aster**, **Salome / Salome-Meca**, **FEniCSx / DOLFINx**, **Z-set (ZéBuLoN)**, **Abaqus** (+ Remote SSH host), and **ANSYS** (`femWorkbench.ansys.runner`).
+  - When multiple Docker/Podman image versions exist on the machine (e.g. `local/code-aster:latest`, `aster-dev:latest`, `simvia/salome:latest`, `dolfinx/dolfinx:stable`), the picker dynamically lists every locally installed `repository:tag` with image size (matching solver images starred first) instead of requiring manual typing.
+- **GUI VS Code `PATH` & Solver Auto-Discovery Overhaul (`src/solvers/solverRuntimeAdapter.ts`, `src/backend/pythonBridge.ts`, `src/solvers/fenicsxRunner.ts`)**:
+  - Expanded cross-platform binary resolution (`resolveCommandPath` + `getExtraExecutableDirs`) to probe standard macOS/Linux/Windows install paths omitted from GUI VS Code `PATH` (`/Applications/Docker.app/Contents/Resources/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.orbstack/bin`, `~/.rd/bin`, `Program Files\Docker\Docker\resources\bin`, Conda/Miniforge bins).
+  - Added automatic local Docker image fallback matching solver keywords (`aster`/`salome_meca`, `salome`, `dolfinx`/`fenics`) when the exact default tag differs, plus headless `--shutdown-servers=1` for clean Salome batch exits.
+  - Added `femWorkbench.fenicsx.pythonPath` and automatic Conda/venv `dolfinx` module discovery (`findPythonWithModule('dolfinx')`) so FEniCSx simulations automatically discover installed DOLFINx Conda environments even when the workspace uses a separate `.venv` for Gmsh.
+  - Missing-runner warnings in `SmartScriptRunner` now launch the interactive **Configure Solver...** picker directly.
+- **Real-Solver Live Electron VS Code E2E Verification (`test/liveVsCodeAllButtons.mjs`, `test/suite/liveVsCodeSuite.js`)**:
+  - Verified live inside real Electron VS Code: **Salome Docker (`simvia/salome:latest`)** headless Python meshing (`import salome` → `salome_live_box.med` → 3D Viewer `27 pts · 8 vol`), **Code_Aster Docker (`local/code-aster:latest`)** `.export` → `DIAGNOSTIC JOB : OK` → Convergence Monitor, **FEniCSx Conda auto-discovery (Serial + MPI) & Docker (`dolfinx/dolfinx:stable`)**, and the **6-Solver Configurator + Local Docker Tag Picker**.
+
 ## [0.7.2] - 2026-12-30
 
 ### Improved (Broader Smart FEM Script Detection + Full Public Media Verification)
