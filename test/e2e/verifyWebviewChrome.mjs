@@ -425,7 +425,7 @@ async function main() {
 
   try {
     const devToolsWsBase = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Chrome DevTools timeout')), 12000);
+      const timer = setTimeout(() => reject(new Error('Chrome DevTools timeout')), 30000);
       const onData = (chunk) => {
         const text = chunk.toString('utf8');
         const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(text);

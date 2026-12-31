@@ -137,13 +137,30 @@ export function getExtraExecutableDirs(
     const pf = envVars.ProgramFiles || 'C:\\Program Files';
     const pf86 = envVars['ProgramFiles(x86)'];
     const localApp = envVars.LOCALAPPDATA;
+    const progData = envVars.ProgramData;
     dirs.push(
       p.join(pf, 'Docker', 'Docker', 'resources', 'bin'),
       p.join(pf, 'RedHat', 'Podman'),
-      p.join(homeDir, '.rd', 'bin')
+      p.join(homeDir, '.rd', 'bin'),
+      p.join(homeDir, 'miniconda3', 'condabin'),
+      p.join(homeDir, 'anaconda3', 'condabin'),
+      p.join(homeDir, 'miniforge3', 'condabin'),
+      p.join(homeDir, 'mambaforge', 'condabin')
     );
     if (localApp) {
-      dirs.push(p.join(localApp, 'Programs', 'Podman'));
+      dirs.push(
+        p.join(localApp, 'Programs', 'Podman'),
+        p.join(localApp, 'miniconda3', 'condabin'),
+        p.join(localApp, 'miniforge3', 'condabin'),
+        p.join(localApp, 'anaconda3', 'condabin')
+      );
+    }
+    if (progData) {
+      dirs.push(
+        p.join(progData, 'miniconda3', 'condabin'),
+        p.join(progData, 'anaconda3', 'condabin'),
+        p.join(progData, 'miniforge3', 'condabin')
+      );
     }
     if (pf86) {
       dirs.push(p.join(pf86, 'Docker', 'Docker', 'resources', 'bin'));

@@ -6,7 +6,11 @@ import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
-import { getCondaEnvPythonPath, getCondaSearchBaseDirs } from '../solvers/onboardingHelpers.js';
+import {
+  getCondaEnvPythonPath,
+  getCondaSearchBaseDirs,
+  isWindowsStorePythonStub,
+} from '../solvers/onboardingHelpers.js';
 import { EnvironmentProbe, GmshRemeshOptions } from '../types/fem.js';
 
 const execFileAsync = promisify(execFile);
@@ -286,7 +290,7 @@ export class PythonBridge implements vscode.Disposable {
         const { stdout } = await execFileAsync(whichCmd, [cmd], { timeout: 2000 });
         for (const line of stdout.split(/\r?\n/)) {
           const p = line.trim();
-          if (p) await add(p, `System (${p})`, 'system');
+          if (p && !isWindowsStorePythonStub(p)) await add(p, `System (${p})`, 'system');
         }
       } catch {
         // Ignore

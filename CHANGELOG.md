@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.2] - 2027-01-01
+
+### Fixed (Cross-Platform Windows Hardening & CI Chrome Timeout Resilience)
+- **Windows FEniCSx Installer Guard (`src/solvers/onboardingHelpers.ts`)**: Omitted `fenicsx_conda` (`conda-forge` has Linux/macOS native packages only) on `win32` so Windows users are guided directly to **Docker (`dolfinx/dolfinx:stable`)** or **WSL2** instead of hitting `PackagesNotFoundError`.
+- **Windows GUI `PATH` Conda Discovery (`src/solvers/solverRuntimeAdapter.ts`)**: Added `miniconda3\condabin`, `anaconda3\condabin`, `miniforge3\condabin`, and `mambaforge\condabin` across `%USERPROFILE%`, `%LOCALAPPDATA%`, and `%ProgramData%` to `getExtraExecutableDirs('win32')`.
+- **Windows Store Python Stub Filter (`src/backend/pythonBridge.ts`, `src/solvers/onboardingHelpers.ts`)**: Added `isWindowsStorePythonStub()` to filter out bogus 0-byte `Microsoft\WindowsApps\python*.exe` redirect stubs from the **Select Python Environment** picker.
+- **CI Chrome WebGL E2E Boot Resilience (`test/e2e/verifyWebviewChrome.mjs`)**: Increased Chrome DevTools startup wait timeout from 12s to 30s to eliminate transient cold-boot timeouts on GitHub Actions Linux runners.
+
 ## [0.8.1] - 2027-01-01
 
 ### Added & Improved (Guided Open-Source Solver Installer + Updated Marketplace README & Workspace Trust Hardening)

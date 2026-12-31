@@ -98,6 +98,7 @@ import {
   isFemPythonSource,
   isFenicsxPythonSource,
   isGmshPythonSource,
+  isWindowsStorePythonStub,
   normalizeVtkRelativePath,
   resolveDefaultDockerPlatform,
   resolveMpiExecutable,
@@ -3109,4 +3110,29 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
     formatTerminalInstallCommand(fxPlan, '/opt/homebrew/bin/podman', 'darwin', '/bin/zsh'),
     '/opt/homebrew/bin/podman pull dolfinx/dolfinx:stable'
   );
+
+  // 7. v0.8.2 Windows hardening: omit fenicsx_conda on win32, discover condabin on win32, filter Store stub
+  const winPlans = getOpenSourceSolverInstallPlans('win32', 'x64');
+  assert.equal(winPlans.some((p) => p.id === 'fenicsx_conda'), false);
+  assert.equal(winPlans.some((p) => p.id === 'fenicsx_docker'), true);
+  assert.equal(winPlans.some((p) => p.id === 'salome_docker'), true);
+  assert.equal(winPlans.some((p) => p.id === 'code_aster_docker'), true);
+
+  const winExtraDirs = getExtraExecutableDirs('win32', 'C:\\Users\\alice', {
+    ProgramFiles: 'C:\\Program Files',
+    LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+    ProgramData: 'C:\\ProgramData',
+  });
+  assert.ok(winExtraDirs.includes('C:\\Users\\alice\\miniforge3\\condabin'));
+  assert.ok(winExtraDirs.includes('C:\\ProgramData\\miniconda3\\condabin'));
+
+  assert.equal(
+    isWindowsStorePythonStub('C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe'),
+    true
+  );
+  assert.equal(
+    isWindowsStorePythonStub('C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\python3.12.exe'),
+    true
+  );
+  assert.equal(isWindowsStorePythonStub('C:\\Python312\\python.exe'), false);
 });

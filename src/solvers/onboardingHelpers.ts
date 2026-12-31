@@ -132,6 +132,10 @@ export function getCondaEnvPythonPath(envDir: string, platform: string = process
   return platform === 'win32' ? p.join(envDir, 'python.exe') : p.join(envDir, 'bin', 'python');
 }
 
+export function isWindowsStorePythonStub(pythonPath: string): boolean {
+  return /[\\/]microsoft[\\/]windowsapps[\\/]python[\d.]*\.exe$/i.test(pythonPath.trim());
+}
+
 export function getCondaSearchBaseDirs(
   homeDir: string,
   platform: string = process.platform,
@@ -414,23 +418,31 @@ export function getOpenSourceSolverInstallPlans(
   arch: string = process.arch
 ): OpenSourceSolverInstallPlan[] {
   const amd64Flag = platform === 'darwin' && arch === 'arm64' ? '--platform linux/amd64 ' : '';
-  return [
+  const plans: OpenSourceSolverInstallPlan[] = [
     {
       id: 'fenicsx_docker',
       label: '$(vm) FEniCSx / DOLFINx — Pull Docker Image (dolfinx/dolfinx:stable)',
-      description: 'Cross-platform (macOS Apple Silicon & Intel, Windows, Linux) — Serial & MPI ready',
+      description:
+        platform === 'win32'
+          ? 'Recommended on Windows (Serial & MPI inside Docker Desktop / Podman — or use WSL2)'
+          : 'Cross-platform (macOS Apple Silicon & Intel, Windows, Linux) — Serial & MPI ready',
       requiresBinary: 'docker',
       command: 'docker pull dolfinx/dolfinx:stable',
       docsUrl: 'https://fenicsproject.org/download/',
     },
-    {
+  ];
+  // conda-forge fenics-dolfinx provides native builds for Linux & macOS only (Windows uses Docker or WSL2)
+  if (platform !== 'win32') {
+    plans.push({
       id: 'fenicsx_conda',
       label: '$(package) FEniCSx / DOLFINx — Create Conda Environment (fem-dolfinx)',
       description: 'Native macOS & Linux via conda-forge (fenics-dolfinx + mpich + h5py)',
       requiresBinary: 'conda',
       command: 'conda create -y -n fem-dolfinx -c conda-forge fenics-dolfinx mpich h5py',
       docsUrl: 'https://fenicsproject.org/download/',
-    },
+    });
+  }
+  plans.push(
     {
       id: 'salome_docker',
       label: '$(circuit-board) Salome — Pull Docker Image (simvia/salome:latest)',
@@ -446,8 +458,9 @@ export function getOpenSourceSolverInstallPlans(
       requiresBinary: 'docker',
       command: `docker pull ${amd64Flag}simvia/code-aster:latest`,
       docsUrl: 'https://code-aster.org/',
-    },
-  ];
+    }
+  );
+  return plans;
 }
 
 /**
