@@ -276,6 +276,10 @@ export function activate(context: vscode.ExtensionContext): void {
       await onboarding.configureSolverRunnerInteractive(valid);
     }),
 
+    vscode.commands.registerCommand('femWorkbench.installOpenSourceSolver', async () => {
+      await onboarding.installOpenSourceSolverInteractive();
+    }),
+
     vscode.commands.registerCommand('femWorkbench.setupLocalPython', async () => {
       await onboarding.setupLocalVenvInteractive();
     }),

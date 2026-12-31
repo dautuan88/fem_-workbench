@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.1] - 2027-01-01
+
+### Added & Improved (Guided Open-Source Solver Installer + Updated Marketplace README & Workspace Trust Hardening)
+- **Guided Opt-In Open-Source Solver Installer (`femWorkbench.installOpenSourceSolver`, `src/solvers/environmentOnboarding.ts`, `src/solvers/onboardingHelpers.ts`)**:
+  - Added **Install Open-Source Solvers (Gmsh / FEniCSx / Salome / Code_Aster)...** directly in the **Environment Hub** and Command Palette. Always asks explicit modal confirmation and runs visibly in a VS Code terminal for **Gmsh `.venv`**, **FEniCSx Docker (`dolfinx/dolfinx:stable`)**, **FEniCSx Conda (`fem-dolfinx`)**, **Salome Docker (`simvia/salome:latest`)**, **Code_Aster Docker (`simvia/code-aster:latest`)**, plus links to the full `.deb` / Singularity `.sif` / Remote SSH Setup Guide.
+- **Comprehensive Marketplace `README.md` & In-App Setup Guide**:
+  - Updated `README.md` and `formatSetupGuideMarkdown()` with a complete, copy-pasteable **Installing Open-Source FEA Solvers** matrix (Docker, Conda, Ubuntu PPA `.deb`, Apptainer/Singularity `.sif`, Remote SSH) and full v0.6–v0.8 feature summary (6-Tensor ASME SCL, Physical Group Integrals, Live 3D Group IntelliSense, Universal 6-Solver Configurator & Docker Version Picker, Live Salome 9.16.0 / FEniCSx 0.12.0 / Code_Aster 18.2.1 verification).
+- **Workspace Trust Security Hardening (`package.json`)**:
+  - Marked custom shell-template runner settings (`femWorkbench.fenicsx.customCommand`, `femWorkbench.codeAster.runner`, `femWorkbench.salome.runner`, `femWorkbench.zset.runner`, `femWorkbench.ansys.runner`) with `"restricted": true` for VS Code Workspace Trust compliance.
+
 ## [0.8.0] - 2026-12-31
 
 ### Added & Fixed (Universal Solver Path & Docker Version Picker + Smart Auto-Discovery for Salome, Code_Aster & FEniCSx)

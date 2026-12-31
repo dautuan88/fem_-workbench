@@ -396,6 +396,86 @@ export function summarizeOperatingStatus(
   };
 }
 
+export interface OpenSourceSolverInstallPlan {
+  id: 'fenicsx_docker' | 'fenicsx_conda' | 'salome_docker' | 'code_aster_docker';
+  label: string;
+  description: string;
+  requiresBinary: 'docker' | 'conda';
+  command: string;
+  docsUrl: string;
+}
+
+/**
+ * Pure, cross-platform opt-in installation commands for open-source FEA solvers.
+ * Always executed in a visible user terminal only after explicit user confirmation.
+ */
+export function getOpenSourceSolverInstallPlans(
+  platform: string = process.platform,
+  arch: string = process.arch
+): OpenSourceSolverInstallPlan[] {
+  const amd64Flag = platform === 'darwin' && arch === 'arm64' ? '--platform linux/amd64 ' : '';
+  return [
+    {
+      id: 'fenicsx_docker',
+      label: '$(vm) FEniCSx / DOLFINx — Pull Docker Image (dolfinx/dolfinx:stable)',
+      description: 'Cross-platform (macOS Apple Silicon & Intel, Windows, Linux) — Serial & MPI ready',
+      requiresBinary: 'docker',
+      command: 'docker pull dolfinx/dolfinx:stable',
+      docsUrl: 'https://fenicsproject.org/download/',
+    },
+    {
+      id: 'fenicsx_conda',
+      label: '$(package) FEniCSx / DOLFINx — Create Conda Environment (fem-dolfinx)',
+      description: 'Native macOS & Linux via conda-forge (fenics-dolfinx + mpich + h5py)',
+      requiresBinary: 'conda',
+      command: 'conda create -y -n fem-dolfinx -c conda-forge fenics-dolfinx mpich h5py',
+      docsUrl: 'https://fenicsproject.org/download/',
+    },
+    {
+      id: 'salome_docker',
+      label: '$(circuit-board) Salome — Pull Docker Image (simvia/salome:latest)',
+      description: 'Headless Salome 9.x meshing (salome -t -> .med) on macOS, Windows & Linux',
+      requiresBinary: 'docker',
+      command: `docker pull ${amd64Flag}simvia/salome:latest`,
+      docsUrl: 'https://www.salome-platform.org/',
+    },
+    {
+      id: 'code_aster_docker',
+      label: '$(beaker) Code_Aster — Pull Docker Image (simvia/code-aster:latest)',
+      description: 'Code_Aster FEA solver container (run_aster) on macOS, Windows & Linux',
+      requiresBinary: 'docker',
+      command: `docker pull ${amd64Flag}simvia/code-aster:latest`,
+      docsUrl: 'https://code-aster.org/',
+    },
+  ];
+}
+
+/**
+ * Format an open-source solver install command with a resolved binary path safely across
+ * Windows PowerShell (`& "..."`), Windows `cmd.exe` (`"..."`), and POSIX shells (`'...'`).
+ */
+export function formatTerminalInstallCommand(
+  plan: Pick<OpenSourceSolverInstallPlan, 'requiresBinary' | 'command'>,
+  resolvedBin: string,
+  platform: string = process.platform,
+  shellPath: string = ''
+): string {
+  const bin = resolvedBin.trim();
+  const rest = plan.command.replace(new RegExp(`^${plan.requiresBinary}\\b`), '');
+  if (platform === 'win32') {
+    const needsQuote = /[\s&|<>^()%!]/.test(bin);
+    const isPowerShell = !shellPath || /powershell|pwsh/i.test(shellPath);
+    if (needsQuote) {
+      const escaped = bin.replace(/"/g, '""');
+      return isPowerShell ? `& "${escaped}"${rest}` : `"${escaped}"${rest}`;
+    }
+    return `${bin}${rest}`;
+  }
+  const needsPosixQuote = /[^A-Za-z0-9_./:-]/.test(bin);
+  const formattedBin = needsPosixQuote ? `'${bin.replace(/'/g, `'\\''`)}'` : bin;
+  return `${formattedBin}${rest}`;
+}
+
 export function formatSetupGuideMarkdown(
   probe: EnvironmentProbe | null,
   operatingMode: OperatingMode,
@@ -439,20 +519,21 @@ export function formatSetupGuideMarkdown(
     '',
     '## 3. FEniCSx (DOLFINx) — Native / `.deb` / Conda / Singularity `.sif` / Docker / Podman',
     '',
-    '- **Native / Conda / `.deb`**: Select your Python interpreter containing `dolfinx` via **FEM Status Bar → Select Existing Python / Conda Environment** (or install via `conda create -n fenicsx-env -c conda-forge fenics-dolfinx mpich h5py` or Ubuntu `apt install python3-dolfinx`).',
-    '- **Docker / Podman (Serial & MPI)**: When native `dolfinx` is absent, FEM Workbench automatically uses `femWorkbench.fenicsx.dockerImage` (default `dolfinx/dolfinx:stable`) with Docker or rootless Podman.',
-    '- **Singularity / Apptainer (`.sif` on HPC)**: Set `femWorkbench.fenicsx.singularityImage` to your `.sif` path (automatically mounts workspace with `--cleanenv --bind`).',
+    '- **1-Click Guided Install**: Run **FEM Workbench: Install Open-Source FEA Solver** (`femWorkbench.installOpenSourceSolver`) or **Environment Hub → Install Open-Source Solvers...** to pull `dolfinx/dolfinx:stable` via Docker or create a Conda `fem-dolfinx` env in a visible terminal.',
+    '- **Native / Conda / `.deb`**: FEM Workbench automatically discovers Conda/venv environments with `dolfinx` installed (or set `femWorkbench.fenicsx.pythonPath` via **Configure Solver Runner**). Install manually via `conda create -n fem-dolfinx -c conda-forge fenics-dolfinx mpich h5py` or Ubuntu PPA (`sudo add-apt-repository ppa:fenics-packages/fenics && sudo apt install fenicsx`).',
+    '- **Docker / Podman (Serial & MPI)**: Pull `docker pull dolfinx/dolfinx:stable`. Any locally installed `dolfinx/*` image/tag is auto-detected and selectable in **Configure Solver Runner → Select Local Docker / Podman Image & Version**.',
+    '- **Singularity / Apptainer (`.sif` on HPC)**: `apptainer pull dolfinx.sif docker://dolfinx/dolfinx:stable`, then select the `.sif` file in **Configure Solver Runner**.',
     '- **Custom Command Template (HPC `module load` / WSL2)**: Set `femWorkbench.fenicsx.customCommand`, e.g. `module load fenicsx && mpirun -n {ranks} python3 {file}` or `wsl -d Ubuntu -- bash -lc "cd \'{wslDir}\' && mpirun -n {ranks} python3 {file}"`.',
     '- **Official download & Docker docs**: https://fenicsproject.org/download/',
     '',
-    '## 4. Code_Aster, Salome-Meca & Z-set — Native / Singularity `.sif` / Docker / Podman / Remote SSH',
+    '## 4. Code_Aster, Salome / Salome-Meca & Z-set — Native / `.sif` / Docker / Podman / Remote SSH',
     '',
-    '- **Singularity / Apptainer (Official Salome-Meca `.sif`)**: Set `femWorkbench.codeAster.singularityImage` to your `salome_meca.sif` path (or pick it from **Environment Hub → Configure Code_Aster Runner**). Both Code_Aster and Salome Python scripts reuse the same `.sif` automatically. If your EDF wrapper requires `shell --`, set `femWorkbench.codeAster.runner` to a custom template such as `/opt/salome_meca/salome_meca.sif shell -- run_aster {file}`.',
-    '- **Docker / Podman**: Configure `femWorkbench.codeAster.dockerImage` (Linux Docker automatically passes `-u $(id -u):$(id -g)` so generated files are not owned by `root`).',
-    '- **Z-set (ZéBuLoN)**: `.geof` meshes and `.ut`/`.utp` (`.node`/`.ctnod`/`.integ`) multi-timestep results open **100% Zero-Python**; configure `femWorkbench.zset.runner` (`Zrun` or a custom template like `module load zset && Zrun {stem}`) to run Z-set `.inp` decks directly.',
-    '- **Remote SSH (Recommended for Windows/macOS users)**: Install VS Code **Remote - SSH**, connect to your Ubuntu compute server where `run_aster` / `Salome-Meca` / `Zrun` / `dolfinx` is installed, and open the study folder remotely.',
+    '- **Salome (Docker / Native / `.sif`)**: Pull `docker pull --platform linux/amd64 simvia/salome:latest` (or any version tag like `simvia/salome:9.16.0`), or pick a local `salome` binary / Salome-Meca `.sif` in **Configure Solver Runner**. Any local Salome Docker image is auto-detected.',
+    '- **Code_Aster (Docker / Salome-Meca `.sif` / Native)**: Pull `simvia/code-aster:latest` (or use any local `*aster*` / `salome_meca*` Docker tag) or pick an official Salome-Meca `.sif` in **Configure Solver Runner**. Multiple local Docker versions are listed directly in the version picker.',
+    '- **Z-set / Abaqus / ANSYS**: Pre-existing Z-set (`.geof`/`.ut`), Abaqus (`.inp`/`.fil`/`.dat`), CalculiX (`.frd`), and ANSYS (`.cdb`) files open **100% Zero-Python** with no license. To execute licensed solvers or extract `.odb`, browse to your binary or configure Remote SSH in **Configure Solver Runner**.',
+    '- **Remote SSH (Recommended for Windows/macOS HPC users)**: Install VS Code **Remote - SSH**, connect to your Linux compute server where `run_aster` / `Salome-Meca` / `Zrun` / `dolfinx` is installed, and open the study folder remotely.',
     '- **Interactive Quick Start Walkthrough**: Run Command Palette -> **FEM Workbench: Open Quick Start Walkthrough (English)** (`femWorkbench.openWalkthrough`).',
-    '- **Official portals**: https://code-aster.org/ · https://gmsh.info/',
+    '- **Official portals**: https://code-aster.org/ · https://www.salome-platform.org/ · https://gmsh.info/',
     '',
   ].join('\n');
 }

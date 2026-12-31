@@ -30,6 +30,7 @@ async function run() {
     'femWorkbench.createProjectManifest',
     'femWorkbench.environmentHub',
     'femWorkbench.configureSolverRunner',
+    'femWorkbench.installOpenSourceSolver',
     'femWorkbench.setupLocalPython',
     'femWorkbench.setOperatingMode',
     'femWorkbench.openSetupGuide',

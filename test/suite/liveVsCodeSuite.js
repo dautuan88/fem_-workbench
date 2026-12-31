@@ -1946,8 +1946,22 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       }
       await sendQuickInputKey(wbCdp, 'Escape', 'Escape', 27, '');
       await cfgSolversPromise;
-      recordStep('v0.8.0 Universal Solver Configurator (6 solvers + Docker tags)', `hasDockerAster=${HAS_DOCKER_ASTER}`);
-      console.log('[kaizen-stage] 6g. universalSolverConfigurator done');
+
+      // v0.8.1: Verify Guided Open-Source Solver Installer QuickPick lists Gmsh, FEniCSx, Salome & Code_Aster
+      const instPromise = vscode.commands.executeCommand('femWorkbench.installOpenSourceSolver');
+      await waitForQuickInput(wbCdp, 'FEniCSx');
+      const instText = await wbCdp.evalJs(`document.querySelector('.quick-input-widget')?.textContent || ''`);
+      for (const expectedOpt of ['Gmsh', 'FEniCSx', 'Salome', 'Code_Aster']) {
+        assert.ok(
+          instText.includes(expectedOpt),
+          `v0.8.1: Expected '${expectedOpt}' in Install Open-Source Solver QuickPick, got: ${instText.slice(0, 300)}`
+        );
+      }
+      await sendQuickInputKey(wbCdp, 'Escape', 'Escape', 27, '');
+      await instPromise;
+
+      recordStep('v0.8.0/v0.8.1 Universal Solver Configurator + Guided Open-Source Installer', `hasDockerAster=${HAS_DOCKER_ASTER}`);
+      console.log('[kaizen-stage] 6g. universalSolverConfigurator + openSourceInstaller done');
     }
 
     // 6h) Live Electron VS Code E2E: Untitled Python buffer CodeLens detection (no file on disk)

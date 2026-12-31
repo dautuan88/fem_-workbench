@@ -90,9 +90,11 @@ import {
   buildCodeAsterCantileverGeo,
   detectMissingCapabilityKind,
   formatSetupGuideMarkdown,
+  formatTerminalInstallCommand,
   getCondaEnvPythonPath,
   getCondaSearchBaseDirs,
   getLocalVenvPaths,
+  getOpenSourceSolverInstallPlans,
   isFemPythonSource,
   isFenicsxPythonSource,
   isGmshPythonSource,
@@ -3071,4 +3073,40 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
     mkProbes([])
   );
   assert.equal(rejectedInjection, null);
+
+  // 6. v0.8.1 Guided Open-Source Solver Install Plans + Updated Setup Guide
+  const macPlans = getOpenSourceSolverInstallPlans('darwin', 'arm64');
+  assert.equal(macPlans.length, 4);
+  assert.equal(macPlans.find((p) => p.id === 'fenicsx_docker')?.command, 'docker pull dolfinx/dolfinx:stable');
+  assert.equal(
+    macPlans.find((p) => p.id === 'salome_docker')?.command,
+    'docker pull --platform linux/amd64 simvia/salome:latest'
+  );
+  assert.equal(
+    macPlans.find((p) => p.id === 'code_aster_docker')?.command,
+    'docker pull --platform linux/amd64 simvia/code-aster:latest'
+  );
+  const linuxPlans = getOpenSourceSolverInstallPlans('linux', 'x64');
+  assert.equal(linuxPlans.find((p) => p.id === 'salome_docker')?.command, 'docker pull simvia/salome:latest');
+  const guideMd = formatSetupGuideMarkdown(null, 'auto');
+  assert.ok(guideMd.includes('simvia/salome:latest') && guideMd.includes('femWorkbench.installOpenSourceSolver'));
+
+  // Chief Engineer REX: safe terminal quoting across Windows PowerShell, cmd.exe, and POSIX shells
+  const fxPlan = macPlans.find((p) => p.id === 'fenicsx_docker')!;
+  assert.equal(
+    formatTerminalInstallCommand(fxPlan, 'C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe', 'win32', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'),
+    '& "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe" pull dolfinx/dolfinx:stable'
+  );
+  assert.equal(
+    formatTerminalInstallCommand(fxPlan, 'C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe', 'win32', 'C:\\Windows\\System32\\cmd.exe'),
+    '"C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe" pull dolfinx/dolfinx:stable'
+  );
+  assert.equal(
+    formatTerminalInstallCommand(fxPlan, '/Applications/My Docker/bin/docker', 'darwin', '/bin/zsh'),
+    `'/Applications/My Docker/bin/docker' pull dolfinx/dolfinx:stable`
+  );
+  assert.equal(
+    formatTerminalInstallCommand(fxPlan, '/opt/homebrew/bin/podman', 'darwin', '/bin/zsh'),
+    '/opt/homebrew/bin/podman pull dolfinx/dolfinx:stable'
+  );
 });

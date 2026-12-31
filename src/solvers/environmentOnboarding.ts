@@ -9,7 +9,9 @@ import {
   CodeAsterRunnerAvailability,
   detectMissingCapabilityKind,
   formatSetupGuideMarkdown,
+  formatTerminalInstallCommand,
   getLocalVenvPaths,
+  getOpenSourceSolverInstallPlans,
   MissingCapabilityKind,
   OperatingMode,
   OperatingStatusSummary,
@@ -22,6 +24,7 @@ import {
   isValidContainerImageTag,
   listLocalContainerImages,
   rankContainerImagesForSolver,
+  resolveCommandPath,
 } from './solverRuntimeAdapter.js';
 
 export type ConfigurableSolverId = 'code_aster' | 'salome' | 'fenicsx' | 'zset' | 'abaqus' | 'ansys';
@@ -94,11 +97,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
 
   public async setOperatingMode(mode: OperatingMode): Promise<void> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
-    const target =
-      vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
-        ? vscode.ConfigurationTarget.Workspace
-        : vscode.ConfigurationTarget.Global;
-    await cfg.update('operatingMode', mode, target);
+    await cfg.update('operatingMode', mode, this.getConfigTarget());
     await this.refreshStatusBar(false);
     const label =
       mode === 'visualizer-only'
@@ -192,6 +191,12 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
         description: 'Installs numpy, h5py & gmsh into local .venv (no admin rights)',
         detail: 'Asks explicit confirmation first; creates .venv in workspace or extension storage',
         action: () => this.setupLocalVenvInteractive(),
+      },
+      {
+        label: '$(cloud-download) Install Open-Source Solvers (Gmsh / FEniCSx / Salome / Code_Aster)...',
+        description: 'Opt-in Docker pull, Conda env, local .venv, or .deb / .sif guide',
+        detail: 'Always asks explicit confirmation and runs visibly in a VS Code terminal',
+        action: () => this.installOpenSourceSolverInteractive(),
       },
       {
         label: '$(tools) Configure Solver Runners, Paths & Docker Versions...',
@@ -765,6 +770,90 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
     return meta.defaultVal || 'auto';
   }
 
+  public async installOpenSourceSolverInteractive(): Promise<string | undefined> {
+    const plans = getOpenSourceSolverInstallPlans();
+    type InstallItem = vscode.QuickPickItem & { installKind: 'gmsh_venv' | 'plan' | 'guide'; planIdx?: number };
+    const items: InstallItem[] = [
+      {
+        installKind: 'gmsh_venv',
+        label: '$(cloud-download) Gmsh + Python Core — Setup Local .venv (numpy, h5py, gmsh)',
+        description: 'Native on Windows, macOS & Linux (no admin rights)',
+        detail: 'Creates isolated .venv and installs numpy, h5py, and gmsh via pip',
+      },
+      ...plans.map((p, idx) => ({
+        installKind: 'plan' as const,
+        planIdx: idx,
+        label: p.label,
+        description: p.description,
+        detail: `Command: ${p.command}`,
+      })),
+      {
+        installKind: 'guide',
+        label: '$(book) Open Full Installation Guide (.deb, Singularity .sif, Remote SSH)',
+        description: 'Ubuntu PPA, Salome-Meca .sif, HPC Apptainer & official links',
+        detail: 'View step-by-step instructions for all platforms',
+      },
+    ];
+
+    const picked = await vscode.window.showQuickPick(items, {
+      placeHolder: 'Install an open-source FEA solver (opt-in — confirms before running)',
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (!picked) return undefined;
+
+    if (picked.installKind === 'gmsh_venv') {
+      const ok = await this.setupLocalVenvInteractive();
+      return ok ? 'gmsh_venv' : undefined;
+    }
+    if (picked.installKind === 'guide' || picked.planIdx === undefined) {
+      await this.openSetupGuide();
+      return 'guide';
+    }
+
+    const plan = plans[picked.planIdx];
+    const resolvedBin =
+      plan.requiresBinary === 'docker'
+        ? (await resolveCommandPath('docker')) ?? (await resolveCommandPath('podman'))
+        : (await resolveCommandPath('conda')) ?? (await resolveCommandPath('mamba')) ?? (await resolveCommandPath('micromamba'));
+
+    if (!resolvedBin) {
+      const act = await vscode.window.showWarningMessage(
+        `FEM Workbench: '${plan.requiresBinary}' was not found on this machine. Install ${plan.requiresBinary} first or open the Setup Guide.`,
+        'Open Setup Guide',
+        'Official Download Page'
+      );
+      if (act === 'Open Setup Guide') {
+        await this.openSetupGuide();
+      } else if (act === 'Official Download Page') {
+        await vscode.env.openExternal(vscode.Uri.parse(plan.docsUrl));
+      }
+      return undefined;
+    }
+
+    const effectiveCmd = formatTerminalInstallCommand(plan, resolvedBin, process.platform, vscode.env.shell);
+
+    const confirm = await vscode.window.showInformationMessage(
+      `Run the following command in a VS Code terminal?\n\n${effectiveCmd}`,
+      { modal: true },
+      'Run in Terminal',
+      'Open Setup Guide'
+    );
+    if (confirm === 'Open Setup Guide') {
+      await this.openSetupGuide();
+      return undefined;
+    }
+    if (confirm !== 'Run in Terminal') return undefined;
+
+    const term = vscode.window.createTerminal({ name: `FEM Install: ${plan.id}` });
+    term.show(true);
+    term.sendText(effectiveCmd, true);
+    void vscode.window.showInformationMessage(
+      `Running '${effectiveCmd}' in terminal. Once finished, FEM Workbench will auto-detect the installed runtime.`
+    );
+    return plan.id;
+  }
+
   public async browseCodeAsterRunnerInteractive(): Promise<string | undefined> {
     const picked = await vscode.window.showOpenDialog({
       canSelectMany: false,
@@ -775,11 +864,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
     if (!picked || picked.length === 0) return undefined;
     const runnerPath = picked[0].fsPath;
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
-    const target =
-      vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
-        ? vscode.ConfigurationTarget.Workspace
-        : vscode.ConfigurationTarget.Global;
-    await cfg.update('codeAster.runner', runnerPath, target);
+    await cfg.update('codeAster.runner', runnerPath, this.getConfigTarget());
     await this.refreshStatusBar(true);
     void vscode.window.showInformationMessage(`FEM Workbench Code_Aster runner set to '${runnerPath}'.`);
     return runnerPath;

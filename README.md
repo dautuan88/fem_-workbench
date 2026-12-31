@@ -107,7 +107,7 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 - **Calculator**: Safe CSP-compliant formula engine (`mag(DEPL) * 1000`, `DEPL_DX + coordsX`, `sqrt(...)`) to create derived fields live in the viewer.
 - **Principal Stresses ($\sigma_1, \sigma_2, \sigma_3$), Hydrostatic ($\sigma_m$) & Triaxiality ($\eta$)**: Closed-form 3×3 symmetric stress tensor invariants directly in the Component selector for 4/6/9-component stress fields (auto-detecting Voigt, Code_Aster, and VTK orderings).
 - **Smooth Order-2 Curved Surface Subdivision**: One-click **Smooth Order-2** toggle subdividing exterior faces of 2nd-order curved elements (`TRIA6`, `QUAD8`, `QUAD9`, `TET10/C3D10`, `HEX20/C3D20`, `WEDGE15/PE15`, `PYRAMID13`, `HEX27`) using their existing mid-edge/face nodes with zero new vertices.
-- **ASME VIII Div.2 Stress Linearization (SCL), Plot Over Line & Multi-Case Summary CSV**: Interactive SVG line profiles (`X`/`Y`/`Z`, Pick `A → B`) with **ASME SCL** Membrane ($P_m$), Bending ($P_b$), $\max|P_m + P_b|$, and Peak ($F_A, F_B$) overlay + CSV export, **Point Over Time** charts, **Top-25 Extreme Nodes/Cells Table**, **Split Compare (A/B + Diff B−A)**, **Multi-Case Parametric Summary CSV** (select multiple `.rmed`/`.vtu`/`.fil`/`.frd` files in Explorer to compare `MaxDispMag`, `MaxVonMises`, `MaxPrincipal_S1`, `MinPrincipal_S3`, `MaxTriaxiality`), **Modal `~sin(ωt)` Animation**, **4x Ultra-HD Report PNG**, **Technical Report CSV**, and **Zero-Dependency WebM Video Recording**.
+- **6-Tensor ASME VIII Div.2 Stress Linearization (SCL), Group Surface Integrals, Plot Over Line & Multi-Case Summary CSV**: True 6-component tensor stress linearization ($\sigma_{xx},\sigma_{yy},\sigma_{zz},\sigma_{xy},\sigma_{yz},\sigma_{xz}$) with Membrane ($P_m$), Bending ($P_b$), $\max|P_m + P_b|$, Tresca, and Peak ($F_A, F_B$) SVG overlay + CSV export; **Physical Group Integral Bar** (exact Surface Area, Area-Weighted Mean, $\int f\,dA$, and Nodal Reaction Force Equilibrium $\Sigma F_x, \Sigma F_y, \Sigma F_z$); **Undeformed Ghost** wireframe + `0x`/`1x`/`Auto`/`10x`/`100x` warp presets; **`P98`** outlier clipping & **`±Sym`** colorbar range buttons; **Persistent Global Viewer Preferences** across tabs; **Auto-Reload preserving camera/field state**; **Live 3D Mesh Group IntelliSense** synced into `.comm`/`.inp`/`.py`; **Top-25 Extreme Nodes/Cells Table**; **Split Compare (A/B + Diff B−A)**; **Multi-Case Parametric Summary CSV**; **Modal `~sin(ωt)` Animation**; **4x Ultra-HD Report PNG**; **Technical Report CSV**; and **Zero-Dependency WebM Video Recording**.
 
 ### Physics-Based Backend Priority (`Zero-Python` vs `Python`)
 
@@ -178,19 +178,27 @@ Open the folder in VS Code and press **F5** (configured in `.vscode/launch.json`
 - `examples/pressure_vessel.vtp` (cylindrical shell with `Temperature_K`)
 - `examples/modal_plate.vtk` (plate vibration mode shape)
 
-### 2. Environment Hub, Visualizer-Only Mode & Optional Python Setup
+### 2. Installing Open-Source FEA Solvers (Gmsh, FEniCSx, Salome / Salome-Meca, Code_Aster)
 
-FEM Workbench never requires solvers on your local laptop and **never installs packages automatically without your consent**:
+FEM Workbench never requires solvers on your local laptop and **never installs packages automatically without your consent**. Pre-existing meshes and results open **100% Zero-Python**. When you want to generate meshes from scripts or run FEA calculations, you can either run **FEM Workbench: Install Open-Source FEA Solver** (`Environment Hub → Install Open-Source Solvers...`) for guided opt-in installation in a visible terminal, or install directly:
 
-- **Status Bar Environment Hub** (bottom-right **`FEM: Visualizer Mode` / `FEM: Visualizer + Core` / `FEM: Solver Ready`**): Click at any time to switch between **`auto`** and **`visualizer-only`** (for locked corporate workstations without admin rights), point to an existing Conda/venv Python or Code_Aster/Docker wrapper script (`femWorkbench.codeAster.runner`), run **FEM Workbench: Setup Local Python & Gmsh (.venv — Opt-In)**, or open the built-in **Setup, Docker & Remote SSH Guide**.
-- Standalone Python backend setup (also reusable in **MegaPipe** or scripts):
+| Solver | Docker (macOS / Windows / Linux) | Native / Conda / `.deb` / HPC `.sif` |
+|---|---|---|
+| **Gmsh** (`.geo` / `.step` / `.py`) | — (native pip wheel is faster) | **1-Click inside VS Code**: `Setup Local Python & Gmsh (.venv — Opt-In)` or `pip install numpy h5py gmsh` |
+| **FEniCSx / DOLFINx** (Serial & MPI) | `docker pull dolfinx/dolfinx:stable` | **Conda (macOS/Linux)**: `conda create -n fem-dolfinx -c conda-forge fenics-dolfinx mpich h5py`<br>**Ubuntu `.deb`**: `sudo add-apt-repository ppa:fenics-packages/fenics && sudo apt install fenicsx`<br>**HPC `.sif`**: `apptainer pull dolfinx.sif docker://dolfinx/dolfinx:stable` |
+| **Salome / Salome-Meca** (`.py` → `.med`) | `docker pull --platform linux/amd64 simvia/salome:latest` *(any tag e.g. `:9.16.0` auto-detected)* | Official Linux installer or **Salome-Meca `.sif`** from [salome-platform.org](https://www.salome-platform.org/) / [code-aster.org](https://code-aster.org/) |
+| **Code_Aster** (`.export` / `.comm` / `.py`) | `docker pull --platform linux/amd64 simvia/code-aster:latest` *(any local `*aster*` tag auto-detected)* | Official **Salome-Meca Singularity/Apptainer `.sif`** (Linux / WSL2 / HPC) or native `run_aster` / `as_run` / `cave` |
+
+- **Choose Paths & Docker Versions**: Open **Status Bar → Environment Hub → Configure Solver Runners, Paths & Docker Versions...** (`FEM Workbench: Configure Solver Runner, Path & Docker Version`) to browse any executable, select a `.sif` container, define a custom HPC/WSL2 template, or pick between multiple locally installed Docker/Podman image tags for **Code_Aster**, **Salome / Salome-Meca**, **FEniCSx / DOLFINx**, **Z-set**, **Abaqus**, and **ANSYS**.
+- **Auto-Discovery**: GUI VS Code automatically probes standard Docker/Podman/Homebrew/Conda paths and discovers installed Conda `dolfinx` environments even when your workspace uses a separate `.venv` for Gmsh.
+- **Visualizer-Only Mode**: On restricted corporate laptops without admin rights, switch **Status Bar → `FEM: Visualizer Mode`** (`femWorkbench.operatingMode = "visualizer-only"`) to silence all solver prompts while keeping full Zero-Python 3D visualization active.
 
 | Component | Linux | macOS (Intel / ARM64) | Windows |
 |---|---|---|---|
-| **Zero-Python Viewer & Editors** (`.vtu`/`.pvtu`/`.vtp`/`.vtk`/`.pvd`/`.med`/`.rmed`/`.msh`/`.inp`/`.cdb`/`.xdmf`) | Native | Native | Native |
+| **Zero-Python Viewer & Editors** (`.vtu`/`.pvtu`/`.vtp`/`.vtk`/`.pvd`/`.med`/`.rmed`/`.msh`/`.geof`/`.ut`/`.inp`/`.cdb`/`.xdmf`) | Native | Native | Native |
 | **Python Core (`numpy`, `h5py`) & `gmsh` wheel** | Native | Native | Native |
-| **FEniCSx (`dolfinx`)** | Native (`conda` / Docker) | Native (`conda-forge` / Docker) | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |
-| **Code_Aster (`run_aster`)** | Native (`Salome-Meca` / `conda-forge`) | Via **Docker** (`linux/amd64`) or **Remote SSH** | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |
+| **FEniCSx (`dolfinx`)** | Native (`.deb` / `conda` / Docker / `.sif`) | Native (`conda-forge`) or Docker (`arm64`/`amd64`) | Docker, **WSL2 (Ubuntu)**, or **Remote SSH** |
+| **Salome & Code_Aster (`salome`, `run_aster`)** | Native / Salome-Meca `.sif` / Docker | Docker (`linux/amd64`) or **Remote SSH** | Docker, **WSL2 (Ubuntu)**, or **Remote SSH** |
 
 ```bash
 pip install -e "./python[dev]"
@@ -263,8 +271,9 @@ python3 scripts/benchmark_large_mesh.py --all
 | Scaling (`100x100x100`) | **1,000,000 hexes** (`60,000` skin, `60,002` compacted pts) | `0.9382 s` skin · `0.2141 s` slice | FWB1 `0.0094 s` (`2.519 MB`) → FWBZ `0.1003 s` (**`0.790 MB`**, **`3.19x`**) |
 
 ### Verified Against Live Solvers
-- **FEniCSx `0.11.0`** (`conda` `fem-dolfinx`): Verified single-rank and 2-rank MPI (`mpirun -np 2`) elasticity solve (`fenicsx_demo.py`), `.pvd`/`.pvtu` piece merging, `VTK_LAGRANGE_HEXAHEDRON` (`72`) skinning, `DEPL` extraction, volumetric slice, and `.vtu` export.
-- **Code_Aster `18.2.1`** (`local/code-aster:latest` Docker `run_aster`): Verified `DIAGNOSTIC JOB : OK` (`MECA_STATIQUE` + `CALC_CHAMP` `SIGM_ELNO`/`SIGM_ELGA`/`SIEQ_NOEU`/`SIEQ_ELGA`), real `.rmed` `MED_NO_PROFILE_INTERNAL` & `NOE.TE4` reading, slice, `.vtu` conversion, and live extraction of **270 commands** from `code_aster.Cata.Commands`.
+- **FEniCSx `0.11.0` (Conda) & `0.12.0` (`dolfinx/dolfinx:stable` Docker)**: Verified automatic Conda discovery, single-rank and 2-rank MPI (`mpirun -np 2`) elasticity solve (`fenicsx_demo.py`), Docker execution, `.pvd`/`.pvtu` piece merging, `VTK_LAGRANGE_HEXAHEDRON` (`72`) skinning, `DEPL` extraction, volumetric slice, and `.vtu` export.
+- **Salome `9.16.0` (`simvia/salome:latest` Docker)**: Verified automatic local image discovery, headless `salome -t --shutdown-servers=1` Python meshing (`import salome`, `geompy`, `smesh` → `.med`), and automatic 3D Viewer rendering.
+- **Code_Aster `18.2.1`** (`local/code-aster:latest` Docker `run_aster`): Verified `DIAGNOSTIC JOB : OK` (`MECA_STATIQUE` + `CALC_CHAMP` `SIGM_ELNO`/`SIGM_ELGA`/`SIEQ_NOEU`/`SIEQ_ELGA`), live `.mess` convergence tail, real `.rmed` `MED_NO_PROFILE_INTERNAL` & `NOE.TE4` reading, slice, `.vtu` conversion, and live extraction of **270 commands** from `code_aster.Cata.Commands`.
 - **Gmsh `5.0.0`**: Verified live Python `gmsh` + `.geo` meshing, quality metrics (`Quality_SICN`), CAD topology overlays, and `.med` `ILC=0` + `/FAS` group parsing.
 
 ```bash

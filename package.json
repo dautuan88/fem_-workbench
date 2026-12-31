@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome-Meca, FEniCSx, Gmsh & Z-set (Native, Singularity .sif, Docker, Podman).",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -228,6 +228,12 @@
         "title": "Configure Solver Runner, Path & Docker Version",
         "category": "FEM Workbench",
         "icon": "$(tools)"
+      },
+      {
+        "command": "femWorkbench.installOpenSourceSolver",
+        "title": "Install Open-Source FEA Solver (Gmsh / FEniCSx / Salome / Code_Aster)",
+        "category": "FEM Workbench",
+        "icon": "$(cloud-download)"
       },
       {
         "command": "femWorkbench.setupLocalPython",
@@ -546,6 +552,7 @@
         "femWorkbench.pythonPath": {
           "type": "string",
           "default": "",
+          "restricted": true,
           "description": "Path to Python interpreter with fem-workbench-core / FEniCSx / VTK dependencies (empty = auto-detect)."
         },
         "femWorkbench.backendMode": {
@@ -577,6 +584,7 @@
         "femWorkbench.fenicsx.mpiCommand": {
           "type": "string",
           "default": "mpirun",
+          "restricted": true,
           "description": "MPI launcher binary (mpirun or mpiexec)."
         },
         "femWorkbench.fenicsx.runner": {
@@ -595,6 +603,7 @@
         "femWorkbench.fenicsx.pythonPath": {
           "type": "string",
           "default": "",
+          "restricted": true,
           "description": "Optional dedicated Python interpreter path for FEniCSx / DOLFINx (e.g. a Conda env with dolfinx). Empty = auto-detect across femWorkbench.pythonPath and installed Conda/venv environments."
         },
         "femWorkbench.fenicsx.singularityImage": {
@@ -610,11 +619,13 @@
         "femWorkbench.fenicsx.customCommand": {
           "type": "string",
           "default": "",
+          "restricted": true,
           "description": "Optional custom shell command template for running FEniCSx (overrides runner; supports {file}, {stem}, {dir}, {wslDir}, {ranks}, e.g. `module load fenicsx && mpirun -n {ranks} python3 {file}`)."
         },
         "femWorkbench.codeAster.runner": {
           "type": "string",
           "default": "auto",
+          "restricted": true,
           "description": "Code_Aster runner: 'auto' (native/.deb/Conda run_aster/as_run/cave -> Singularity/Apptainer .sif -> Docker/Podman), 'singularity', 'apptainer', 'docker', 'podman', custom executable path, or custom command template with {file}/{stem}/{dir}/{wslDir}."
         },
         "femWorkbench.codeAster.singularityImage": {
@@ -635,6 +646,7 @@
         "femWorkbench.salome.runner": {
           "type": "string",
           "default": "auto",
+          "restricted": true,
           "description": "Salome / Salome-Meca runner: 'auto' (native 'salome' -> Singularity/Apptainer .sif -> Docker/Podman), 'singularity', 'apptainer', 'docker', 'podman', custom executable path, or custom command template with {file}/{stem}/{dir}/{wslDir}."
         },
         "femWorkbench.salome.singularityImage": {
@@ -655,26 +667,31 @@
         "femWorkbench.abaqusPath": {
           "type": "string",
           "default": "",
+          "restricted": true,
           "description": "Optional path to the SIMULIA Abaqus CLI executable (`abaqus`) used when opening proprietary .odb result files (empty = auto-detect on PATH)."
         },
         "femWorkbench.abaqusSshHost": {
           "type": "string",
           "default": "",
+          "restricted": true,
           "description": "Optional SSH host (e.g. user@hpc.company.com) with Abaqus installed to automatically extract .odb files remotely when local Abaqus is unavailable."
         },
         "femWorkbench.abaqusSshCommand": {
           "type": "string",
           "default": "abaqus",
+          "restricted": true,
           "description": "Abaqus CLI command invoked on the remote SSH host (femWorkbench.abaqusSshHost) for .odb extraction."
         },
         "femWorkbench.zset.runner": {
           "type": "string",
           "default": "Zrun",
+          "restricted": true,
           "description": "Executable or path for running Z-set (ZéBuLoN) .inp decks (e.g. `Zrun` on PATH or full path on Linux / Remote SSH)."
         },
         "femWorkbench.ansys.runner": {
           "type": "string",
           "default": "",
+          "restricted": true,
           "description": "Optional executable path or custom command template for running ANSYS / PyMAPDL scripts (empty = use selected FEM Python environment)."
         },
         "femWorkbench.subdivideQuadraticElements": {
