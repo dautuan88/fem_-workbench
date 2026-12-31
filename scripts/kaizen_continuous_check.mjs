@@ -19,6 +19,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const extId = 'dautuan88.fem-workbench';
 const STEP_TIMEOUT_MS = 150_000;
+const LIVE_SOLVER_TIMEOUT_MS = 250_000;
+const FETCH_TIMEOUT_MS = 15_000;
 
 const args = new Set(process.argv.slice(2));
 const autoInstall = args.has('--install') || args.has('--sync-marketplace');
@@ -27,6 +29,9 @@ const skipStatic = args.has('--skip-static');
 const loopMode = args.has('--loop');
 const intervalArg = process.argv.find((a) => a.startsWith('--interval='));
 const intervalSec = Math.max(30, Number(intervalArg ? intervalArg.split('=')[1] : '600') || 600);
+const maxSweepArg = process.argv.find((a) => a.startsWith('--max-sweep-sec='));
+const MAX_SWEEP_MS =
+  Math.max(60, Number(maxSweepArg ? maxSweepArg.split('=')[1] : requireSolvers ? '360' : '270') || 270) * 1000;
 
 function npmBin() {
   return process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -50,7 +55,7 @@ function findPython() {
 
 async function queryMarketplaceLatest() {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
+  const timer = setTimeout(() => controller.abort(new Error(`Marketplace fetch timed out after ${FETCH_TIMEOUT_MS}ms`)), FETCH_TIMEOUT_MS);
   try {
     const resp = await fetch('https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery', {
       method: 'POST',
@@ -82,24 +87,32 @@ function getInstalledVersion() {
     cwd: repoRoot,
     encoding: 'utf8',
     timeout: 20_000,
+    killSignal: 'SIGKILL',
     shell: process.platform === 'win32',
   });
   const line = out.split(/\r?\n/).find((ln) => ln.toLowerCase().startsWith(extId.toLowerCase() + '@'));
   return line ? line.split('@')[1].trim() : null;
 }
 
-function runStep(label, cmd, cmdArgs, extraEnv = {}, timeoutMs = STEP_TIMEOUT_MS) {
-  console.log(`\n[KAIZEN] >>> ${label} (watchdog=${Math.round(timeoutMs / 1000)}s)`);
+function runStep(label, cmd, cmdArgs, extraEnv = {}, timeoutMs = STEP_TIMEOUT_MS, sweepDeadlineMs = Infinity) {
+  const remainingMs = sweepDeadlineMs - Date.now();
+  if (remainingMs <= 1000) {
+    throw new Error(`[KAIZEN] Global sweep timeout (${Math.round(MAX_SWEEP_MS / 1000)}s) exceeded before '${label}'`);
+  }
+  const effectiveTimeoutMs = Math.min(timeoutMs, Math.max(5_000, Math.floor(remainingMs)));
+  console.log(`\n[KAIZEN] >>> ${label} (watchdog=${Math.round(effectiveTimeoutMs / 1000)}s)`);
   execFileSync(cmd, cmdArgs, {
     cwd: repoRoot,
     stdio: 'inherit',
-    timeout: timeoutMs,
+    timeout: effectiveTimeoutMs,
+    killSignal: 'SIGKILL',
     shell: process.platform === 'win32' && (cmd.endsWith('.cmd') || cmd === 'npm.cmd' || cmd === 'code.cmd'),
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', ...extraEnv },
   });
 }
 
 async function runOneSweep(passNo) {
+  const sweepDeadlineMs = Date.now() + MAX_SWEEP_MS;
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   let mpInfo = { version: null, flags: null, lastUpdated: null };
   try {
@@ -129,7 +142,14 @@ async function runOneSweep(passNo) {
       );
     }
     if (installed !== mpInfo.version) {
-      runStep(`Installing Marketplace ${extId}@${mpInfo.version}`, codeBin(), ['--install-extension', extId, '--force']);
+      runStep(
+        `Installing Marketplace ${extId}@${mpInfo.version}`,
+        codeBin(),
+        ['--install-extension', extId, '--force'],
+        {},
+        STEP_TIMEOUT_MS,
+        sweepDeadlineMs
+      );
       installed = getInstalledVersion();
       if (installed !== mpInfo.version) {
         throw new Error(`Expected installed version ${mpInfo.version}, got ${installed}`);
@@ -139,17 +159,27 @@ async function runOneSweep(passNo) {
 
   const py = findPython();
   if (!skipStatic) {
-    runStep('Typecheck', npmBin(), ['run', 'check-types']);
-    runStep('Production bundle', npmBin(), ['run', 'build']);
-    runStep('TS unit tests', npmBin(), ['run', 'test:ts']);
-    runStep('Python pytest suite', npmBin(), ['run', 'test:py']);
-    runStep('Chrome WebGL E2E', npmBin(), ['run', 'test:e2e']);
-    runStep('Capability Matrix audit', py, ['scripts/verify_capability_matrix.py'], {
-      PYTHONPATH: path.join(repoRoot, 'python'),
-    });
-    runStep('Large-Mesh smoke benchmark', py, ['scripts/benchmark_large_mesh.py', '--smoke'], {
-      PYTHONPATH: path.join(repoRoot, 'python'),
-    });
+    runStep('Typecheck', npmBin(), ['run', 'check-types'], {}, STEP_TIMEOUT_MS, sweepDeadlineMs);
+    runStep('Production bundle', npmBin(), ['run', 'build'], {}, STEP_TIMEOUT_MS, sweepDeadlineMs);
+    runStep('TS unit tests', npmBin(), ['run', 'test:ts'], {}, STEP_TIMEOUT_MS, sweepDeadlineMs);
+    runStep('Python pytest suite', npmBin(), ['run', 'test:py'], {}, STEP_TIMEOUT_MS, sweepDeadlineMs);
+    runStep('Chrome WebGL E2E', npmBin(), ['run', 'test:e2e'], {}, STEP_TIMEOUT_MS, sweepDeadlineMs);
+    runStep(
+      'Capability Matrix audit',
+      py,
+      ['scripts/verify_capability_matrix.py'],
+      { PYTHONPATH: path.join(repoRoot, 'python') },
+      STEP_TIMEOUT_MS,
+      sweepDeadlineMs
+    );
+    runStep(
+      'Large-Mesh smoke benchmark',
+      py,
+      ['scripts/benchmark_large_mesh.py', '--smoke'],
+      { PYTHONPATH: path.join(repoRoot, 'python') },
+      STEP_TIMEOUT_MS,
+      sweepDeadlineMs
+    );
   }
 
   const matchesRepo = Boolean(installed && installed === pkg.version);
@@ -177,7 +207,9 @@ async function runOneSweep(passNo) {
       : `Live VS Code All-Buttons Suite (workspace dev ${pkg.version})`,
     npmBin(),
     ['run', 'test:live-vscode'],
-    liveEnv
+    liveEnv,
+    requireSolvers ? LIVE_SOLVER_TIMEOUT_MS : STEP_TIMEOUT_MS,
+    sweepDeadlineMs
   );
   console.log(`\n[KAIZEN] PASS #${passNo} completed cleanly.`);
 }
