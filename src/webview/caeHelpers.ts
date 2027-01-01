@@ -1572,5 +1572,203 @@ export function computeGroupSurfaceIntegral(
   };
 }
 
+export type SmeshQualityMetricKey = 'aspectRatio' | 'minAngle' | 'skewness' | 'area';
+
+export interface SmeshMetricSummary {
+  min: number;
+  mean: number;
+  max: number;
+  worstCellId: number;
+  badCount: number;
+  thresholdLabel: string;
+}
+
+export interface SmeshQualityReport {
+  cellCount: number;
+  aspectRatio: SmeshMetricSummary;
+  minAngle: SmeshMetricSummary;
+  maxAngle: SmeshMetricSummary;
+  skewness: SmeshMetricSummary;
+  area: SmeshMetricSummary;
+  perCell: {
+    aspectRatio: Float32Array;
+    minAngle: Float32Array;
+    skewness: Float32Array;
+    area: Float32Array;
+  };
+}
+
+/**
+ * Pure-TS SALOME SMESH-style surface mesh quality controls (Zero-Python):
+ * Aspect Ratio (Lmax/Lmin), Min/Max Interior Angle (deg), Equiangular Skewness (0..1), and Face Area.
+ */
+export function computeSmeshQualityReport(points: Float32Array, polys: Uint32Array): SmeshQualityReport {
+  // Count valid polygons first for exact Float32Array allocation
+  let cellCount = 0;
+  let ptr = 0;
+  while (ptr < polys.length) {
+    const n = polys[ptr];
+    if (n < 3 || ptr + n >= polys.length) break;
+    cellCount++;
+    ptr += 1 + n;
+  }
+
+  const arArr = new Float32Array(cellCount);
+  const minAngArr = new Float32Array(cellCount);
+  const skewArr = new Float32Array(cellCount);
+  const areaArr = new Float32Array(cellCount);
+
+  let arMin = Infinity, arMax = -Infinity, arSum = 0, arWorst = -1, arBad = 0;
+  let minAngMin = Infinity, minAngMax = -Infinity, minAngSum = 0, minAngWorst = -1, minAngBad = 0;
+  let maxAngMin = Infinity, maxAngMax = -Infinity, maxAngSum = 0, maxAngWorst = -1, maxAngBad = 0;
+  let skewMin = Infinity, skewMax = -Infinity, skewSum = 0, skewWorst = -1, skewBad = 0;
+  let areaMin = Infinity, areaMax = -Infinity, areaSum = 0, areaWorst = -1, areaBad = 0;
+
+  const RAD2DEG = 180 / Math.PI;
+  ptr = 0;
+  for (let ci = 0; ci < cellCount; ci++) {
+    const n = polys[ptr];
+    let minEdge = Infinity;
+    let maxEdge = 0;
+    let cellMinAng = 180;
+    let cellMaxAng = 0;
+    let nxSum = 0;
+    let nySum = 0;
+    let nzSum = 0;
+    const i0 = polys[ptr + 1] * 3;
+    const x0 = points[i0] ?? 0;
+    const y0 = points[i0 + 1] ?? 0;
+    const z0 = points[i0 + 2] ?? 0;
+
+    // Pass 1: exact 3D polygon vector area & reference normal (winding-invariant for reflex check)
+    for (let k = 1; k + 1 < n; k++) {
+      const i1 = polys[ptr + 1 + k] * 3;
+      const i2 = polys[ptr + 1 + k + 1] * 3;
+      const ax = (points[i1] ?? 0) - x0;
+      const ay = (points[i1 + 1] ?? 0) - y0;
+      const az = (points[i1 + 2] ?? 0) - z0;
+      const bx = (points[i2] ?? 0) - x0;
+      const by = (points[i2 + 1] ?? 0) - y0;
+      const bz = (points[i2 + 2] ?? 0) - z0;
+      nxSum += ay * bz - az * by;
+      nySum += az * bx - ax * bz;
+      nzSum += ax * by - ay * bx;
+    }
+    const normalMag = Math.hypot(nxSum, nySum, nzSum);
+    const area = 0.5 * normalMag;
+
+    // Pass 2: edge lengths & interior angles (including reflex > 180 deg angles on concave quads/polygons)
+    for (let k = 0; k < n; k++) {
+      const iPrev = polys[ptr + 1 + ((k + n - 1) % n)] * 3;
+      const iCur = polys[ptr + 1 + k] * 3;
+      const iNext = polys[ptr + 1 + ((k + 1) % n)] * 3;
+      const cx = points[iCur] ?? 0;
+      const cy = points[iCur + 1] ?? 0;
+      const cz = points[iCur + 2] ?? 0;
+      const nx = points[iNext] ?? 0;
+      const ny = points[iNext + 1] ?? 0;
+      const nz = points[iNext + 2] ?? 0;
+      const px = points[iPrev] ?? 0;
+      const py = points[iPrev + 1] ?? 0;
+      const pz = points[iPrev + 2] ?? 0;
+
+      const ex = nx - cx;
+      const ey = ny - cy;
+      const ez = nz - cz;
+      const edgeLen = Math.hypot(ex, ey, ez);
+      if (edgeLen < minEdge) minEdge = edgeLen;
+      if (edgeLen > maxEdge) maxEdge = edgeLen;
+
+      const ux = px - cx;
+      const uy = py - cy;
+      const uz = pz - cz;
+      const uLen = Math.hypot(ux, uy, uz);
+      if (uLen > 1e-15 && edgeLen > 1e-15) {
+        const cosA = Math.max(-1, Math.min(1, (ux * ex + uy * ey + uz * ez) / (uLen * edgeLen)));
+        let ang = Math.acos(cosA) * RAD2DEG;
+        if (n > 3 && normalMag > 1e-24) {
+          const rnx = ey * uz - ez * uy;
+          const rny = ez * ux - ex * uz;
+          const rnz = ex * uy - ey * ux;
+          if (rnx * nxSum + rny * nySum + rnz * nzSum < 0) {
+            ang = 360 - ang;
+          }
+        }
+        if (ang < cellMinAng) cellMinAng = ang;
+        if (ang > cellMaxAng) cellMaxAng = ang;
+      } else {
+        cellMinAng = 0;
+        cellMaxAng = 180;
+      }
+    }
+
+    const ar = minEdge > 1e-15 ? maxEdge / minEdge : 1e6;
+    const idealAng = ((n - 2) * 180) / n;
+    const skew = Math.max(
+      0,
+      Math.min(
+        1,
+        Math.max((cellMaxAng - idealAng) / Math.max(1e-6, 180 - idealAng), (idealAng - cellMinAng) / Math.max(1e-6, idealAng))
+      )
+    );
+
+    arArr[ci] = ar;
+    minAngArr[ci] = cellMinAng;
+    skewArr[ci] = skew;
+    areaArr[ci] = area;
+
+    if (ar < arMin) arMin = ar;
+    if (ar > arMax) { arMax = ar; arWorst = ci; }
+    arSum += ar;
+    if (ar > 5.0) arBad++;
+
+    if (cellMinAng < minAngMin) { minAngMin = cellMinAng; minAngWorst = ci; }
+    if (cellMinAng > minAngMax) minAngMax = cellMinAng;
+    minAngSum += cellMinAng;
+    if (cellMinAng < 20.0) minAngBad++;
+
+    if (cellMaxAng < maxAngMin) maxAngMin = cellMaxAng;
+    if (cellMaxAng > maxAngMax) { maxAngMax = cellMaxAng; maxAngWorst = ci; }
+    maxAngSum += cellMaxAng;
+    if (cellMaxAng > 140.0) maxAngBad++;
+
+    if (skew < skewMin) skewMin = skew;
+    if (skew > skewMax) { skewMax = skew; skewWorst = ci; }
+    skewSum += skew;
+    if (skew > 0.7) skewBad++;
+
+    if (area < areaMin) { areaMin = area; areaWorst = ci; }
+    if (area > areaMax) areaMax = area;
+    areaSum += area;
+    if (area <= 1e-24) areaBad++;
+
+    ptr += 1 + n;
+  }
+
+  const mk = (min: number, sum: number, max: number, worstCellId: number, badCount: number, thresholdLabel: string): SmeshMetricSummary => ({
+    min: cellCount > 0 ? min : 0,
+    mean: cellCount > 0 ? sum / cellCount : 0,
+    max: cellCount > 0 ? max : 0,
+    worstCellId,
+    badCount,
+    thresholdLabel,
+  });
+
+  return {
+    cellCount,
+    aspectRatio: mk(arMin, arSum, arMax, arWorst, arBad, '> 5.0'),
+    minAngle: mk(minAngMin, minAngSum, minAngMax, minAngWorst, minAngBad, '< 20°'),
+    maxAngle: mk(maxAngMin, maxAngSum, maxAngMax, maxAngWorst, maxAngBad, '> 140°'),
+    skewness: mk(skewMin, skewSum, skewMax, skewWorst, skewBad, '> 0.70'),
+    area: mk(areaMin, areaSum, areaMax, areaWorst, areaBad, '≤ 0'),
+    perCell: {
+      aspectRatio: arArr,
+      minAngle: minAngArr,
+      skewness: skewArr,
+      area: areaArr,
+    },
+  };
+}
+
 
 

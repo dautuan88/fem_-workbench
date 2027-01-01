@@ -793,6 +793,106 @@ exports.run = async () => {
     `Unexpected v0.10.0 SMESH UI results: ${JSON.stringify(smeshRes)}`
   );
 
+  // v0.11.0 SMESH Node/Element ID Numbering Overlay (#N / #E) + Mesh Quality / Controls Table, 3D Quality Coloring & Worst Element Jump
+  const smeshV11Res = await vtuCdp.evalJs(`(() => {
+    const inspectCanvas = () => {
+      const c = document.getElementById('id-overlay-canvas');
+      if (!c || c.width === 0 || c.height === 0) return { nz: -1, amber: 0 };
+      const ctx = c.getContext('2d');
+      if (!ctx) return { nz: -2, amber: 0 };
+      const data = ctx.getImageData(0, 0, c.width, c.height).data;
+      let nz = 0;
+      let amber = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 0) {
+          nz++;
+          // Amber #fbbf24 text pixels for Element IDs (R > 180, G > 120, B < 100)
+          if (data[i] > 180 && data[i + 1] > 120 && data[i + 2] < 100) amber++;
+        }
+      }
+      return { nz, amber };
+    };
+    const btnN = document.getElementById('btn-num-nodes');
+    const btnE = document.getElementById('btn-num-elems');
+    btnN?.click();
+    const pxNodes = inspectCanvas().nz;
+    btnE?.click();
+    const bothSnap = inspectCanvas();
+    btnN?.click();
+    btnE?.click();
+    const pxCleared = inspectCanvas().nz;
+
+    const qualAcc = document.getElementById('acc-smesh-quality');
+    if (qualAcc) {
+      qualAcc.open = true;
+      qualAcc.dispatchEvent(new Event('toggle'));
+    }
+    const qualTableText = document.getElementById('smesh-quality-table')?.textContent || '';
+    const arBtn = document.querySelector('.smesh-qual-btn[data-qmetric="aspectRatio"]');
+    const offBtn = document.querySelector('.smesh-qual-btn[data-qmetric="off"]');
+    arBtn?.click();
+    const cbTitleAr = document.getElementById('cb-title')?.textContent || '';
+    const arActive = Boolean(arBtn?.classList.contains('active'));
+
+    // Changing #sel-field while quality coloring is active must auto-reset quality mode to Off and restore field
+    const selField = document.getElementById('sel-field');
+    const prevField = selField?.value || '';
+    if (selField) {
+      selField.dispatchEvent(new Event('change'));
+    }
+    const offActiveAfterFieldChange = Boolean(offBtn?.classList.contains('active'));
+    const cbTitleAfterFieldChange = document.getElementById('cb-title')?.textContent || '';
+
+    // Test Shrink + Quality Coloring + Worst Element Jump
+    const rngShrink = document.getElementById('rng-shrink');
+    if (rngShrink) { rngShrink.value = '0.85'; rngShrink.dispatchEvent(new Event('input')); }
+    arBtn?.click();
+    const cbTitleShrinkAr = document.getElementById('cb-title')?.textContent || '';
+    if (rngShrink) { rngShrink.value = '1'; rngShrink.dispatchEvent(new Event('input')); }
+    offBtn?.click();
+    const cbTitleRestored = document.getElementById('cb-title')?.textContent || '';
+
+    const worstBtn = document.querySelector('.smesh-worst-btn');
+    worstBtn?.click();
+    const worstCardText = document.getElementById('probe-card')?.textContent || '';
+    document.getElementById('btn-elem-info')?.click();
+    if (qualAcc) qualAcc.open = false;
+
+    return {
+      pxNodes,
+      pxBoth: bothSnap.nz,
+      amberBoth: bothSnap.amber,
+      pxCleared,
+      qualTableText,
+      cbTitleAr,
+      arActive,
+      prevField,
+      offActiveAfterFieldChange,
+      cbTitleAfterFieldChange,
+      cbTitleShrinkAr,
+      cbTitleRestored,
+      worstCardText,
+    };
+  })()`);
+  assert.ok(
+    smeshV11Res.pxNodes > 50 &&
+      smeshV11Res.pxBoth >= smeshV11Res.pxNodes &&
+      smeshV11Res.amberBoth > 20 &&
+      smeshV11Res.pxCleared === 0 &&
+      smeshV11Res.qualTableText.includes('Aspect Ratio') &&
+      smeshV11Res.qualTableText.includes('Min Angle') &&
+      smeshV11Res.qualTableText.includes('Skewness') &&
+      smeshV11Res.qualTableText.includes('Free Borders') &&
+      smeshV11Res.arActive &&
+      smeshV11Res.cbTitleAr.includes('SMESH Aspect Ratio') &&
+      smeshV11Res.offActiveAfterFieldChange &&
+      !smeshV11Res.cbTitleAfterFieldChange.includes('SMESH Aspect Ratio') &&
+      smeshV11Res.cbTitleShrinkAr.includes('SMESH Aspect Ratio') &&
+      !smeshV11Res.cbTitleRestored.includes('SMESH Aspect Ratio') &&
+      smeshV11Res.worstCardText.includes('Element #'),
+    `Unexpected v0.11.0 SMESH Numbering/Quality results: ${JSON.stringify(smeshV11Res)}`
+  );
+
   // v0.9.0 Salome 2D Orthographic vs 3D Perspective projection toggle on +Z axis view
   await vtuCdp.evalJs(`document.querySelector('.cam-preset[data-view="z"]')?.click()`);
   await new Promise((r) => setTimeout(r, 150));

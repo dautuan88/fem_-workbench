@@ -57,6 +57,7 @@ import {
   computeMinMaxLocations,
   computePercentileRange,
   computeSlicePlaneGeometry,
+  computeSmeshQualityReport,
   computeStressInvariantFromBuffer,
   computeSurfaceTopologyDiagnostics,
   computeSymmetricRange,
@@ -72,6 +73,8 @@ import {
   normalizeVec3,
   parseViewBookmark,
   serializeViewBookmark,
+  SmeshQualityMetricKey,
+  SmeshQualityReport,
   TopologyDiagnostics,
   ViewBookmark,
 } from './caeHelpers.js';
@@ -248,6 +251,14 @@ class FemWebviewApp {
   private measureEnabled = false;
   private measurePts: Array<{ id: number; pos: [number, number, number] }> = [];
   private parallelProjection = false;
+  private showNodeIds = false;
+  private showElemIds = false;
+  private idOverlayHasPixels = false;
+  private activeQualityMetric: SmeshQualityMetricKey | 'off' = 'off';
+  private cachedSmeshQuality: SmeshQualityReport | null = null;
+  private cachedSmeshQualityKey: string | null = null;
+  private preShrinkRenderPoints: Float32Array = new Float32Array(0);
+  private preShrinkRenderPolys: Uint32Array = new Uint32Array(0);
   private minMaxPinsEnabled = false;
   private minMaxWorldPts: {
     minPos: [number, number, number];
@@ -877,6 +888,7 @@ class FemWebviewApp {
     this.applyMousePreset(this.mousePreset);
     renderer.getActiveCamera().onModified(() => {
       this.updateMinMaxPinsScreenPos();
+      this.renderIdNumberingOverlay();
       this.syncCompareCameraFromPrimary();
     });
     const interactor = this.grw.getInteractor();
@@ -887,6 +899,7 @@ class FemWebviewApp {
       this.resizeViewport();
       this.compareGrw?.resize();
       this.updateMinMaxPinsScreenPos();
+      this.renderIdNumberingOverlay();
     });
     ro.observe(this.elViewport);
   }
@@ -1446,6 +1459,40 @@ class FemWebviewApp {
       this.applyActiveStep(false);
     });
 
+    const btnNumNodes = document.getElementById('btn-num-nodes');
+    btnNumNodes?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.showNodeIds = !this.showNodeIds;
+      btnNumNodes.classList.toggle('active', this.showNodeIds);
+      this.renderIdNumberingOverlay();
+    });
+
+    const btnNumElems = document.getElementById('btn-num-elems');
+    btnNumElems?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.showElemIds = !this.showElemIds;
+      btnNumElems.classList.toggle('active', this.showElemIds);
+      this.renderIdNumberingOverlay();
+    });
+
+    document.querySelectorAll<HTMLElement>('.smesh-qual-btn').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const metric = (btn.dataset.qmetric ?? 'off') as SmeshQualityMetricKey | 'off';
+        this.activeQualityMetric = metric;
+        document.querySelectorAll<HTMLElement>('.smesh-qual-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.qmetric === metric);
+        });
+        this.applyActiveStep(false);
+      });
+    });
+
+    document.getElementById('acc-smesh-quality')?.addEventListener('toggle', (ev) => {
+      if ((ev.currentTarget as HTMLDetailsElement).open) {
+        this.updateSmeshQualityTable();
+      }
+    });
+
     document.querySelectorAll('.cam-preset').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -1470,6 +1517,7 @@ class FemWebviewApp {
     });
 
     this.elFieldSelect.addEventListener('change', () => {
+      this.clearSmeshQualityColoring();
       this.activeFieldName = this.elFieldSelect.value;
       this.populateComponentSelector();
       this.autoRange = true;
@@ -1480,6 +1528,7 @@ class FemWebviewApp {
     });
 
     this.elCompSelect.addEventListener('change', () => {
+      this.clearSmeshQualityColoring();
       this.activeComponent = this.elCompSelect.value;
       this.applyActiveStep(false);
     });
@@ -1856,6 +1905,7 @@ class FemWebviewApp {
       if (!ts) return;
       const sicn = this.getCombinedFields(ts).find((f) => f.name === 'Quality_SICN');
       if (!sicn) return;
+      this.clearSmeshQualityColoring();
       this.activeFieldName = 'Quality_SICN';
       this.elFieldSelect.value = 'Quality_SICN';
       this.populateComponentSelector();
@@ -2373,7 +2423,14 @@ class FemWebviewApp {
       this.clearMeasureVisuals();
       this.clearInfoHighlights();
       this.elProbeCard.classList.add('hidden');
+      this.clearSmeshQualityColoring();
+      this.showNodeIds = false;
+      this.showElemIds = false;
+      document.getElementById('btn-num-nodes')?.classList.remove('active');
+      document.getElementById('btn-num-elems')?.classList.remove('active');
     }
+    this.cachedSmeshQuality = null;
+    this.cachedSmeshQualityKey = null;
     vscode.postMessage({
       type: 'syncMeshGroups',
       groups: (h.groups ?? []).map((g) => ({
@@ -3383,6 +3440,9 @@ class FemWebviewApp {
       this.elTopoStatus.className = 'fw-status-badge';
     }
 
+    this.preShrinkRenderPoints = renderPts;
+    this.preShrinkRenderPolys = polys;
+
     if (this.shrinkFactor < 0.9999 && polys.length > 0) {
       const shrunk = buildShrunkPolysAndPoints(
         renderPts,
@@ -3457,6 +3517,13 @@ class FemWebviewApp {
 
     this.polyData.modified();
     this.updateSmeshInfoTable(ts);
+    const qualAcc = document.getElementById('acc-smesh-quality') as HTMLDetailsElement | null;
+    if (qualAcc?.open || this.activeQualityMetric !== 'off') {
+      this.updateSmeshQualityTable();
+    }
+    if (this.activeQualityMetric !== 'off') {
+      this.applySmeshQualityColoring(false);
+    }
     this.updateUndeformedGhostGeometry(activePayload, ts, polys);
     this.outlineFilter.update();
     this.applyRepresentation();
@@ -3472,6 +3539,7 @@ class FemWebviewApp {
     } else {
       this.renderViewport();
     }
+    this.renderIdNumberingOverlay();
     this.updateMinMaxPinsScreenPos();
   }
 
@@ -3535,9 +3603,10 @@ class FemWebviewApp {
     }
 
     const [stepMin, stepMax] = arrayMinMax(scalars);
-    const [dataMin, dataMax] = this.globalRangeLocked
-      ? this.computeGlobalScalarRange(activeField.name, this.activeComponent)
-      : [stepMin, stepMax];
+    const [dataMin, dataMax] =
+      this.globalRangeLocked && this.activeQualityMetric === 'off'
+        ? this.computeGlobalScalarRange(activeField.name, this.activeComponent)
+        : [stepMin, stepMax];
     let minVal = this.autoRange ? dataMin : this.customMin;
     let maxVal = this.autoRange ? dataMax : this.customMax;
     if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
@@ -3620,6 +3689,7 @@ class FemWebviewApp {
       return;
     }
     this.activeRenderPoints = renderPts;
+    this.preShrinkRenderPoints = renderPts;
     ptsObj.setData(renderPts, 3);
     ptsObj.modified();
     this.polyData.modified();
@@ -3638,6 +3708,7 @@ class FemWebviewApp {
       this.ghostActor.setVisibility(this.undeformedGhostEnabled && this.deformEnabled && this.ghostGeomKey !== null);
     }
     this.renderViewport();
+    this.renderIdNumberingOverlay();
   }
 
   private updateUndeformedGhostGeometry(
@@ -3944,6 +4015,7 @@ class FemWebviewApp {
       const nPolys = this.polyData.getNumberOfPolys();
       this.actor.getProperty().setLineWidth(nPolys > 5000 ? 1.0 : 1.5);
       this.renderViewport();
+      this.renderIdNumberingOverlay();
       return;
     }
 
@@ -3964,6 +4036,7 @@ class FemWebviewApp {
       this.actor.getProperty().setLineWidth(4.0);
     }
     this.renderViewport();
+    this.renderIdNumberingOverlay();
   }
 
   private renderQualityHistogram(hist: ReturnType<typeof computeHistogramBins>): void {
@@ -4043,6 +4116,7 @@ class FemWebviewApp {
       const hasField =
         bm.activeFieldName === '__solid__' || availableFields.some((f) => f.name === bm.activeFieldName);
       if (hasField) {
+        this.clearSmeshQualityColoring();
         this.activeFieldName = bm.activeFieldName;
         this.elFieldSelect.value = bm.activeFieldName;
         this.populateComponentSelector();
@@ -4397,6 +4471,338 @@ class FemWebviewApp {
     }
   }
 
+  private clearSmeshQualityColoring(): void {
+    if (this.activeQualityMetric === 'off') return;
+    this.activeQualityMetric = 'off';
+    document.querySelectorAll<HTMLElement>('.smesh-qual-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.qmetric === 'off');
+    });
+  }
+
+  private ensureSmeshQualityReport(): SmeshQualityReport | null {
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return null;
+    const isVolSlice = stepCtx.payload === this.slicePayload ? 'vslice' : 'main';
+    const key = `${this.loadedSourcePath ?? ''}:${isVolSlice}:${this.activeStep}:${Array.from(this.selectedGroupKeys).join(',')}:${this.thresholdEnabled ? `${this.threshMin}_${this.threshMax}` : 'nothr'}:${this.deformEnabled ? this.deformScale : 0}`;
+    if (this.cachedSmeshQuality && this.cachedSmeshQualityKey === key) {
+      return this.cachedSmeshQuality;
+    }
+    const pts = this.preShrinkRenderPoints.length > 0 ? this.preShrinkRenderPoints : this.activeRenderPoints;
+    const polys = this.preShrinkRenderPolys.length > 0 ? this.preShrinkRenderPolys : this.activeRenderPolys;
+    const report = computeSmeshQualityReport(pts, polys);
+    this.cachedSmeshQuality = report;
+    this.cachedSmeshQualityKey = key;
+    return report;
+  }
+
+  private updateSmeshQualityTable(): void {
+    const host = document.getElementById('smesh-quality-table');
+    if (!host) return;
+    const q = this.ensureSmeshQualityReport();
+    if (!q || q.cellCount === 0) {
+      host.innerHTML = '<div style="font-size:10px;opacity:0.75">No surface faces available for quality analysis.</div>';
+      return;
+    }
+    const topo =
+      this.cachedTopoResult ??
+      (q.cellCount <= 50_000
+        ? computeSurfaceTopologyDiagnostics(this.preShrinkRenderPoints, this.preShrinkRenderPolys)
+        : null);
+    const rows: Array<{
+      name: string;
+      min: string;
+      mean: string;
+      max: string;
+      bad: number;
+      worstId: number;
+    }> = [
+      {
+        name: 'Aspect Ratio',
+        min: formatNum(q.aspectRatio.min),
+        mean: formatNum(q.aspectRatio.mean),
+        max: formatNum(q.aspectRatio.max),
+        bad: q.aspectRatio.badCount,
+        worstId: q.aspectRatio.worstCellId,
+      },
+      {
+        name: 'Min Angle (°)',
+        min: formatNum(q.minAngle.min),
+        mean: formatNum(q.minAngle.mean),
+        max: formatNum(q.minAngle.max),
+        bad: q.minAngle.badCount,
+        worstId: q.minAngle.worstCellId,
+      },
+      {
+        name: 'Max Angle (°)',
+        min: formatNum(q.maxAngle.min),
+        mean: formatNum(q.maxAngle.mean),
+        max: formatNum(q.maxAngle.max),
+        bad: q.maxAngle.badCount,
+        worstId: q.maxAngle.worstCellId,
+      },
+      {
+        name: 'Skewness',
+        min: formatNum(q.skewness.min),
+        mean: formatNum(q.skewness.mean),
+        max: formatNum(q.skewness.max),
+        bad: q.skewness.badCount,
+        worstId: q.skewness.worstCellId,
+      },
+      {
+        name: 'Face Area',
+        min: formatNum(q.area.min),
+        mean: formatNum(q.area.mean),
+        max: formatNum(q.area.max),
+        bad: q.area.badCount,
+        worstId: q.area.worstCellId,
+      },
+    ];
+
+    const bodyHtml = rows
+      .map((r) => {
+        const srcWorst =
+          r.worstId >= 0 && this.activeCellToSourceCell
+            ? (this.activeCellToSourceCell[r.worstId] ?? r.worstId)
+            : r.worstId;
+        const badCls = r.bad > 0 ? 'fw-qual-bad' : 'fw-qual-ok';
+        const worstBtn =
+          srcWorst >= 0
+            ? `<button type="button" class="fw-btn smesh-worst-btn" data-worst-cell="${srcWorst}" data-render-cell="${r.worstId}" style="padding:1px 5px;font-size:9px" title="Inspect & focus worst Element #${srcWorst + 1}">#${srcWorst + 1}</button>`
+            : '—';
+        return `<tr><td>${this.escapeHtml(r.name)}</td><td title="Min / Mean / Max">${r.min} / ${r.mean} / ${r.max}</td><td class="${badCls}">${r.bad}</td><td>${worstBtn}</td></tr>`;
+      })
+      .join('');
+
+    const freeEdgesHtml = topo
+      ? `<tr><td>Free Borders</td><td colspan="2" class="${topo.freeEdgeCount > 0 ? 'fw-qual-bad' : 'fw-qual-ok'}">${topo.isWatertight ? 'Watertight (0)' : `${topo.freeEdgeCount} edges`}</td><td>—</td></tr>`
+      : `<tr><td>Free Borders</td><td colspan="2" style="opacity:0.75">On Demand (50k+)</td><td>—</td></tr>`;
+    host.innerHTML = `<table><thead><tr><th style="text-align:left;font-size:10px">Control</th><th style="text-align:right;font-size:10px">Min/Avg/Max</th><th style="text-align:right;font-size:10px">Bad</th><th style="text-align:right;font-size:10px">Worst</th></tr></thead><tbody>${bodyHtml}${freeEdgesHtml}</tbody></table>`;
+
+    host.querySelectorAll<HTMLElement>('.smesh-worst-btn').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const cid = parseInt(btn.dataset.worstCell ?? '-1', 10);
+        const rcid = parseInt(btn.dataset.renderCell ?? '-1', 10);
+        if (!Number.isFinite(cid) || cid < 0) return;
+        this.elemInfoEnabled = true;
+        this.probeEnabled = false;
+        this.measureEnabled = false;
+        document.getElementById('btn-elem-info')?.classList.add('active');
+        document.getElementById('btn-probe')?.classList.remove('active');
+        document.getElementById('btn-measure')?.classList.remove('active');
+        this.clearMeasureVisuals();
+        const inspected = this.inspectElementById(cid);
+        if (inspected) {
+          document.getElementById('btn-focus-picked')?.click();
+        } else if (this.sliceMode === 'off' && rcid >= 0) {
+          // Under Shrink, still focus the camera on the worst element's pre-shrink centroid without clicking stale Focus
+          const verts = this.getCellVertices(this.preShrinkRenderPolys, rcid);
+          if (verts.length >= 3) {
+            let cx = 0, cy = 0, cz = 0;
+            for (const v of verts) {
+              cx += this.preShrinkRenderPoints[v * 3] ?? 0;
+              cy += this.preShrinkRenderPoints[v * 3 + 1] ?? 0;
+              cz += this.preShrinkRenderPoints[v * 3 + 2] ?? 0;
+            }
+            this.focusCameraOnPoint([cx / verts.length, cy / verts.length, cz / verts.length]);
+          }
+        }
+      });
+    });
+  }
+
+  private applySmeshQualityColoring(shouldRender = true): void {
+    if (this.activeQualityMetric === 'off') return;
+    const q = this.ensureSmeshQualityReport();
+    if (!q || q.cellCount === 0) return;
+    const arr = q.perCell[this.activeQualityMetric];
+    const nPolys = this.polyData.getNumberOfPolys();
+    if (!arr || arr.length !== nPolys) return;
+
+    const labelMap: Record<SmeshQualityMetricKey, string> = {
+      aspectRatio: 'SMESH Aspect Ratio',
+      minAngle: 'SMESH Min Angle',
+      skewness: 'SMESH Skewness',
+      area: 'SMESH Face Area',
+    };
+    const unitMap: Record<SmeshQualityMetricKey, string> = {
+      aspectRatio: '',
+      minAngle: '°',
+      skewness: '',
+      area: '',
+    };
+    const da = vtkDataArray.newInstance({
+      name: labelMap[this.activeQualityMetric],
+      values: arr,
+      numberOfComponents: 1,
+    });
+    this.polyData.getPointData().setScalars(null as unknown as ReturnType<typeof vtkDataArray.newInstance>);
+    this.polyData.getCellData().setScalars(da);
+    this.polyData.modified();
+    this.mapper.setScalarMode(ScalarMode.USE_CELL_DATA);
+    this.mapper.setColorMode(ColorMode.MAP_SCALARS);
+    this.mapper.setScalarVisibility(true);
+
+    const [lo, hi] = arrayMinMax(arr);
+    this.activeFieldMeta = {
+      name: labelMap[this.activeQualityMetric],
+      sourceName: labelMap[this.activeQualityMetric],
+      association: 'cell',
+      numComponents: 1,
+      numTuples: arr.length,
+      componentNames: ['Value'],
+      min: lo,
+      max: hi,
+      magnitudeMin: lo,
+      magnitudeMax: hi,
+      unit: unitMap[this.activeQualityMetric],
+      provenance: 'derived',
+      buffer: { byteOffset: 0, byteLength: 0, dtype: 'float32' },
+    };
+    this.activeRenderScalars = arr;
+    this.activeRenderAssoc = 'cell';
+    this.updateLutOnly(shouldRender);
+  }
+
+  private renderIdNumberingOverlay(): void {
+    // Fast-path zero-reflow exit when both overlays are OFF and canvas is already clean
+    if (!this.showNodeIds && !this.showElemIds) {
+      if (!this.idOverlayHasPixels) return;
+      const canvas = document.getElementById('id-overlay-canvas') as HTMLCanvasElement | null;
+      const ctx = canvas?.getContext('2d');
+      if (canvas && ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      this.idOverlayHasPixels = false;
+      return;
+    }
+    const canvas = document.getElementById('id-overlay-canvas') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const rect = this.elViewport.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.max(1, Math.round(rect.width * dpr));
+    const targetH = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    this.idOverlayHasPixels = false;
+
+    if (!this.grw || this.webglFailed || rect.width <= 2 || rect.height <= 2) {
+      return;
+    }
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return;
+
+    const renderer = this.grw.getRenderer();
+    const aspect = rect.width / rect.height;
+    const cellW = 30;
+    const cellH = 15;
+    const gridCols = Math.max(1, Math.ceil(rect.width / cellW));
+    const gridRows = Math.max(1, Math.ceil(rect.height / cellH));
+    const occupied = new Uint8Array(gridCols * gridRows);
+
+    // Optional Clip/Slice plane filter so ghost labels never float over clipped-away half-space
+    let clipOrigin: number[] | null = null;
+    let clipNormal: number[] | null = null;
+    let sliceBandTol = 0;
+    if (this.sliceMode === 'clip' || this.sliceMode === 'slice') {
+      const bounds = this.polyData.getBounds();
+      if (Array.isArray(bounds) && bounds.length === 6 && bounds[1] >= bounds[0]) {
+        const geom = computeSlicePlaneGeometry(bounds, this.sliceNormal, this.slicePercent, this.sliceFlip);
+        clipOrigin = geom.origin;
+        clipNormal = geom.normal;
+        const diag = Math.hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]);
+        sliceBandTol = Math.max(1e-6, diag * 0.04);
+      }
+    }
+    const passesClip = (wx: number, wy: number, wz: number): boolean => {
+      if (!clipOrigin || !clipNormal) return true;
+      const signedDist =
+        (wx - clipOrigin[0]) * clipNormal[0] +
+        (wy - clipOrigin[1]) * clipNormal[1] +
+        (wz - clipOrigin[2]) * clipNormal[2];
+      return this.sliceMode === 'slice' ? Math.abs(signedDist) <= sliceBandTol : signedDist >= -1e-6;
+    };
+
+    ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const tryDraw = (wx: number, wy: number, wz: number, text: string, fg: string, bg: string): boolean => {
+      if (!passesClip(wx, wy, wz)) return false;
+      const [nx, ny, nz] = renderer.worldToNormalizedDisplay(wx, wy, wz, aspect);
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || nz < -1 || nz > 1 || nx < 0.01 || nx > 0.99 || ny < 0.01 || ny > 0.99) {
+        return false;
+      }
+      const sx = nx * rect.width;
+      const sy = (1 - ny) * rect.height;
+      const gx = Math.floor(sx / cellW);
+      const gy = Math.floor(sy / cellH);
+      if (gx < 0 || gx >= gridCols || gy < 0 || gy >= gridRows) return false;
+      const gIdx = gy * gridCols + gx;
+      if (occupied[gIdx]) return false;
+      occupied[gIdx] = 1;
+
+      const tw = Math.max(16, text.length * 6.4 + 6);
+      ctx.fillStyle = bg;
+      ctx.fillRect(sx - tw * 0.5, sy - 6.5, tw, 13);
+      ctx.fillStyle = fg;
+      ctx.fillText(text, sx, sy + 0.5);
+      this.idOverlayHasPixels = true;
+      return true;
+    };
+
+    // Split label budgets when both #N and #E are enabled so #N never starves #E
+    const nodeBudget = this.showNodeIds && this.showElemIds ? 175 : 350;
+    const elemBudget = this.showNodeIds && this.showElemIds ? 175 : 350;
+
+    if (this.showNodeIds) {
+      const pts = this.preShrinkRenderPoints.length > 0 ? this.preShrinkRenderPoints : this.activeRenderPoints;
+      const nPts = Math.floor(pts.length / 3);
+      const stride = Math.max(1, Math.floor(nPts / 4000));
+      let drawnNodes = 0;
+      for (let i = 0; i < nPts && drawnNodes < nodeBudget; i += stride) {
+        if (tryDraw(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2], String(i + 1), '#22d3ee', 'rgba(15, 23, 42, 0.72)')) {
+          drawnNodes++;
+        }
+      }
+    }
+
+    if (this.showElemIds) {
+      const pts = this.activeRenderPoints;
+      const polys = this.activeRenderPolys;
+      let ptr = 0;
+      let ci = 0;
+      let drawnElems = 0;
+      while (ptr < polys.length && drawnElems < elemBudget) {
+        const n = polys[ptr];
+        if (n < 3 || ptr + n >= polys.length) break;
+        let cx = 0;
+        let cy = 0;
+        let cz = 0;
+        for (let k = 1; k <= n; k++) {
+          const vid = polys[ptr + k] * 3;
+          cx += pts[vid] ?? 0;
+          cy += pts[vid + 1] ?? 0;
+          cz += pts[vid + 2] ?? 0;
+        }
+        const srcId = this.activeCellToSourceCell ? (this.activeCellToSourceCell[ci] ?? ci) : ci;
+        if (tryDraw(cx / n, cy / n, cz / n, `E${srcId + 1}`, '#fbbf24', 'rgba(30, 20, 5, 0.76)')) {
+          drawnElems++;
+        }
+        ptr += 1 + n;
+        ci++;
+      }
+    }
+  }
+
   private updateSmeshInfoTable(ts: FwbTimestepMeta | undefined): void {
     const host = document.getElementById('smesh-info-table');
     if (!host) return;
@@ -4524,14 +4930,14 @@ class FemWebviewApp {
     this.showProbeResult(nodeId0, pos, -1);
   }
 
-  private inspectElementById(cellId0: number): void {
+  private inspectElementById(cellId0: number): boolean {
     const isTransformedMesh =
       this.sliceMode === 'clip' || this.sliceMode === 'slice' || this.shrinkFactor < 0.9999;
     if (isTransformedMesh) {
       this.elProbeCard.classList.remove('hidden');
       this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('element', cellId0 + 1)}<div style="color:#f59e0b;font-size:10px">Disable Clip/Slice/Shrink to look up original Element #${cellId0 + 1}.</div>`;
       this.bindGotoBar('element');
-      return;
+      return false;
     }
     const mappedPd = this.mapper.getInputData() as vtkPolyData | undefined;
     const mappedPts = (mappedPd?.getPoints()?.getData() as Float32Array | undefined) ?? this.activeRenderPoints;
@@ -4551,9 +4957,10 @@ class FemWebviewApp {
       this.elProbeCard.classList.remove('hidden');
       this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('element', cellId0 + 1)}<div style="color:#f87171;font-size:10px">Element #${cellId0 + 1} not visible or out of range (1..${maxCells})</div>`;
       this.bindGotoBar('element');
-      return;
+      return false;
     }
     this.showElementInfoResult(cellId0, renderCellId, mappedPts, mappedPolys, false);
+    return true;
   }
 
   private clearMeasureVisuals(): void {
@@ -5104,6 +5511,7 @@ class FemWebviewApp {
       btnIso.className = 'fw-btn';
       btnIso.textContent = `Isolate Surface #${tag}`;
       btnIso.addEventListener('click', () => {
+        this.clearSmeshQualityColoring();
         this.activeFieldName = 'Gmsh_SurfaceTag';
         this.elFieldSelect.value = 'Gmsh_SurfaceTag';
         this.populateComponentSelector();
@@ -5122,6 +5530,7 @@ class FemWebviewApp {
   private selectFieldByName(name: string): void {
     const ts = this.resolveStepData(this.activeStep)?.ts;
     if (!ts || !this.getCombinedFields(ts).some((f) => f.name === name)) return;
+    this.clearSmeshQualityColoring();
     this.activeFieldName = name;
     this.elFieldSelect.value = name;
     this.populateComponentSelector();

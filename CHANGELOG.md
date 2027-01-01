@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.11.0] - 2027-01-01
+
+### Added & Improved (SALOME SMESH Numbering Overlay & Mesh Quality / Controls)
+- **3D Viewport Node & Element Numbering Overlay (`#N` & `#E`, `src/webview/charts.ts`, `src/webview/index.ts`, `src/webview/styles.css`)**:
+  - Added **`#N`** (1-based Node IDs in cyan) and **`#E`** (1-based Element IDs in amber) toggles directly to the top-left **SMESH Quick Display Strip**.
+  - Renders via a zero-DOM-churn 2D `<canvas>` projection overlay (`renderer.worldToNormalizedDisplay`) with automatic screen-space collision culling and label capping (up to 350 non-overlapping visible labels), dynamically updating on orbit, pan, zoom, resize, warp, and step changes.
+- **Zero-Python `Mesh Quality / Controls (SMESH)` Engine & Panel (`src/webview/caeHelpers.ts`, `src/webview/charts.ts`, `src/webview/index.ts`)**:
+  - Pure TypeScript surface mesh quality engine (`computeSmeshQualityReport`) computing **Aspect Ratio (`Lmax/Lmin`)**, **Min / Max Interior Angle (`°`)**, **Equiangular Skewness (`0..1`)**, **Face Area**, and **Free Borders (Watertightness)** for all mesh formats (`.vtu`, `.med`/`.rmed`, `.msh`, `.inp`, `.cdb`, `.geof`, `.xdmf`) without requiring Python.
+  - Interactive summary table displaying **Min / Avg / Max**, color-coded **`Bad`** element count, 1-click **`Worst #ID`** button that immediately highlights and centers the camera (`Focus`) on the worst element, and 1-click **`Color 3D`** buttons (**`AR`**, **`Min°`**, **`Skew`**, **`Area`**, **`Off`**) for live per-cell quality contour coloring with full colormap/bands support.
+
 ## [0.10.0] - 2027-01-01
 
 ### Added & Improved (SALOME SMESH Module UI/UX Overhaul)

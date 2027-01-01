@@ -166,6 +166,21 @@ export function buildWebviewShellHtml(): string {
               </div>
             </details>
 
+            <details id="acc-smesh-quality" class="fw-accordion" data-cat="model">
+              <summary>Mesh Quality / Controls (SMESH)</summary>
+              <div class="fw-accordion-body">
+                <div class="fw-row" style="gap:4px;flex-wrap:wrap;margin-bottom:6px">
+                  <span style="font-size:10px;opacity:0.8">Color 3D:</span>
+                  <button type="button" class="fw-btn smesh-qual-btn" data-qmetric="aspectRatio" title="Color elements by Aspect Ratio">AR</button>
+                  <button type="button" class="fw-btn smesh-qual-btn" data-qmetric="minAngle" title="Color elements by Minimum Interior Angle (°)">Min°</button>
+                  <button type="button" class="fw-btn smesh-qual-btn" data-qmetric="skewness" title="Color elements by Equiangular Skewness (0..1)">Skew</button>
+                  <button type="button" class="fw-btn smesh-qual-btn" data-qmetric="area" title="Color elements by Face Area">Area</button>
+                  <button type="button" class="fw-btn smesh-qual-btn active" data-qmetric="off" title="Restore normal field coloring">Off</button>
+                </div>
+                <div id="smesh-quality-table" class="fw-smesh-info-table"></div>
+              </div>
+            </details>
+
             <div id="groups-section" class="fw-section" data-cat="model" style="display:none">
               <div class="fw-groups-header">
                 <div class="fw-section-title">SMESH Groups &amp; Sets</div>
@@ -407,6 +422,7 @@ export function buildWebviewShellHtml(): string {
 
           <div class="fw-viewport-stage">
             <div id="viewport" class="fw-viewport"></div>
+            <canvas id="id-overlay-canvas" class="fw-id-overlay"></canvas>
 
             <button id="btn-exit-focus" class="fw-focus-pill hidden">Exit Focus [H]</button>
 
@@ -416,6 +432,8 @@ export function buildWebviewShellHtml(): string {
               <button type="button" class="fw-btn smesh-repr-btn" data-repr="wireframe" title="Wireframe">Wire</button>
               <button type="button" class="fw-btn smesh-repr-btn" data-repr="points" title="Nodes (Points)">Nodes</button>
               <button type="button" id="btn-smesh-shrink" class="fw-btn" title="Toggle SMESH Element Shrink (0.85)">Shrink</button>
+              <button type="button" id="btn-num-nodes" class="fw-btn" title="Show Node Numbering / IDs (1-based) on 3D mesh">#N</button>
+              <button type="button" id="btn-num-elems" class="fw-btn" title="Show Element Numbering / IDs (1-based) on 3D mesh">#E</button>
             </div>
 
             <div id="viewcube" class="fw-viewcube" title="Quick Camera Views">

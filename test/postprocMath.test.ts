@@ -12,6 +12,7 @@ import {
   computeAsmeTensorStressLinearization,
   computeGroupSurfaceIntegral,
   computePercentileRange,
+  computeSmeshQualityReport,
   computeStressInvariantFromBuffer,
   computeSymmetricRange,
 } from '../src/webview/caeHelpers.js';
@@ -291,4 +292,78 @@ test('Exact numerical cross-check: Zero-Python Pure-TS vs Python fem_workbench_c
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('computeSmeshQualityReport: exact metrics for equilateral triangle, unit square & elongated skewed quad', () => {
+  const h = Math.sqrt(3);
+  // Cell 0: equilateral triangle (side = 2, area = sqrt(3), AR = 1, angles = 60, skew = 0)
+  // Cell 1: unit square (side = 1, area = 1, AR = 1, angles = 90, skew = 0)
+  // Cell 2: elongated sheared quad (base 10, height 1, sheared by +4 -> minAngle = 14.04 deg < 20, skew = 0.844 > 0.7)
+  const points = new Float32Array([
+    0, 0, 0, 2, 0, 0, 1, h, 0, // 0..2: tri
+    10, 0, 0, 11, 0, 0, 11, 1, 0, 10, 1, 0, // 3..6: square
+    20, 0, 0, 30, 0, 0, 34, 1, 0, 24, 1, 0, // 7..10: bad quad
+  ]);
+  const polys = new Uint32Array([
+    3, 0, 1, 2,
+    4, 3, 4, 5, 6,
+    4, 7, 8, 9, 10,
+  ]);
+  const q = computeSmeshQualityReport(points, polys);
+  assert.equal(q.cellCount, 3);
+  assert.ok(Math.abs(q.perCell.aspectRatio[0] - 1) < 1e-4);
+  assert.ok(Math.abs(q.perCell.minAngle[0] - 60) < 1e-3);
+  assert.ok(Math.abs(q.perCell.skewness[0]) < 1e-4);
+  assert.ok(Math.abs(q.perCell.area[0] - h) < 1e-4);
+
+  assert.ok(Math.abs(q.perCell.aspectRatio[1] - 1) < 1e-4);
+  assert.ok(Math.abs(q.perCell.minAngle[1] - 90) < 1e-3);
+  assert.ok(Math.abs(q.perCell.skewness[1]) < 1e-4);
+  assert.ok(Math.abs(q.perCell.area[1] - 1) < 1e-4);
+
+  assert.ok(
+    Math.abs(q.perCell.aspectRatio[2] - 10 / Math.sqrt(17)) < 1e-3,
+    `Expected sheared quad AR = 10/sqrt(17), got ${q.perCell.aspectRatio[2]}`
+  );
+  assert.ok(q.perCell.skewness[2] > 0.8, `Expected sheared quad skewness > 0.8, got ${q.perCell.skewness[2]}`);
+  assert.equal(q.aspectRatio.worstCellId, 2);
+  assert.equal(q.skewness.worstCellId, 2);
+  assert.equal(q.minAngle.worstCellId, 2);
+  assert.equal(q.skewness.badCount, 1);
+  assert.equal(q.minAngle.badCount, 1);
+});
+
+test('computeSmeshQualityReport: concave dart quad, degenerate triangle, 3D tilted triangle & micro-scale invariance', () => {
+  // 1. Concave dart quad: p0=(0,0,0), p1=(2,0,0), p2=(0.5,0.5,0), p3=(0,2,0) -> reflex angle ~233.13 deg
+  const dartPts = new Float32Array([0, 0, 0, 2, 0, 0, 0.5, 0.5, 0, 0, 2, 0]);
+  const dartPolys = new Uint32Array([4, 0, 1, 2, 3]);
+  const qDart = computeSmeshQualityReport(dartPts, dartPolys);
+  assert.ok(qDart.maxAngle.max > 230 && qDart.maxAngle.max < 236, `Expected reflex angle ~233.13, got ${qDart.maxAngle.max}`);
+  assert.equal(qDart.perCell.skewness[0], 1);
+  assert.equal(qDart.maxAngle.badCount, 1);
+  assert.equal(qDart.skewness.badCount, 1);
+
+  // 2. Degenerate zero-length edge triangle
+  const degPts = new Float32Array([0, 0, 0, 0, 0, 0, 1, 0, 0]);
+  const degPolys = new Uint32Array([3, 0, 1, 2]);
+  const qDeg = computeSmeshQualityReport(degPts, degPolys);
+  assert.equal(Number.isFinite(qDeg.perCell.aspectRatio[0]), true);
+  assert.equal(qDeg.perCell.minAngle[0], 0);
+  assert.equal(qDeg.perCell.skewness[0], 1);
+  assert.equal(qDeg.area.badCount, 1);
+
+  // 3. 3D tilted equilateral triangle (1,0,0)-(0,1,0)-(0,0,1): side=sqrt(2), area=sqrt(3)/2
+  const tiltPts = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  const tiltPolys = new Uint32Array([3, 0, 1, 2]);
+  const qTilt = computeSmeshQualityReport(tiltPts, tiltPolys);
+  assert.ok(Math.abs(qTilt.perCell.aspectRatio[0] - 1) < 1e-4);
+  assert.ok(Math.abs(qTilt.perCell.minAngle[0] - 60) < 1e-3);
+  assert.ok(Math.abs(qTilt.perCell.area[0] - Math.sqrt(3) / 2) < 1e-4);
+
+  // 4. Micro-scale MEMS square (1e-5 m side, area = 1e-10 m^2) must NOT be flagged as bad area
+  const microPts = new Float32Array([0, 0, 0, 1e-5, 0, 0, 1e-5, 1e-5, 0, 0, 1e-5, 0]);
+  const microPolys = new Uint32Array([4, 0, 1, 2, 3]);
+  const qMicro = computeSmeshQualityReport(microPts, microPolys);
+  assert.equal(qMicro.area.badCount, 0);
+  assert.ok(Math.abs(qMicro.perCell.area[0] - 1e-10) < 1e-15);
 });
