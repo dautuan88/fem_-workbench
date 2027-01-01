@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.17.2] - 2027-01-01
+
+### Fixed
+- **Cross-Platform Abaqus Launcher Basename Parsing (`src/solvers/solverRuntimeAdapter.ts`)**: Split both `/` and `\` separators when extracting launcher filenames in `discoverAbaqusExecutables()` so version ranking (`abaqus` > `abq20xx` > `abq6141`) is 100% consistent across Windows, Linux, and macOS hosts.
+
 ## [0.17.1] - 2027-01-01
 
 ### Added (Abaqus Auto-Discovery & Multi-Version Picker)

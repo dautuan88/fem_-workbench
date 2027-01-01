@@ -284,7 +284,6 @@ export async function discoverAbaqusExecutables(opts?: {
   const platform = opts?.platform ?? process.platform;
   const homeDir = opts?.homeDir ?? os.homedir();
   const envVars = opts?.envVars ?? process.env;
-  const pathApi = platform === 'win32' ? path.win32 : path.posix;
   const seen = new Set<string>();
   const results: AbaqusExecutableCandidate[] = [];
 
@@ -294,7 +293,7 @@ export async function discoverAbaqusExecutables(opts?: {
     const norm = platform === 'win32' ? path.win32.normalize(clean).toLowerCase() : path.posix.normalize(clean);
     if (seen.has(norm)) return;
     seen.add(norm);
-    const name = pathApi.basename(clean);
+    const name = clean.split(/[\\/]/).pop() || clean;
     const rank = parseAbaqusLauncherRank(name);
     const srcTag = source === 'path' ? 'PATH' : source === 'env' ? 'ENV' : 'SIMULIA';
     results.push({
