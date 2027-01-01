@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0] - 2027-01-01
+
+### Added & Improved (SALOME SMESH Module UI/UX Overhaul)
+- **SMESH Object Browser Hierarchy for Groups (`src/webview/index.ts`, `src/webview/styles.css`)**: Organized Physical Groups & Sets into collapsible SMESH entity folders (**`Groups of Elements / Faces`**, **`Groups of Edges / Lines`**, **`Groups of Nodes`**, and **`Metadata / Empty Sets`**) with item counts and live search folder filtering.
+- **SMESH `Mesh Information` Entity Table (`src/webview/charts.ts`, `src/webview/index.ts`)**: Added a dedicated `Mesh Information (SMESH)` accordion displaying **Nodes**, **Surface Faces**, **Volume Elements**, **Bounding Box (`Lx × Ly × Lz`)**, and exact per-element-type counts (`HEXAHEDRON`, `TETRA`, `QUAD`, `TRIANGLE`, etc.).
+- **SMESH `Go to Node #ID` / `Go to Element #ID` + `Focus` Camera (`src/webview/index.ts`)**: Both **`Node Info`** and **`Elem Info`** now include a 1-based ID search bar (`Enter` / `Go`) that immediately illuminates the requested Node or Element in 3D, displays all its coordinates/connectivity/fields, and offers 1-click **`Focus`** to center the camera directly on it (ideal for inspecting Code_Aster `.mess` node/element alarms).
+- **SMESH Quick Display Strip on 3D Viewport (`src/webview/charts.ts`, `src/webview/styles.css`, `src/webview/index.ts`)**: Added a compact top-left 1-click viewport strip (**`Shading`**, **`Edges`**, **`Wire`**, **`Nodes`**, **`Shrink`**) bidirectionally synchronized with sidebar controls and `[W]` shortcut.
+
 ## [0.9.0] - 2027-01-01
 
 ### Added & Improved (Salome-Style 3D Glowing Node/Element Info, Node-to-Node Measure & 2D Orthographic Projection)

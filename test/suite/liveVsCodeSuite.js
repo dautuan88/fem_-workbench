@@ -738,7 +738,7 @@ exports.run = async () => {
     `Expected Salome Node Info card with Node #, XYZ:, VM= and Copy button, got: ${JSON.stringify(probeCard)}`
   );
 
-  // v0.9.0 Salome Element Info + 3D highlight
+  // v0.9.0 Salome Element Info + 3D highlight + v0.10.0 SMESH Go-to-ID, Mesh Info Table, Object Browser & Quick Strip
   await vtuCdp.evalJs(`document.getElementById('btn-elem-info')?.click()`);
   await cdpClickPoint(wbCdp, vtuBox.cx, vtuBox.cy);
   const elemCard = await vtuCdp.evalJs(`({ hidden: document.getElementById('probe-card').classList.contains('hidden'), text: document.getElementById('probe-card').textContent, hasCopy: Boolean(document.getElementById('btn-probe-copy')) })`);
@@ -747,7 +747,51 @@ exports.run = async () => {
     elemCard.text.includes('Element #') && elemCard.text.includes('Nodes: [') && elemCard.text.includes('Center:') && elemCard.text.includes('Area:'),
     `Expected Salome Element Info card with Element #, Nodes, Center, Area, got: ${JSON.stringify(elemCard)}`
   );
-  await vtuCdp.evalJs(`document.getElementById('btn-elem-info')?.click()`);
+  // v0.10.0 SMESH Go-to-Element ID #10 + Go-to-Node ID #5 + Focus + Mesh Info Table (incl. Box) + Quick Strip bidirectional shrink sync
+  const smeshRes = await vtuCdp.evalJs(`(() => {
+    const inp = document.getElementById('inp-goto-id');
+    const go = document.getElementById('btn-goto-id');
+    if (inp && go) { inp.value = '10'; go.click(); }
+    const elem10Text = document.getElementById('probe-card')?.textContent || '';
+    document.getElementById('btn-probe')?.click();
+    const inpN = document.getElementById('inp-goto-id');
+    const goN = document.getElementById('btn-goto-id');
+    if (inpN && goN) { inpN.value = '5'; goN.click(); }
+    const node5Text = document.getElementById('probe-card')?.textContent || '';
+    const focusBtn = document.getElementById('btn-focus-picked');
+    const hasFocusBtn = Boolean(focusBtn);
+    focusBtn?.click();
+    document.getElementById('btn-proj-mode')?.click();
+    focusBtn?.click();
+    document.getElementById('btn-proj-mode')?.click();
+    document.getElementById('btn-probe')?.click();
+    const infoTableText = document.getElementById('smesh-info-table')?.textContent || '';
+    const folderCount = document.querySelectorAll('.fw-smesh-group-folder').length;
+    const wireBtn = document.querySelector('.smesh-repr-btn[data-repr="wireframe"]');
+    wireBtn?.click();
+    const wireActive = Boolean(wireBtn?.classList.contains('active'));
+    document.querySelector('.smesh-repr-btn[data-repr="surfaceEdges"]')?.click();
+    const rngShrink = document.getElementById('rng-shrink');
+    const btnShrink = document.getElementById('btn-smesh-shrink');
+    if (rngShrink) { rngShrink.value = '0.85'; rngShrink.dispatchEvent(new Event('input')); }
+    const shrinkSyncedOn = Boolean(btnShrink?.classList.contains('active'));
+    if (rngShrink) { rngShrink.value = '1'; rngShrink.dispatchEvent(new Event('input')); }
+    const shrinkSyncedOff = !btnShrink?.classList.contains('active');
+    return { elem10Text, node5Text, hasFocusBtn, infoTableText, folderCount, wireActive, shrinkSyncedOn, shrinkSyncedOff };
+  })()`);
+  assert.ok(
+    smeshRes.elem10Text.includes('Element #10') &&
+      smeshRes.node5Text.includes('Node #5') &&
+      smeshRes.hasFocusBtn &&
+      smeshRes.infoTableText.includes('Nodes') &&
+      smeshRes.infoTableText.includes('Volume Elements') &&
+      smeshRes.infoTableText.includes('Box (Lx×Ly×Lz)') &&
+      smeshRes.folderCount >= 1 &&
+      smeshRes.wireActive &&
+      smeshRes.shrinkSyncedOn &&
+      smeshRes.shrinkSyncedOff,
+    `Unexpected v0.10.0 SMESH UI results: ${JSON.stringify(smeshRes)}`
+  );
 
   // v0.9.0 Salome 2D Orthographic vs 3D Perspective projection toggle on +Z axis view
   await vtuCdp.evalJs(`document.querySelector('.cam-preset[data-view="z"]')?.click()`);

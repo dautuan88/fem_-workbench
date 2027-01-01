@@ -593,7 +593,8 @@ body,
 
 .fw-root.focus-hud .fw-topbar,
 .fw-root.focus-hud .fw-sidebar,
-.fw-root.focus-hud .fw-resizer {
+.fw-root.focus-hud .fw-resizer,
+.fw-root.focus-hud .fw-smesh-strip {
   display: none !important;
 }
 
@@ -639,6 +640,85 @@ body,
 
 .fw-viewcube-iso {
   grid-column: span 3;
+}
+
+.fw-smesh-strip {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  z-index: 19;
+  background: var(--fw-panel);
+  border: 1px solid var(--fw-border);
+  border-radius: 8px;
+  padding: 4px;
+  display: flex;
+  gap: 3px;
+  backdrop-filter: blur(8px);
+}
+
+.fw-smesh-strip .fw-btn {
+  padding: 3px 7px;
+  font-size: 10px;
+}
+
+.fw-smesh-info-table {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.fw-smesh-info-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fw-smesh-info-table td {
+  padding: 2px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.fw-smesh-info-table td:last-child {
+  text-align: right;
+  font-weight: 600;
+}
+
+.fw-smesh-group-folder {
+  width: 100%;
+  margin-top: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 6px;
+  padding: 3px 5px;
+  background: rgba(15, 23, 42, 0.22);
+}
+
+.fw-smesh-group-folder summary {
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.9;
+  user-select: none;
+  padding: 1px 2px;
+}
+
+.fw-smesh-group-folder-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.fw-goto-bar {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.fw-goto-bar input {
+  width: 78px;
+  padding: 2px 5px;
+  font-size: 11px;
 }
 
 .fw-probe-card {

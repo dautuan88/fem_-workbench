@@ -159,9 +159,16 @@ export function buildWebviewShellHtml(): string {
               </div>
             </div>
 
+            <details id="acc-smesh-info" class="fw-accordion" data-cat="model" open>
+              <summary>Mesh Information (SMESH)</summary>
+              <div class="fw-accordion-body">
+                <div id="smesh-info-table" class="fw-smesh-info-table"></div>
+              </div>
+            </details>
+
             <div id="groups-section" class="fw-section" data-cat="model" style="display:none">
               <div class="fw-groups-header">
-                <div class="fw-section-title">Physical Groups &amp; Sets</div>
+                <div class="fw-section-title">SMESH Groups &amp; Sets</div>
                 <div class="fw-actions" style="gap:4px">
                   <span id="lbl-groups-summary" class="fw-status-badge">All</span>
                   <button id="btn-groups-clear" class="fw-btn hidden" title="Clear selected groups and show full mesh">Clear</button>
@@ -402,6 +409,14 @@ export function buildWebviewShellHtml(): string {
             <div id="viewport" class="fw-viewport"></div>
 
             <button id="btn-exit-focus" class="fw-focus-pill hidden">Exit Focus [H]</button>
+
+            <div id="smesh-strip" class="fw-smesh-strip" title="SMESH Quick Display Mode">
+              <button type="button" class="fw-btn smesh-repr-btn" data-repr="surface" title="Shading (Surface)">Shading</button>
+              <button type="button" class="fw-btn smesh-repr-btn active" data-repr="surfaceEdges" title="Shading + Mesh Edges">Edges</button>
+              <button type="button" class="fw-btn smesh-repr-btn" data-repr="wireframe" title="Wireframe">Wire</button>
+              <button type="button" class="fw-btn smesh-repr-btn" data-repr="points" title="Nodes (Points)">Nodes</button>
+              <button type="button" id="btn-smesh-shrink" class="fw-btn" title="Toggle SMESH Element Shrink (0.85)">Shrink</button>
+            </div>
 
             <div id="viewcube" class="fw-viewcube" title="Quick Camera Views">
               <button type="button" class="fw-btn cam-preset fw-viewcube-iso" data-view="iso">Iso [6]</button>

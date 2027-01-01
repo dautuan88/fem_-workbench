@@ -1161,6 +1161,7 @@ class FemWebviewApp {
         btnMeasure.classList.remove('active');
         this.probeElemActor.setVisibility(false);
         this.clearMeasureVisuals();
+        this.showGotoInfoCard('node');
       } else {
         this.elProbeCard.classList.add('hidden');
         this.clearInfoHighlights();
@@ -1180,6 +1181,7 @@ class FemWebviewApp {
         btnMeasure.classList.remove('active');
         this.probeNodeActor.setVisibility(false);
         this.clearMeasureVisuals();
+        this.showGotoInfoCard('element');
       } else {
         this.elProbeCard.classList.add('hidden');
         this.clearInfoHighlights();
@@ -1361,6 +1363,7 @@ class FemWebviewApp {
     this.elShrinkRange.addEventListener('input', () => {
       this.shrinkFactor = parseFloat(this.elShrinkRange.value) || 1.0;
       this.elShrinkLabel.textContent = this.shrinkFactor.toFixed(2);
+      document.getElementById('btn-smesh-shrink')?.classList.toggle('active', this.shrinkFactor < 0.99);
       this.applyActiveStep(false);
     });
 
@@ -1411,10 +1414,37 @@ class FemWebviewApp {
     });
 
     const viewcubeEl = document.getElementById('viewcube');
+    const smeshStripEl = document.getElementById('smesh-strip');
     for (const evtName of ['pointerdown', 'mousedown']) {
       viewcubeEl?.addEventListener(evtName, (ev) => ev.stopPropagation());
+      smeshStripEl?.addEventListener(evtName, (ev) => ev.stopPropagation());
       this.elBtnExitFocus.addEventListener(evtName, (ev) => ev.stopPropagation());
     }
+
+    document.querySelectorAll('.smesh-repr-btn').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const mode = (btn as HTMLElement).dataset.repr as typeof this.representationMode;
+        if (!mode) return;
+        this.representationMode = mode;
+        const sel = document.getElementById('sel-repr') as HTMLSelectElement | null;
+        if (sel) sel.value = mode;
+        this.applyRepresentation();
+        this.persistViewerPrefs();
+      });
+    });
+
+    const btnSmeshShrink = document.getElementById('btn-smesh-shrink');
+    btnSmeshShrink?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.shrinkFactor = this.shrinkFactor < 0.99 ? 1.0 : 0.85;
+      const rng = document.getElementById('rng-shrink') as HTMLInputElement | null;
+      const lbl = document.getElementById('lbl-shrink');
+      if (rng) rng.value = String(this.shrinkFactor);
+      if (lbl) lbl.textContent = this.shrinkFactor.toFixed(2);
+      btnSmeshShrink.classList.toggle('active', this.shrinkFactor < 0.99);
+      this.applyActiveStep(false);
+    });
 
     document.querySelectorAll('.cam-preset').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
@@ -2597,6 +2627,7 @@ class FemWebviewApp {
         if (!hasExplicitIndices && !hasScalarMatch) {
           const badge = document.createElement('span');
           badge.className = 'fw-chip info';
+          badge.dataset.searchText = label.toLowerCase();
           badge.textContent = label;
           badge.title = 'Empty or unmapped metadata set';
           infoBadges.push(badge);
@@ -2648,9 +2679,24 @@ class FemWebviewApp {
         else elemChips.push(chip);
       }
 
-      for (const el of [...elemChips, ...lineChips, ...nodeChips, ...infoBadges]) {
-        this.elGroupChips.appendChild(el);
-      }
+      const appendGroupFolder = (title: string, chips: HTMLElement[], defaultOpen = true) => {
+        if (chips.length === 0) return;
+        const det = document.createElement('details');
+        det.className = 'fw-smesh-group-folder';
+        det.open = defaultOpen;
+        const sum = document.createElement('summary');
+        sum.textContent = `${title} (${chips.length})`;
+        const body = document.createElement('div');
+        body.className = 'fw-smesh-group-folder-body';
+        for (const c of chips) body.appendChild(c);
+        det.appendChild(sum);
+        det.appendChild(body);
+        this.elGroupChips.appendChild(det);
+      };
+      appendGroupFolder('Groups of Elements / Faces', elemChips, true);
+      appendGroupFolder('Groups of Edges / Lines', lineChips, true);
+      appendGroupFolder('Groups of Nodes', nodeChips, true);
+      appendGroupFolder('Metadata / Empty Sets', infoBadges, false);
       this.elGroupNodeOptRow.style.display = hasNodeGroups ? '' : 'none';
       this.elGroupFilter.classList.toggle('hidden', h.groups.length <= 8);
       this.syncGroupChipsUi();
@@ -2958,9 +3004,15 @@ class FemWebviewApp {
 
   private filterGroupChipsDom(): void {
     const q = this.groupFilterText;
-    this.elGroupChips.querySelectorAll<HTMLElement>('.fw-chip[data-group-key]').forEach((el) => {
+    this.elGroupChips.querySelectorAll<HTMLElement>('.fw-chip[data-search-text]').forEach((el) => {
       const txt = el.dataset.searchText ?? '';
       el.style.display = !q || txt.includes(q) ? '' : 'none';
+    });
+    this.elGroupChips.querySelectorAll<HTMLDetailsElement>('.fw-smesh-group-folder').forEach((det) => {
+      const visible = Array.from(det.querySelectorAll<HTMLElement>('.fw-chip')).some(
+        (c) => c.style.display !== 'none'
+      );
+      det.style.display = visible ? '' : 'none';
     });
   }
 
@@ -3404,6 +3456,7 @@ class FemWebviewApp {
         : null;
 
     this.polyData.modified();
+    this.updateSmeshInfoTable(ts);
     this.updateUndeformedGhostGeometry(activePayload, ts, polys);
     this.outlineFilter.update();
     this.applyRepresentation();
@@ -3866,6 +3919,9 @@ class FemWebviewApp {
       prop.setEdgeVisibility(false);
     }
     prop.setOpacity(this.opacity);
+    document.querySelectorAll<HTMLElement>('.smesh-repr-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.repr === this.representationMode);
+    });
     this.renderViewport();
   }
 
@@ -4341,6 +4397,165 @@ class FemWebviewApp {
     }
   }
 
+  private updateSmeshInfoTable(ts: FwbTimestepMeta | undefined): void {
+    const host = document.getElementById('smesh-info-table');
+    if (!host) return;
+    if (!ts) {
+      host.innerHTML = '';
+      return;
+    }
+    const rows: Array<[string, string]> = [
+      ['Nodes', ts.numPoints.toLocaleString()],
+      ['Surface Faces', ts.numSurfaceCells.toLocaleString()],
+      ['Volume Elements', ts.numVolumeCells.toLocaleString()],
+    ];
+    const b = this.polyData.getBounds();
+    if (Array.isArray(b) && b.length === 6 && b.every((v) => Number.isFinite(v)) && b[1] >= b[0]) {
+      rows.push([
+        'Box (Lx×Ly×Lz)',
+        `${formatNum(b[1] - b[0])} × ${formatNum(b[3] - b[2])} × ${formatNum(b[5] - b[4])}`,
+      ]);
+    }
+    const summary = ts.cellTypesSummary ?? {};
+    for (const [rawType, count] of Object.entries(summary)) {
+      if (!count) continue;
+      const cleanType = rawType.replace(/^VTK_/i, '');
+      rows.push([cleanType, Number(count).toLocaleString()]);
+    }
+    host.innerHTML = `<table>${rows
+      .map(([k, v]) => `<tr><td>${this.escapeHtml(k)}</td><td>${this.escapeHtml(v)}</td></tr>`)
+      .join('')}</table>`;
+  }
+
+  private renderGotoBarHtml(mode: 'node' | 'element', currentId1Based?: number, hasFocus = false): string {
+    const label = mode === 'node' ? 'Node' : 'Elem';
+    const valAttr = currentId1Based && currentId1Based > 0 ? ` value="${currentId1Based}"` : '';
+    const focusBtn = hasFocus
+      ? `<button id="btn-focus-picked" class="fw-btn" style="padding:1px 6px;font-size:10px" title="Center camera on selected ${label}">Focus</button>`
+      : '';
+    return `
+      <div class="fw-goto-bar">
+        <span style="font-size:10px;opacity:0.8">${label} ID:</span>
+        <input id="inp-goto-id" class="fw-input" type="number" min="1" step="1" placeholder="1-based"${valAttr} />
+        <button id="btn-goto-id" class="fw-btn" style="padding:1px 6px;font-size:10px">Go</button>
+        ${focusBtn}
+      </div>
+    `;
+  }
+
+  private bindGotoBar(mode: 'node' | 'element', focusPos?: [number, number, number]): void {
+    const inp = document.getElementById('inp-goto-id') as HTMLInputElement | null;
+    const btnGo = document.getElementById('btn-goto-id');
+    const btnFocus = document.getElementById('btn-focus-picked');
+    const runGoto = () => {
+      const raw = parseInt(inp?.value ?? '', 10);
+      if (!Number.isFinite(raw) || raw < 1) return;
+      if (mode === 'node') this.inspectNodeById(raw - 1);
+      else this.inspectElementById(raw - 1);
+    };
+    inp?.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    inp?.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        runGoto();
+      }
+    });
+    btnGo?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      runGoto();
+    });
+    btnFocus?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (focusPos) this.focusCameraOnPoint(focusPos);
+    });
+  }
+
+  private focusCameraOnPoint(xyz: [number, number, number]): void {
+    if (!this.grw || this.webglFailed) return;
+    const renderer = this.grw.getRenderer();
+    const cam = renderer.getActiveCamera();
+    const pos = cam.getPosition();
+    const fp = cam.getFocalPoint();
+    const dx = pos[0] - fp[0];
+    const dy = pos[1] - fp[1];
+    const dz = pos[2] - fp[2];
+    const dist = Math.hypot(dx, dy, dz);
+    const halfAngleRad = ((cam.getViewAngle() || 30) * Math.PI) / 360;
+    const tanHalf = Math.max(1e-6, Math.tan(halfAngleRad));
+    const effectiveDist = cam.getParallelProjection() ? cam.getParallelScale() / tanHalf : dist;
+    const targetDist = Math.max(this.getMarkerSphereRadius() * 14, effectiveDist * 0.45);
+    const scale = dist > 1e-12 ? targetDist / dist : 1;
+    cam.setFocalPoint(xyz[0], xyz[1], xyz[2]);
+    cam.setPosition(xyz[0] + dx * scale, xyz[1] + dy * scale, xyz[2] + dz * scale);
+    if (cam.getParallelProjection()) {
+      cam.setParallelScale(Math.max(1e-9, targetDist * tanHalf));
+    }
+    renderer.resetCameraClippingRange();
+    this.syncCompareCameraFromPrimary();
+    this.renderViewport();
+  }
+
+  private showGotoInfoCard(mode: 'node' | 'element'): void {
+    const stepCtx = this.getCurrentStepTs();
+    const maxCount = stepCtx ? (mode === 'node' ? stepCtx.ts.numPoints : stepCtx.ts.numSurfaceCells) : 0;
+    const hint =
+      mode === 'node'
+        ? `Click a Node on mesh or enter Node ID (1..${maxCount})`
+        : `Click an Element on mesh or enter Elem ID (1..${maxCount})`;
+    this.elProbeCard.classList.remove('hidden');
+    this.elProbeCard.innerHTML = `${this.renderGotoBarHtml(mode)}<div style="font-size:10px;opacity:0.8">${hint}</div>`;
+    this.bindGotoBar(mode);
+  }
+
+  private inspectNodeById(nodeId0: number): void {
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return;
+    const nPts = stepCtx.ts.numPoints;
+    if (nodeId0 < 0 || nodeId0 >= nPts) {
+      this.elProbeCard.classList.remove('hidden');
+      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('node', nodeId0 + 1)}<div style="color:#f87171;font-size:10px">Node #${nodeId0 + 1} out of range (1..${nPts})</div>`;
+      this.bindGotoBar('node');
+      return;
+    }
+    // Always index exact source nodal coordinates (with warp applied) so Shrink unshared vertices never shift IDs
+    const pts = this.computeWarpedPoints(stepCtx.payload, stepCtx.ts);
+    const pos: [number, number, number] = [pts[nodeId0 * 3], pts[nodeId0 * 3 + 1], pts[nodeId0 * 3 + 2]];
+    this.showProbeResult(nodeId0, pos, -1);
+  }
+
+  private inspectElementById(cellId0: number): void {
+    const isTransformedMesh =
+      this.sliceMode === 'clip' || this.sliceMode === 'slice' || this.shrinkFactor < 0.9999;
+    if (isTransformedMesh) {
+      this.elProbeCard.classList.remove('hidden');
+      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('element', cellId0 + 1)}<div style="color:#f59e0b;font-size:10px">Disable Clip/Slice/Shrink to look up original Element #${cellId0 + 1}.</div>`;
+      this.bindGotoBar('element');
+      return;
+    }
+    const mappedPd = this.mapper.getInputData() as vtkPolyData | undefined;
+    const mappedPts = (mappedPd?.getPoints()?.getData() as Float32Array | undefined) ?? this.activeRenderPoints;
+    const mappedPolys =
+      ((mappedPd?.getPolys()?.getData() as Uint32Array | undefined)?.length ?? 0) > 0
+        ? (mappedPd!.getPolys().getData() as Uint32Array)
+        : this.activeRenderPolys;
+
+    let renderCellId = cellId0;
+    if (this.activeCellToSourceCell) {
+      renderCellId = this.activeCellToSourceCell.indexOf(cellId0);
+    }
+    const verts = renderCellId >= 0 ? this.getCellVertices(mappedPolys, renderCellId) : [];
+    if (verts.length < 3) {
+      const stepCtx = this.getCurrentStepTs();
+      const maxCells = stepCtx?.ts.numSurfaceCells ?? 0;
+      this.elProbeCard.classList.remove('hidden');
+      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('element', cellId0 + 1)}<div style="color:#f87171;font-size:10px">Element #${cellId0 + 1} not visible or out of range (1..${maxCells})</div>`;
+      this.bindGotoBar('element');
+      return;
+    }
+    this.showElementInfoResult(cellId0, renderCellId, mappedPts, mappedPolys, false);
+  }
+
   private clearMeasureVisuals(): void {
     this.measurePts = [];
     this.measureActor.setVisibility(false);
@@ -4580,6 +4795,7 @@ class FemWebviewApp {
 
     this.elProbeCard.classList.remove('hidden');
     this.elProbeCard.innerHTML = `
+      ${this.renderGotoBarHtml('element', cellId + 1, true)}
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
         <span><strong>Element #${cellId + 1}</strong> (0-idx ${cellId}) · <span>${topoLabel}</span></span>
         <button id="btn-probe-copy" class="fw-btn" style="padding:1px 6px;font-size:10px">Copy</button>
@@ -4589,6 +4805,7 @@ class FemWebviewApp {
       ${groupsHtml}
       <table>${rows.join('') || '<tr><td colspan="2">No cell/ELGA fields on this element</td></tr>'}</table>
     `;
+    this.bindGotoBar('element', [cx, cy, cz]);
     const copyText = plainLines.join('\n');
     document.getElementById('btn-probe-copy')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -4683,6 +4900,7 @@ class FemWebviewApp {
 
     this.elProbeCard.classList.remove('hidden');
     this.elProbeCard.innerHTML = `
+      ${this.renderGotoBarHtml('node', pointId + 1, pos.length >= 3)}
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
         <span><strong>Node #${pointId + 1}</strong> (0-idx ${pointId})${cellBadge}</span>
         <button id="btn-probe-copy" class="fw-btn" style="padding:1px 6px;font-size:10px">Copy</button>
@@ -4692,6 +4910,7 @@ class FemWebviewApp {
       ${nodeGroupsHtml}
       <table>${rows.join('') || '<tr><td colspan="2">No fields at picked node</td></tr>'}</table>
     `;
+    this.bindGotoBar('node', pos.length >= 3 ? [pos[0], pos[1], pos[2]] : undefined);
     const copyText = plainLines.join('\n');
     document.getElementById('btn-probe-copy')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
