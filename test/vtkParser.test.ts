@@ -27,6 +27,7 @@ import { buildProprietaryOfflineError } from '../src/parsers/proprietaryHandler.
 import { buildStandaloneOdbToVtuScript } from '../src/solvers/odbToVtuTemplate.js';
 import {
   buildMultiCaseSummaryCsv,
+  summarizeNormalizedCase,
   summarizeParsedDatasetForCase,
 } from '../src/solvers/multiCaseSummary.js';
 import {
@@ -82,6 +83,7 @@ import {
   extractTopKTuples,
   getCustomColormapPreset,
   getDiagnosticGuide,
+  getTotalMeshNodeCount,
   isGmshDatasetHeader,
   isInternalMetadataField,
   mapPolyDataCellToPolyIndex,
@@ -3193,4 +3195,80 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   assert.equal(isImageMatchingSolver('salome_meca:2024', 'code_aster'), false);
   assert.equal(isImageMatchingSolver('salome_meca:2024', 'salome'), false);
   assert.ok(!/salome[_ -]meca/i.test(guideMd), 'Setup guide must not reference removed Salome-Meca .sif workflow');
+
+  // 9. v0.16.0 REX: True total mesh node count (before surface compaction) across UI helper, CSV summary & PVTU merge
+  assert.equal(getTotalMeshNodeCount({ numPoints: 290, metadata: { uncompactedNumPoints: 425 } }), 425);
+  assert.equal(getTotalMeshNodeCount({ numPoints: 24, metadata: {} }), 24);
+  assert.equal(getTotalMeshNodeCount({ numPoints: 24, metadata: { uncompactedNumPoints: 10 } }), 24);
+
+  const vtuPath = path.resolve(process.cwd(), 'examples', 'cantilever_beam.vtu');
+  const vtuXml = fs.readFileSync(vtuPath, 'utf8');
+  const rawPtsMatch = /NumberOfPoints="(\d+)"/.exec(vtuXml);
+  const rawCellsMatch = /NumberOfCells="(\d+)"/.exec(vtuXml);
+  assert.ok(rawPtsMatch && rawCellsMatch, 'Expected NumberOfPoints & NumberOfCells in cantilever_beam.vtu');
+  const groundTruthPts = Number(rawPtsMatch[1]);
+  const groundTruthCells = Number(rawCellsMatch[1]);
+  assert.equal(groundTruthPts, 425);
+  assert.equal(groundTruthCells, 256);
+  const parsedBeam = parseVtkFileBuffer(Buffer.from(vtuXml, 'utf8'), vtuPath);
+  const beamTs = parsedBeam.timesteps[0];
+  assert.equal(Math.floor(beamTs.points.length / 3), 290, 'Surface skin should compact to 290 exterior nodes');
+  assert.equal(
+    getTotalMeshNodeCount({ numPoints: Math.floor(beamTs.points.length / 3), metadata: beamTs.metadata }),
+    groundTruthPts,
+    'getTotalMeshNodeCount must recover exact 425 raw nodes'
+  );
+  const beamCaseSummary = summarizeParsedDatasetForCase('cantilever_beam.vtu', parsedBeam);
+  assert.equal(beamCaseSummary.points, groundTruthPts, 'Multi-case summary must report true total 425 nodes');
+  assert.equal(beamCaseSummary.volumeCells, groundTruthCells);
+
+  // Also verify live VS Code command path: encodeFwb1 -> decodeFwbAny -> summarizeNormalizedCase
+  const beamFwb = encodeFwb1(parsedBeam);
+  const beamDecoded = await decodeFwbAny(beamFwb);
+  const beamDecodedTs = beamDecoded.header.timesteps[0];
+  assert.equal(beamDecodedTs.numPoints, 290);
+  const beamFwbSummary = summarizeNormalizedCase('cantilever_beam.vtu', beamDecoded.header.format, 1, {
+    numPoints: beamDecodedTs.numPoints,
+    numSurfaceCells: beamDecodedTs.numSurfaceCells,
+    numVolumeCells: beamDecodedTs.numVolumeCells,
+    metadata: beamDecodedTs.metadata,
+    fields: beamDecodedTs.fields.map((f) => ({
+      name: f.name,
+      numComponents: f.numComponents,
+      componentNames: f.componentNames,
+      data: beamDecoded.sliceFloat32(f.buffer),
+    })),
+  });
+  assert.equal(beamFwbSummary.points, groundTruthPts, 'Decoded FWB1 multi-case summary must report true total 425 nodes');
+
+  // PVTU multi-piece merge must sum uncompactedNumPoints across all pieces (not keep piece 0 only)
+  const mergedPvtuTs = mergeParsedTimesteps([
+    {
+      index: 0,
+      timeValue: 0,
+      label: 'Step 0',
+      points: new Float32Array(30),
+      polys: new Uint32Array(0),
+      lines: new Uint32Array(0),
+      numVolumeCells: 8,
+      numSurfaceCells: 6,
+      cellTypesSummary: { VTK_HEXAHEDRON: 8 },
+      fields: [],
+      metadata: { uncompactedNumPoints: 27 },
+    },
+    {
+      index: 0,
+      timeValue: 0,
+      label: 'Step 0',
+      points: new Float32Array(30),
+      polys: new Uint32Array(0),
+      lines: new Uint32Array(0),
+      numVolumeCells: 8,
+      numSurfaceCells: 6,
+      cellTypesSummary: { VTK_HEXAHEDRON: 8 },
+      fields: [],
+      metadata: { uncompactedNumPoints: 27 },
+    },
+  ]);
+  assert.equal(mergedPvtuTs.metadata?.uncompactedNumPoints, 54);
 });

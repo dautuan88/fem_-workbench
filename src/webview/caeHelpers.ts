@@ -802,6 +802,21 @@ export function isInternalMetadataField(fieldName: string): boolean {
 }
 
 /**
+ * Return the true total node count of a FEM mesh timestep before exterior-surface compaction.
+ * Falls back to `ts.numPoints` when no interior/unused nodes were compacted out.
+ */
+export function getTotalMeshNodeCount(ts: {
+  numPoints: number;
+  metadata?: Record<string, unknown>;
+}): number {
+  const raw = ts.metadata?.uncompactedNumPoints;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > ts.numPoints) {
+    return Math.trunc(raw);
+  }
+  return ts.numPoints;
+}
+
+/**
  * Pick the default field when opening a FEM file:
  * - Simulation result files: prioritize Von Mises / Stress / Displacement / any physical field.
  * - Pure mesh files (only quality/group/family/material metadata or zero fields): '__solid__' (Solid Geometry / No Field).

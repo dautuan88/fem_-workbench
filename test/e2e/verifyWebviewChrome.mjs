@@ -713,10 +713,28 @@ async function main() {
           field: document.getElementById('sel-field')?.value,
           repr: document.getElementById('sel-repr')?.value,
           cmap: document.getElementById('sel-cmap')?.value,
+          stats: document.getElementById('lbl-stats')?.textContent || '',
+          smeshRows: Array.from(document.querySelectorAll('#smesh-info-table tr')).map((tr) =>
+            Array.from(tr.querySelectorAll('td')).map((td) => td.textContent?.trim() || '')
+          ),
         })`);
         assert.equal(vtuDefaults.repr, 'surfaceEdges', `VTU must default to surfaceEdges, got ${vtuDefaults.repr}`);
         assert.equal(vtuDefaults.cmap, 'Blue to Red Rainbow', `VTU must default to Blue to Red Rainbow, got ${vtuDefaults.cmap}`);
         assert.notEqual(vtuDefaults.field, '__solid__', 'VTU result must auto-select physical result field');
+
+        // Ground-Truth Fidelity Audit (Gate #11): compare displayed Nodes against raw cantilever_beam.vtu XML header
+        const rawVtuXml = fs.readFileSync(path.join(process.cwd(), 'examples', 'cantilever_beam.vtu'), 'utf8');
+        const rawPts = Number(/NumberOfPoints="(\d+)"/.exec(rawVtuXml)?.[1] ?? 0);
+        const rawCells = Number(/NumberOfCells="(\d+)"/.exec(rawVtuXml)?.[1] ?? 0);
+        assert.equal(rawPts, 425, 'Ground truth cantilever_beam.vtu must have 425 nodes');
+        assert.ok(
+          vtuDefaults.stats.startsWith(`${rawPts.toLocaleString()} pts`),
+          `Topbar must display true total nodes (${rawPts}), got: ${vtuDefaults.stats}`
+        );
+        const smeshMap = Object.fromEntries(vtuDefaults.smeshRows);
+        assert.equal(smeshMap['Nodes'], rawPts.toLocaleString(), `SMESH Nodes must equal raw ground truth ${rawPts}, got ${smeshMap['Nodes']}`);
+        assert.equal(smeshMap['Surface Nodes'], '290', `SMESH Surface Nodes must report 290 exterior skin nodes, got ${smeshMap['Surface Nodes']}`);
+        assert.equal(smeshMap['Volume Elements'], rawCells.toLocaleString(), `SMESH Volume Elements must equal ${rawCells}, got ${smeshMap['Volume Elements']}`);
 
         // REX lock: verify Surface+Edges actually renders visible mesh edges (pixel diff vs Surface mode)
         await cdp.evalJs(`(() => {
@@ -1187,11 +1205,17 @@ async function main() {
     const bigRect = await cdp.evalJs(`(async () => {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const r = document.querySelector('#viewport canvas').getBoundingClientRect();
-      return { left: r.left, top: r.top, width: r.width, height: r.height, stats: document.getElementById('lbl-stats')?.textContent || '' };
+      const smeshRows = Array.from(document.querySelectorAll('#smesh-info-table tr')).map((tr) =>
+        Array.from(tr.querySelectorAll('td')).map((td) => td.textContent?.trim() || '')
+      );
+      return { left: r.left, top: r.top, width: r.width, height: r.height, stats: document.getElementById('lbl-stats')?.textContent || '', smeshRows };
     })()`);
     const normStats = bigRect.stats.replace(/[\s,\u00a0\u202f]/g, '');
     assert.ok(normStats.includes('135000vol'), `Expected 135000 vol in stats, got: ${bigRect.stats}`);
-    assert.ok(normStats.includes('15902pts'), `Expected compacted 15902 surface pts in stats, got: ${bigRect.stats}`);
+    assert.ok(normStats.includes('143106pts'), `Expected true total 143106 pts in stats, got: ${bigRect.stats}`);
+    const bigSmesh = Object.fromEntries(bigRect.smeshRows);
+    assert.equal((bigSmesh['Nodes'] || '').replace(/[\s,\u00a0\u202f]/g, ''), '143106', `Expected 143106 total Nodes in SMESH table, got ${bigSmesh['Nodes']}`);
+    assert.equal((bigSmesh['Surface Nodes'] || '').replace(/[\s,\u00a0\u202f]/g, ''), '15902', `Expected 15902 Surface Nodes in SMESH table, got ${bigSmesh['Surface Nodes']}`);
     const bigShot = await cdp.call('Page.captureScreenshot', { format: 'png' });
     const bigPx = samplePngDistinctColors(bigShot.data, bigRect);
     assert.ok(bigPx.distinctColors >= 8, `135k VTU WebGL render failed: ${JSON.stringify(bigPx)}`);

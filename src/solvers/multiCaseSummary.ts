@@ -1,4 +1,5 @@
 import { ParsedDatasetInput } from '../types/fem.js';
+import { getTotalMeshNodeCount } from '../webview/caeHelpers.js';
 
 export interface MultiCaseSummaryRow {
   caseFile: string;
@@ -27,6 +28,7 @@ export interface NormalizedCaseStep {
   numPoints: number;
   numSurfaceCells: number;
   numVolumeCells: number;
+  metadata?: Record<string, unknown>;
   fields: NormalizedCaseField[];
 }
 
@@ -276,7 +278,7 @@ export function summarizeNormalizedCase(
   return {
     caseFile,
     format,
-    points: finalStep.numPoints,
+    points: getTotalMeshNodeCount(finalStep),
     surfaceCells: finalStep.numSurfaceCells,
     volumeCells: finalStep.numVolumeCells,
     timesteps: timestepsCount,
@@ -313,6 +315,7 @@ export function summarizeParsedDatasetForCase(caseFile: string, ds: ParsedDatase
     numPoints: Math.floor(step.points.length / 3),
     numSurfaceCells: step.numSurfaceCells,
     numVolumeCells: step.numVolumeCells,
+    metadata: step.metadata,
     fields: step.fields.map((f) => ({
       name: f.name,
       numComponents: f.numComponents,

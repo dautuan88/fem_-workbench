@@ -16,8 +16,8 @@ Every release (`patch`, `minor`, or `major`) of **FEM Workbench** MUST follow th
 - Maintain clean-room MIT boundaries (never copy GPL code).
 - Keep pure logic in `vscode`-free testable modules and execute subprocesses with argument arrays (`execFile` / `ShellExecution(cmd, args)`).
 
-## 3. Check — The 10-Gate Verification Standard (After Final Edit)
-Every release candidate MUST pass ALL 10 checks with exit code `0` and zero skipped assertions after the **final code or asset edit**:
+## 3. Check — The 11-Gate Verification Standard (After Final Edit)
+Every release candidate MUST pass ALL 11 checks with exit code `0` and zero skipped assertions after the **final code or asset edit**:
 
 1. `npm run check-types` (Extension Host + Webview strict TypeScript)
 2. `npm run build` (Production esbuild bundle)
@@ -29,6 +29,7 @@ Every release candidate MUST pass ALL 10 checks with exit code `0` and zero skip
 8. `python scripts/verify_capability_matrix.py` (`"ok": true`)
 9. `python scripts/benchmark_large_mesh.py --all` (up to `1,000,000` hexes)
 10. Clean VSIX hygiene scan (`npx @vscode/vsce package` + archive check: zero `._*` AppleDouble, `__pycache__`, `.pyc`, `.venv`, `.pytest_cache`, `node_modules`, stale root `.vsix` deleted)
+11. **Numerical & Topological Ground-Truth Fidelity Audit (Anti-Surface-Compaction Blindspot)**: Never validate UI mesh counters or field statistics only against compacted internal render buffers. Every release MUST cross-check displayed **Total Nodes**, **Surface Nodes**, **Surface Faces**, **Volume Elements**, **Element Type Breakdown**, and **Bounding Box** in real Electron VS Code + Chrome WebGL E2E directly against the raw source file's ground-truth header/topology counts (e.g. `cantilever_beam.vtu` `NumberOfPoints="425"` vs `290` exterior skin nodes, 135k-cell binary VTU `143,106` total nodes vs `15,902` skin nodes, quadratic `TET10` `10` total nodes even before surface subdivision, and Code_Aster `.rmed` total mesh nodes).
 
 Plus **Visual Inspection** of screenshots captured inside real VS Code and **Dual Independent Sign-Off**:
 - `chief-engineer` -> explicit **`APPROVED`**

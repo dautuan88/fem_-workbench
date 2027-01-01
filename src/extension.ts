@@ -569,6 +569,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     numPoints: ts.numPoints,
                     numSurfaceCells: ts.numSurfaceCells,
                     numVolumeCells: ts.numVolumeCells,
+                    metadata: ts.metadata,
                     fields: ts.fields.map((f) => ({
                       name: f.name,
                       numComponents: f.numComponents,

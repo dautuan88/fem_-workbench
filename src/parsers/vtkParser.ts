@@ -2882,12 +2882,22 @@ export function mergeParsedTimesteps(parts: ParsedTimestepInput[]): ParsedTimest
   if (parts.length === 1) return parts[0];
 
   let totalPtsFloats = 0;
+  let totalUncompactedPts = 0;
+  let anyCompacted = false;
   let totalPolys = 0;
   let totalLines = 0;
   let numVolumeCells = 0;
   let numSurfaceCells = 0;
   const summary: Record<string, number> = {};
   for (const p of parts) {
+    const pieceSurfPts = Math.floor(p.points.length / 3);
+    const pieceRawPts = p.metadata?.uncompactedNumPoints;
+    if (typeof pieceRawPts === 'number' && Number.isFinite(pieceRawPts) && pieceRawPts > pieceSurfPts) {
+      totalUncompactedPts += Math.trunc(pieceRawPts);
+      anyCompacted = true;
+    } else {
+      totalUncompactedPts += pieceSurfPts;
+    }
     totalPtsFloats += p.points.length;
     totalPolys += p.polys.length;
     totalLines += p.lines.length;
@@ -2936,6 +2946,13 @@ export function mergeParsedTimesteps(parts: ParsedTimestepInput[]): ParsedTimest
     return { ...refs[0], data };
   });
 
+  const mergedMeta: Record<string, unknown> = { ...(parts[0].metadata ?? {}) };
+  if (anyCompacted) {
+    mergedMeta.uncompactedNumPoints = totalUncompactedPts;
+  } else {
+    delete mergedMeta.uncompactedNumPoints;
+  }
+
   return {
     ...parts[0],
     points,
@@ -2945,6 +2962,7 @@ export function mergeParsedTimesteps(parts: ParsedTimestepInput[]): ParsedTimest
     numSurfaceCells,
     cellTypesSummary: summary,
     fields: mergedFields,
+    metadata: mergedMeta,
   };
 }
 

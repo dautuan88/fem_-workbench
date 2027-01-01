@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.16.0] - 2027-01-01
+
+### Fixed (REX: True Total Mesh Node Count & Ground-Truth Fidelity Audit)
+- **True Total Node Count Display (`src/webview/caeHelpers.ts`, `src/webview/index.ts`, `src/solvers/multiCaseSummary.ts`, `src/parsers/vtkParser.ts`)**:
+  - Fixed a mesh-counting bug where exterior-surface compaction caused the viewer topbar (`#lbl-stats`), **Mesh Information (SMESH)** table, **Technical Report CSV**, and **Multi-Case Parametric Summary CSV** to report only exterior surface nodes (`ts.numPoints`, e.g. `290` on `cantilever_beam.vtu`) instead of the model's true total node count (`425` including interior volume nodes).
+  - Added `getTotalMeshNodeCount()` reading `ts.metadata.uncompactedNumPoints` (already preserved by all 8 Zero-Python TS parsers and the Python backend), updated **Mesh Information (SMESH)** to display both **`Nodes`** (true full-mesh node count) and **`Surface Nodes`** (when interior nodes are compacted out), and fixed `mergeParsedTimesteps()` (multi-piece `.pvtu`) to sum `uncompactedNumPoints` across all pieces instead of keeping only piece 0.
+- **Upgraded Kaizen Audit Standard (`.agents/rules/KAIZEN_RELEASE_LAW.md`, `test/e2e/verifyWebviewChrome.mjs`, `test/suite/liveVsCodeSuite.js`, `test/vtkParser.test.ts`)**:
+  - Added **Gate #11 — Numerical & Topological Ground-Truth Fidelity Audit**: E2E tests now cross-check UI-displayed `Nodes`, `Surface Nodes`, `Surface Faces`, and `Volume Elements` directly against raw source-file ground truth (`cantilever_beam.vtu` `NumberOfPoints="425"`, `TET10` `10` total nodes before & after subdivision).
+
 ## [0.15.1] - 2027-01-01
 
 ### Documentation

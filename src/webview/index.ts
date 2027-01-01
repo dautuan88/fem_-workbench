@@ -66,6 +66,7 @@ import {
   ExtremeTupleRow,
   getCustomColormapPreset,
   getDiagnosticGuide,
+  getTotalMeshNodeCount,
   isGmshDatasetHeader,
   isInternalMetadataField,
   isStressInvariantMode,
@@ -3222,7 +3223,13 @@ class FemWebviewApp {
     this.origNodeIdToIdx.clear();
     this.origCellIdToSrcCell.clear();
 
-    this.elStats.textContent = `${ts.numPoints.toLocaleString()} pts · ${ts.numSurfaceCells.toLocaleString()} surf · ${baseTs.numVolumeCells.toLocaleString()} vol`;
+    const displayNodeCount = isVolumeSlice ? ts.numPoints : getTotalMeshNodeCount(ts);
+    this.elStats.textContent = `${displayNodeCount.toLocaleString()} pts · ${ts.numSurfaceCells.toLocaleString()} surf · ${baseTs.numVolumeCells.toLocaleString()} vol`;
+    this.elStats.title = isVolumeSlice
+      ? `Volumetric slice: ${ts.numPoints.toLocaleString()} slice vertices (${getTotalMeshNodeCount(baseTs).toLocaleString()} total model nodes)`
+      : displayNodeCount > ts.numPoints
+        ? `Total mesh nodes: ${displayNodeCount.toLocaleString()} (${ts.numPoints.toLocaleString()} exterior surface nodes rendered)`
+        : `Total mesh nodes: ${displayNodeCount.toLocaleString()}`;
     this.elTimeSlider.value = String(this.activeStep);
     this.elTimeLabel.textContent = `${baseTs.label} (${this.activeStep + 1}/${this.payload.header.timesteps.length})`;
 
@@ -4250,7 +4257,7 @@ class FemWebviewApp {
       format: hdr.format,
       solverHint: hdr.solverHint,
       timestepLabel: ts.label,
-      numPoints: ts.numPoints,
+      numPoints: getTotalMeshNodeCount(ts),
       numSurfaceCells: ts.numSurfaceCells,
       numVolumeCells: ts.numVolumeCells,
       groupsCount: hdr.groups?.length ?? 0,
@@ -4823,11 +4830,15 @@ class FemWebviewApp {
       host.innerHTML = '';
       return;
     }
-    const rows: Array<[string, string]> = [
-      ['Nodes', ts.numPoints.toLocaleString()],
+    const totalNodes = getTotalMeshNodeCount(ts);
+    const rows: Array<[string, string]> = [['Nodes', totalNodes.toLocaleString()]];
+    if (totalNodes > ts.numPoints) {
+      rows.push(['Surface Nodes', ts.numPoints.toLocaleString()]);
+    }
+    rows.push(
       ['Surface Faces', ts.numSurfaceCells.toLocaleString()],
-      ['Volume Elements', ts.numVolumeCells.toLocaleString()],
-    ];
+      ['Volume Elements', ts.numVolumeCells.toLocaleString()]
+    );
     const b = this.polyData.getBounds();
     if (Array.isArray(b) && b.length === 6 && b.every((v) => Number.isFinite(v)) && b[1] >= b[0]) {
       rows.push([

@@ -1922,9 +1922,9 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     const multiCsvText = fs.readFileSync(multiCsvPath, 'utf8');
     assert.ok(
       multiCsvText.includes('CaseFile,Format,Points,SurfaceCells,VolumeCells,Timesteps,MaxDispMag,MaxVonMises,MaxPrincipal_S1,MinPrincipal_S3,MaxTriaxiality,FieldsCount,Status') &&
-        /cantilever_beam\.vtu,vtu,290,288,256,1,[^,]+,[^,]+,[^,]+,[^,]+,[^,]+,\d+,OK/.test(multiCsvText) &&
+        /cantilever_beam\.vtu,vtu,425,288,256,1,[^,]+,[^,]+,[^,]+,[^,]+,[^,]+,\d+,OK/.test(multiCsvText) &&
         /pressure_vessel\.vtp,vtp,544,512,0,1,.*,OK/.test(multiCsvText) &&
-        (!fs.existsSync(zUtMultiPath) || /cube\.ut,ut,219,216,216,4,[^,]+,[^,]+,[^,]*,[^,]*,[^,]*,\d+,OK/.test(multiCsvText)),
+        (!fs.existsSync(zUtMultiPath) || /cube\.ut,ut,343,216,216,4,[^,]+,[^,]+,[^,]*,[^,]*,[^,]*,\d+,OK/.test(multiCsvText)),
       `Unexpected Multi-Case Summary CSV: ${multiCsvText.slice(0, 600)}`
     );
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -2292,7 +2292,10 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       );
       await waitForViewerReady(subCdp, 'live_curved_tet10.inp', 20000);
       tet10LinearStats = await subCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
-      assert.ok(tet10LinearStats.includes('4 surf · 1 vol'), `Expected 4 surf before 1-click toggle, got: ${tet10LinearStats}`);
+      assert.ok(
+        tet10LinearStats.includes('10 pts') && tet10LinearStats.includes('4 surf · 1 vol'),
+        `Expected true 10 total nodes + 4 surf · 1 vol on TET10 before 1-click toggle, got: ${tet10LinearStats}`
+      );
       await subCdp.evalJs(`document.getElementById('chk-subdivide-quad')?.click()`);
       assert.equal(
         await waitUntil(() => subCdp.evalJs(`(document.getElementById('lbl-stats')?.textContent || '').includes('16 surf · 1 vol')`), 10000),
