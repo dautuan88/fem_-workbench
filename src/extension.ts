@@ -389,6 +389,57 @@ export function activate(context: vscode.ExtensionContext): void {
       await abaqusRunner.runJob(uri, jt);
     }),
 
+    vscode.commands.registerCommand('femWorkbench.createSolverJob', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !/\.(?:inp|dat|cdb|mac)$/i.test(uri.fsPath)) {
+        vscode.window.showWarningMessage(
+          'Select a solver input deck (.inp, .dat, .cdb, or .mac) first to create a Job Studio file.'
+        );
+        return;
+      }
+      const ext = path.extname(uri.fsPath).toLowerCase();
+      if (ext === '.dat' || ext === '.cdb' || ext === '.mac') {
+        await ansysRunner.createExportFromInput(uri);
+        return;
+      }
+      let looksZset = false;
+      try {
+        const fh = await fs.open(uri.fsPath, 'r');
+        try {
+          const buf = Buffer.allocUnsafe(4096);
+          const { bytesRead } = await fh.read(buf, 0, 4096, 0);
+          looksZset = isZsetInpText(buf.subarray(0, bytesRead).toString('utf8'));
+        } finally {
+          await fh.close();
+        }
+      } catch {
+        // Fallback to default ordering
+      }
+      const abaqusItem = {
+        label: 'Abaqus Job Studio (.export_abaqus)',
+        description: 'SIMULIA Abaqus batch CLI, .sta/.msg monitor & .odb auto-open',
+        id: 'abaqus' as const,
+      };
+      const zsetItem = {
+        label: 'Z-set Job Studio (.export_zset)',
+        description: 'Zrun CLI, .msg Newton monitor & Zero-Python .ut auto-open',
+        id: 'zset' as const,
+      };
+      const ansysItem = {
+        label: 'ANSYS MAPDL Job Studio (.export_ansys)',
+        description: 'MAPDL batch CLI, .mntr/.out monitor & graceful .abt stop',
+        id: 'ansys' as const,
+      };
+      const items = looksZset ? [zsetItem, abaqusItem, ansysItem] : [abaqusItem, zsetItem, ansysItem];
+      const pick = await vscode.window.showQuickPick(items, {
+        placeHolder: `Create Job Studio manifest for ${path.basename(uri.fsPath)}`,
+      });
+      if (!pick) return;
+      if (pick.id === 'abaqus') await abaqusRunner.createExportFromInp(uri);
+      else if (pick.id === 'zset') await zsetRunner.createExportFromInp(uri);
+      else await ansysRunner.createExportFromInput(uri);
+    }),
+
     vscode.commands.registerCommand('femWorkbench.createAbaqusExport', async (arg?: unknown) => {
       const uri = resolveTargetUri(arg, context.extensionUri);
       if (!uri || !uri.fsPath.toLowerCase().endsWith('.inp')) {

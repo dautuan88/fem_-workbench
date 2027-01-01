@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome, FEniCSx, Gmsh & Z-set (Docker, Podman, Native).",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -326,6 +326,12 @@
         "icon": "$(play)"
       },
       {
+        "command": "femWorkbench.createSolverJob",
+        "title": "Create Solver Job Studio...",
+        "category": "FEM Workbench",
+        "icon": "$(new-file)"
+      },
+      {
         "command": "femWorkbench.createAbaqusExport",
         "title": "Create Abaqus Job (.export_abaqus)",
         "category": "FEM Workbench",
@@ -519,28 +525,13 @@
           "group": "navigation"
         },
         {
-          "command": "femWorkbench.createAbaqusExport",
-          "when": "resourceExtname == .inp",
-          "group": "navigation"
-        },
-        {
-          "command": "femWorkbench.runZset",
-          "when": "resourceExtname == .inp",
-          "group": "navigation"
-        },
-        {
-          "command": "femWorkbench.createZsetExport",
-          "when": "resourceExtname == .inp",
+          "command": "femWorkbench.createSolverJob",
+          "when": "resourceExtname =~ /\\.(inp|dat|cdb|mac)$/i",
           "group": "navigation"
         },
         {
           "command": "femWorkbench.runAnsysJob",
           "when": "resourceExtname == .export_ansys",
-          "group": "navigation"
-        },
-        {
-          "command": "femWorkbench.createAnsysExport",
-          "when": "resourceExtname =~ /\\.(dat|cdb|mac)$/i",
           "group": "navigation"
         },
         {

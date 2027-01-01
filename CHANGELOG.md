@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.24.0] - 2027-01-01
+
+### Improved (Package 4 P2 — Cleaner Explorer Menus & 500k-Cell Large-Mesh Benchmark Guard)
+- **Unified Explorer Job Creation (`femWorkbench.createSolverJob`)**: Consolidated separate `.export_abaqus`, `.export_zset`, `.export_ansys`, and `.inp` right-click Explorer entries into a single context-aware **Create Solver Job Studio...** menu item (auto-detecting Z-set vs Abaqus `.inp` and opening `.export_ansys` directly on `.dat`/`.cdb`/`.mac`), while preserving all existing command IDs for backward compatibility.
+- **Large-Mesh Performance Guard (`test/perfGuard.test.ts`)**: Added a 512,000-hex (80×80×80, 531,441 nodes) binary `.vtu` exterior-surface extraction benchmark to continuously guard real large-mesh parse latency and memory behavior.
+
 ## [0.23.0] - 2027-01-01
 
 ### Refactored (Package 3 P1 — Modular Webview Decomposition)

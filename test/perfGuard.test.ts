@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseAbaqusInpText } from '../src/parsers/inpCdbParser.js';
 import { parseGmshMshBuffer } from '../src/parsers/mshParser.js';
+import { parseVtkXml } from '../src/parsers/vtkParser.js';
 import { parseZsetUtDataset } from '../src/parsers/zsetParser.js';
 
 function buildHexGridParams(nx: number, ny: number, nz: number) {
@@ -126,4 +127,105 @@ test('Performance Guard: Gmsh .msh v2.2 (15,000 hexes) parses in < 1500 ms', () 
   assert.equal(parsed.timesteps[0].numVolumeCells, nElems);
   assert.equal(parsed.timesteps[0].numSurfaceCells, 2 * (nx * ny + ny * nz + nz * nx));
   assert.ok(dt < 1500, `Gmsh 15k-hex .msh parse took ${dt.toFixed(1)} ms (> 1500 ms budget)`);
+});
+
+test('Performance Guard: 512,000-hex (80x80x80) binary appended .vtu parses & extracts exterior surface in < 6000 ms', () => {
+  const [nx, ny, nz] = [80, 80, 80]; // 512,000 hexes, 531,441 nodes, 38,400 exterior quads
+  const nNodes = (nx + 1) * (ny + 1) * (nz + 1);
+  const nElems = nx * ny * nz;
+  const pts = new Float32Array(nNodes * 3);
+  let p = 0;
+  for (let iz = 0; iz <= nz; iz++) {
+    for (let iy = 0; iy <= ny; iy++) {
+      for (let ix = 0; ix <= nx; ix++) {
+        pts[p++] = ix;
+        pts[p++] = iy;
+        pts[p++] = iz;
+      }
+    }
+  }
+  const strideY = nx + 1;
+  const strideZ = (ny + 1) * strideY;
+  const conn = new Int32Array(nElems * 8);
+  const offsets = new Int32Array(nElems);
+  const types = new Uint8Array(nElems);
+  types.fill(12); // VTK_HEXAHEDRON
+  let c = 0;
+  let e = 0;
+  for (let iz = 0; iz < nz; iz++) {
+    const z0 = iz * strideZ;
+    const z1 = z0 + strideZ;
+    for (let iy = 0; iy < ny; iy++) {
+      const y0 = iy * strideY;
+      const y1 = y0 + strideY;
+      for (let ix = 0; ix < nx; ix++) {
+        conn[c++] = z0 + y0 + ix;
+        conn[c++] = z0 + y0 + ix + 1;
+        conn[c++] = z0 + y1 + ix + 1;
+        conn[c++] = z0 + y1 + ix;
+        conn[c++] = z1 + y0 + ix;
+        conn[c++] = z1 + y0 + ix + 1;
+        conn[c++] = z1 + y1 + ix + 1;
+        conn[c++] = z1 + y1 + ix;
+        offsets[e++] = c;
+      }
+    }
+  }
+
+  const ptsBytes = new Uint8Array(pts.buffer);
+  const connBytes = new Uint8Array(conn.buffer);
+  const offBytes = new Uint8Array(offsets.buffer);
+  const typBytes = new Uint8Array(types.buffer);
+
+  const off0 = 0;
+  const off1 = off0 + 4 + ptsBytes.byteLength;
+  const off2 = off1 + 4 + connBytes.byteLength;
+  const off3 = off2 + 4 + offBytes.byteLength;
+  const totalRaw = off3 + 4 + typBytes.byteLength;
+
+  const headerXml = [
+    '<?xml version="1.0"?>',
+    '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian" header_type="UInt32">',
+    '  <UnstructuredGrid>',
+    `    <Piece NumberOfPoints="${nNodes}" NumberOfCells="${nElems}">`,
+    '      <Points>',
+    `        <DataArray type="Float32" NumberOfComponents="3" format="appended" offset="${off0}"/>`,
+    '      </Points>',
+    '      <Cells>',
+    `        <DataArray type="Int32" Name="connectivity" format="appended" offset="${off1}"/>`,
+    `        <DataArray type="Int32" Name="offsets" format="appended" offset="${off2}"/>`,
+    `        <DataArray type="UInt8" Name="types" format="appended" offset="${off3}"/>`,
+    '      </Cells>',
+    '    </Piece>',
+    '  </UnstructuredGrid>',
+    '  <AppendedData encoding="raw">',
+    '_',
+  ].join('\n');
+  const footerXml = '\n  </AppendedData>\n</VTKFile>\n';
+
+  const enc = new TextEncoder();
+  const hBytes = enc.encode(headerXml);
+  const fBytes = enc.encode(footerXml);
+  const full = new Uint8Array(hBytes.byteLength + totalRaw + fBytes.byteLength);
+  full.set(hBytes, 0);
+  const dv = new DataView(full.buffer);
+  let pos = hBytes.byteLength;
+  for (const blk of [ptsBytes, connBytes, offBytes, typBytes]) {
+    dv.setUint32(pos, blk.byteLength, true);
+    pos += 4;
+    full.set(blk, pos);
+    pos += blk.byteLength;
+  }
+  full.set(fBytes, pos);
+
+  const t0 = performance.now();
+  const parsed = parseVtkXml(full, 'perf_512k_hex.vtu');
+  const dt = performance.now() - t0;
+
+  assert.equal(parsed.timesteps.length, 1);
+  assert.equal(parsed.timesteps[0].numVolumeCells, nElems);
+  assert.equal(parsed.timesteps[0].numSurfaceCells, 6 * nx * ny);
+  assert.equal(parsed.timesteps[0].metadata?.uncompactedNumPoints, nNodes);
+  assert.equal(parsed.timesteps[0].points.length / 3, 2 * (nx * ny + ny * nz + nz * nx) + 2);
+  assert.ok(dt < 6000, `512k-hex binary .vtu parse took ${dt.toFixed(1)} ms (> 6000 ms budget)`);
 });
