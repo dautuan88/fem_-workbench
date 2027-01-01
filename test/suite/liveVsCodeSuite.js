@@ -3196,6 +3196,65 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     summary.stages.fenicsxPetscStudio = { previewTxt, monSnap };
     recordStep('v0.21.0 FEniCSx Run & PETSc Studio (LIVE DOLFINx + KSP Convergence)', `${monSnap.badge} (KSP iter=${monSnap.kspIt})`);
   }
+
+  // 10h. v0.21.1-v0.24.0 Live Electron Verification: createSolverJob (.cdb -> .export_ansys), Z-set Volume Slice Guard, ANSYS .rst Companion Auto-Open
+  {
+    const osMod = require('node:os');
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const p2Dir = fs.mkdtempSync(path.join(osMod.tmpdir(), 'fwb-v024-live-'));
+    try {
+      // (a) femWorkbench.createSolverJob on .cdb opens .export_ansys directly with zero clicks
+      const cdbPath = path.join(p2Dir, 'live_beam.cdb');
+      fs.copyFileSync(path.join(repoRoot, 'examples', 'ansys_beam.cdb'), cdbPath);
+      await vscode.commands.executeCommand('femWorkbench.createSolverJob', vscode.Uri.file(cdbPath));
+      const expAnsysPath = path.join(p2Dir, 'live_beam.export_ansys');
+      assert.ok(fs.existsSync(expAnsysPath), 'Expected createSolverJob on .cdb to create live_beam.export_ansys');
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+      // (b) Z-set .geof Solid Volume Slice guard falls back cleanly to 'slice' without crashing Python
+      const zGeofPath = path.join(repoRoot, 'examples', 'zset_cube.geof');
+      const prevIdsZ = await listIframeIds();
+      const zCdp = await openNewWebviewTarget(prevIdsZ, async () => {
+        await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(zGeofPath), 'femWorkbench.viewer');
+      });
+      await waitForViewerReady(zCdp, 'zset_cube.geof', 20000);
+      const sliceFallback = await zCdp.evalJs(`(async () => {
+        const sel = document.getElementById('sel-slice-mode');
+        if (!sel) return { ok: false, reason: 'no #sel-slice-mode' };
+        sel.value = 'volumeSlice';
+        sel.dispatchEvent(new Event('change'));
+        await new Promise((r) => setTimeout(r, 900));
+        return { ok: true, modeAfter: sel.value, errTxt: document.querySelector('.fw-error-box')?.textContent || '' };
+      })()`);
+      assert.equal(sliceFallback.ok, true, `Z-set slice guard failed: ${JSON.stringify(sliceFallback)}`);
+      assert.equal(sliceFallback.modeAfter, 'slice', `Expected Z-set volume slice to fall back cleanly to 'slice', got: ${JSON.stringify(sliceFallback)}`);
+      zCdp.ws.close();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+      // (c) ANSYS .rst with companion .vtu auto-opens companion cleanly without Python dead-end
+      const rstPath = path.join(p2Dir, 'beam_case.rst');
+      const compVtuPath = path.join(p2Dir, 'beam_case.vtu');
+      fs.writeFileSync(rstPath, Buffer.from('FAKE_ANSYS_RST_BINARY'));
+      fs.copyFileSync(path.join(repoRoot, 'examples', 'cantilever_beam.vtu'), compVtuPath);
+      const prevIdsRst = await listIframeIds();
+      const rstCdp = await openNewWebviewTarget(prevIdsRst, async () => {
+        await vscode.commands.executeCommand('femWorkbench.openInViewer', vscode.Uri.file(rstPath));
+      });
+      await waitForViewerReady(rstCdp, 'beam_case.vtu', 20000);
+      const rstStats = await rstCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+      assert.ok(rstStats.includes('425 pts'), `Expected .rst companion cantilever_beam.vtu (425 pts) to render, got: ${rstStats}`);
+      rstCdp.ws.close();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+      summary.stages.v024AllPathsLive = { createSolverJobOk: true, sliceFallback, rstStats };
+      recordStep(
+        'v0.21.1-v0.24.0 Hardening Live (createSolverJob + Z-set Slice Guard + ANSYS .rst Companion)',
+        `createSolverJob=OK, zsetSliceFallback=${sliceFallback.modeAfter}, rstCompanion=${rstStats}`
+      );
+    } finally {
+      fs.rmSync(p2Dir, { recursive: true, force: true });
+    }
+  }
   } finally {
     await cfgStage10.update('autoOpenResults', prevAutoOpen10, vscode.ConfigurationTarget.Global);
   }
