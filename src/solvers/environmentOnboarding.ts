@@ -23,6 +23,7 @@ import {
   ContainerSolverKind,
   DEFAULT_CODE_ASTER_DOCKER_IMAGE,
   discoverAbaqusExecutables,
+  discoverAnsysExecutables,
   discoverZsetExecutables,
   isValidContainerImageTag,
   listLocalContainerImages,
@@ -644,10 +645,10 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
               sampleTemplate: 'module load abaqus && abaqus python {file}',
             }
           : {
-              name: 'ANSYS (PyMAPDL / Mechanical)',
+              name: 'ANSYS MAPDL',
               settingKey: 'ansys.runner',
               defaultVal: '',
-              sampleTemplate: 'python3 {file}',
+              sampleTemplate: 'module load ansys && ansys251 -b -j {stem} -i {file} -np {ranks}',
             };
 
     const current = cfg.get<string>(meta.settingKey, meta.defaultVal);
@@ -677,6 +678,18 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           detectedPath: cand.path,
         });
       }
+    } else if (solver === 'ansys') {
+      const detected = await discoverAnsysExecutables();
+      for (const cand of detected) {
+        const isCurrent = current.trim() && cand.path.toLowerCase() === current.trim().toLowerCase();
+        items.push({
+          label: `${cand.versionSortKey >= 999999 ? '$(star-full)' : '$(terminal)'} ${cand.label}${isCurrent ? ' (Current)' : ''}`,
+          description: cand.path,
+          detail: 'Auto-discovered ANSYS MAPDL CLI (used by .export_ansys Job Studio)',
+          choice: 'detected',
+          detectedPath: cand.path,
+        });
+      }
     }
 
     items.push(
@@ -684,7 +697,11 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
         label:
           solver === 'abaqus'
             ? '$(search) Auto-Detect Abaqus (PATH + SIMULIA standard dirs)'
-            : `$(search) Auto-Detect on PATH (${meta.defaultVal || 'default'})`,
+            : solver === 'ansys'
+              ? '$(search) Auto-Detect ANSYS MAPDL (PATH + AWP_ROOTxxx + standard dirs)'
+              : solver === 'zset'
+                ? '$(search) Auto-Detect Z-set Zrun (PATH + $Z7PATH + standard dirs)'
+                : `$(search) Auto-Detect on PATH (${meta.defaultVal || 'default'})`,
         description: 'Reset to default auto-detection',
         choice: 'auto',
       },

@@ -50,18 +50,22 @@ import {
   buildCodeAsterContainerArgs,
   buildContainerCommand,
   discoverAbaqusExecutables,
+  discoverAnsysExecutables,
   discoverZsetExecutables,
   expandCommandTemplate,
   getExtraExecutableDirs,
   getStandardAbaqusSearchDirs,
+  getStandardAnsysSearchDirs,
   getStandardZsetSearchDirs,
   isAutoAbaqusSetting,
+  isAutoAnsysSetting,
   isAutoZsetSetting,
   isImageMatchingSolver,
   isValidContainerImageTag,
   parseDockerImagesOutput,
   rankContainerImagesForSolver,
   resolveAbaqusExecutable,
+  resolveAnsysExecutable,
   resolveCodeAsterExecution,
   resolveFenicsxExecution,
   resolveSalomeExecution,
@@ -69,6 +73,16 @@ import {
   RuntimeProbes,
   toWslPath,
 } from '../src/solvers/solverRuntimeAdapter.js';
+import {
+  buildAnsysCliArgs,
+  createDefaultAnsysExport,
+  formatAnsysCliPreview,
+  parseAnsysExport,
+  parseAnsysMntrProgress,
+  parseAnsysOutDiagnostics,
+  serializeAnsysExport,
+  validateAnsysExport,
+} from '../src/parsers/ansysExportParser.js';
 import {
   buildZsetCliArgs,
   createDefaultZsetExport,
@@ -3633,6 +3647,108 @@ test('v0.19.0 Z-set Job Studio (.export_zset): parser, serializer, CLI builder, 
     assert.equal(found.length, 1);
     assert.equal(found[0].source, 'env');
     assert.equal(await resolveZsetExecutable('Zrun', { platform: 'linux', pathCandidates: [], extraDirs: [binDir], envVars: { Z7PATH: tmpRoot } }), fakeZrun);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('v0.20.0 ANSYS MAPDL Job Studio (.export_ansys): parser, CLI builder, .mntr/.out & AWP_ROOTxxx discovery', async () => {
+  const def = createDefaultAnsysExport('ansys_beam', 'ansys_beam.cdb');
+  def.np = 8;
+  def.mode = 'smp';
+  def.memory = '8192';
+  def.dbMemory = '2048';
+  def.license = 'ansys';
+  def.gpus = 1;
+  def.extraArgs = '-s noread "custom opt"';
+  def.unknownFields = { hpc_account: 'mech_proj' };
+
+  const text = serializeAnsysExport(def);
+  const parsed = parseAnsysExport(text.replace(/\n/g, '\r\n'));
+  assert.deepEqual(parsed, def);
+  assert.equal(validateAnsysExport(parsed).length, 0);
+
+  const cliArgs = buildAnsysCliArgs(parsed);
+  assert.deepEqual(cliArgs, [
+    '-b',
+    '-j',
+    'ansys_beam',
+    '-i',
+    'ansys_beam.cdb',
+    '-o',
+    'ansys_beam.out',
+    '-np',
+    '8',
+    '-smp',
+    '-m',
+    '8192',
+    '-db',
+    '2048',
+    '-p',
+    'ansys',
+    '-acc',
+    'nvidia',
+    '-na',
+    '1',
+    '-s',
+    'noread',
+    'custom opt',
+  ]);
+  const preview = formatAnsysCliPreview('ansys251', parsed);
+  assert.ok(preview.includes('ansys251 -b -j ansys_beam -i ansys_beam.cdb') && preview.includes('-acc nvidia -na 1'));
+
+  const mntrSample = [
+    'SOLUTION MONITORING INFO IS WRITTEN TO FILE= ansys_beam.mntr',
+    '    1     1     1     2     2   0.500000E+00   0.500000E+00',
+    '    1     2     1     1     3   0.100000E+01   0.500000E+00',
+    'SOLUTION IS DONE',
+  ].join('\r\n');
+  const mntr = parseAnsysMntrProgress(mntrSample);
+  assert.equal(mntr.status, 'completed');
+  assert.equal(mntr.substeps.length, 2);
+  assert.equal(mntr.substeps[1].cumIter, 3);
+  assert.ok(Math.abs(mntr.substeps[1].time - 1.0) < 1e-6);
+
+  const outSample = [
+    ' *** WARNING ***                         CP =       0.422   TIME= 12:00:01',
+    ' Element 12 shape warning.',
+    '',
+    ' *** ERROR ***                           CP =       0.800   TIME= 12:00:02',
+    ' Insufficient memory.',
+  ].join('\r\n');
+  const diags = parseAnsysOutDiagnostics(outSample);
+  assert.equal(diags.length, 2);
+  assert.equal(diags[0].severity, 'warning');
+  assert.equal(diags[1].severity, 'error');
+
+  // AWP_ROOTxxx auto-discovery (newest version ranked first)
+  const dirs = getStandardAnsysSearchDirs('linux', { AWP_ROOT241: '/opt/ansys/v241', AWP_ROOT252: '/opt/ansys/v252' });
+  assert.equal(dirs[0], '/opt/ansys/v252/ansys/bin');
+  assert.equal(dirs[1], '/opt/ansys/v241/ansys/bin');
+  assert.equal(isAutoAnsysSetting(''), true);
+  assert.equal(isAutoAnsysSetting('ansys'), true);
+  assert.equal(isAutoAnsysSetting('/custom/ansys251'), false);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fem-ansys-disc-'));
+  try {
+    const binDir = path.join(tmpRoot, 'ansys', 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const a241 = path.join(binDir, 'ansys241');
+    const a252 = path.join(binDir, 'ansys252');
+    fs.writeFileSync(a241, '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(a252, '#!/bin/sh\n', { mode: 0o755 });
+    const found = await discoverAnsysExecutables({
+      platform: 'linux',
+      pathCandidates: [],
+      extraDirs: [binDir],
+      envVars: { AWP_ROOT252: tmpRoot },
+    });
+    assert.deepEqual(
+      found.map((c) => path.basename(c.path)),
+      ['ansys252', 'ansys241']
+    );
+    assert.equal(found[0].source, 'env');
+    assert.equal(await resolveAnsysExecutable('ansys', { platform: 'linux', pathCandidates: [], extraDirs: [binDir], envVars: { AWP_ROOT252: tmpRoot } }), a252);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

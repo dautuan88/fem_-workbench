@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.20.0] - 2027-01-01
+
+### Added (ANSYS MAPDL Job Studio — `.export_ansys` Form Editor, `AWP_ROOTxxx` Auto-Discovery, Live `.mntr`/`.out` Monitor & Graceful `.abt` Stop)
+- **ANSYS MAPDL Job Manifest & CLI Builder (`src/parsers/ansysExportParser.ts`)**:
+  - Clean-room `key = value` parser/serializer/validator for `*.export_ansys` files supporting standard MAPDL batch CLI flags (`-b`, `-j job`, `-i input`, `-o output`, `-np`, `-dis`/`-smp`, `-m memory`, `-db db_memory`, `-p license`, `-acc nvidia -na gpus`, quoted `extra_args`, and `unknownFields` round-trip preservation), plus `<job>.mntr` substep progress and `<job>.out` `*** ERROR ***`/`*** WARNING ***` parsers.
+- **Graphical ANSYS MAPDL Job Studio & Live Monitor (`src/editors/ansysExportFormEditor.ts`, `src/solvers/ansysRunner.ts`)**:
+  - Custom Text Editor (`femWorkbench.ansysExportForm`) synced bi-directionally with `*.export_ansys` (with bundled `examples/ansys_beam.export_ansys`), Live CLI Preview, **1-click Create ANSYS Job** from `.dat`/`.cdb`/`.mac`, **Live ANSYS MAPDL Monitor** (KPIs + `log10(DT)` SVG chart + substep table + real-time `.out` diagnostics in VS Code **Problems**), **graceful stop via `<job>.abt`** (4s fallback), and automatic side-by-side 3D Viewer opening for generated `.vtu`/`.vtk`/`.cdb` results.
+- **O(1) `AWP_ROOTxxx` Auto-Discovery & Version Picker (`src/solvers/solverRuntimeAdapter.ts`, `src/solvers/environmentOnboarding.ts`)**:
+  - Discovers ANSYS MAPDL binaries across `PATH`, all `AWP_ROOT<digits>` env vars (sorted newest-first), and standard Windows/Linux install directories; also normalized `Z7PATH` path separators in `discoverZsetExecutables` for Windows CI parity.
+
 ## [0.19.0] - 2027-01-01
 
 ### Added (Z-set Job Studio — `.export_zset` Form Editor, `Z7PATH` Auto-Discovery, Live `.msg` Monitor & Zero-Python `.ut` Auto-Open)

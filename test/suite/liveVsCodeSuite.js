@@ -2976,6 +2976,142 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       await cfgStage10.update('zset.runner', prevZrun, vscode.ConfigurationTarget.Global);
     }
   }
+
+  // 10f. v0.20.0 ANSYS MAPDL Job Studio (.export_ansys) Form Editor + Live .mntr/.out Monitor + Simulated MAPDL
+  {
+    const aDir = path.join(WS_DIR, 'ansys_studio_test');
+    fs.mkdirSync(aDir, { recursive: true });
+    const aCdb = path.join(aDir, 'ansys_beam.cdb');
+    fs.copyFileSync(path.join(WS_DIR, 'ansys_beam.cdb'), aCdb);
+    const prevAnsys = cfgStage10.inspect('ansys.runner')?.globalValue;
+    try {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      const prevIds = await listIframeIds();
+      await vscode.commands.executeCommand('femWorkbench.createAnsysExport', vscode.Uri.file(aCdb));
+      const aExpPath = path.join(aDir, 'ansys_beam.export_ansys');
+      assert.equal(await waitUntil(() => fs.existsSync(aExpPath), 8000), true, 'Expected createAnsysExport to create .export_ansys');
+
+      let formCdp = null;
+      const tForm0 = Date.now();
+      while (Date.now() - tForm0 < 12000 && !formCdp) {
+        const targets = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+        const cands = targets.filter((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !prevIds.has(t.id));
+        for (const c of cands) {
+          let tmp;
+          try {
+            tmp = await createCdpClient(c.webSocketDebuggerUrl, 'active-frame');
+            const ok = await tmp.evalJs(`Boolean(document.getElementById('inp-np') && document.getElementById('cli-preview'))`);
+            if (ok) { formCdp = tmp; break; }
+            tmp.ws.close();
+          } catch { try { tmp?.ws.close(); } catch { /* ignore */ } }
+        }
+        if (!formCdp) await new Promise((r) => setTimeout(r, 250));
+      }
+      assert.ok(formCdp, 'Expected ANSYS MAPDL Job Studio (.export_ansys) Form Editor webview');
+
+      const formCheck = await formCdp.evalJs(`(async () => {
+        const np = document.getElementById('inp-np');
+        const mode = document.getElementById('sel-mode');
+        np.value = '8';
+        np.dispatchEvent(new Event('change'));
+        mode.value = 'smp';
+        mode.dispatchEvent(new Event('change'));
+        await new Promise((r) => setTimeout(r, 350));
+        return {
+          job: document.getElementById('inp-job')?.value,
+          cli: document.getElementById('cli-preview')?.textContent || '',
+          outputs: document.getElementById('default-outputs')?.textContent || '',
+        };
+      })()`);
+      assert.equal(formCheck.job, 'ansys_beam');
+      assert.ok(formCheck.cli.includes('-np 8') && formCheck.cli.includes('-smp') && formCheck.cli.includes('-j ansys_beam'), `Unexpected ANSYS CLI preview: ${formCheck.cli}`);
+      assert.ok(formCheck.outputs.includes('ansys_beam.mntr') && formCheck.outputs.includes('ansys_beam.out'));
+
+      const isWin = process.platform === 'win32';
+      const simAnsysBin = path.join(aDir, isWin ? 'sim_ansys.cmd' : 'sim_ansys.sh');
+      if (isWin) {
+        fs.writeFileSync(
+          simAnsysBin,
+          [
+            '@echo off',
+            '(',
+            '  echo     1     1     1     2     2   0.500000E+00   0.500000E+00',
+            '  echo     1     2     1     1     3   0.100000E+01   0.500000E+00',
+            '  echo SOLUTION IS DONE',
+            ') > "ansys_beam.mntr"',
+            '(',
+            '  echo  *** WARNING *** CP = 0.2',
+            '  echo  SIMULATED ANSYS CHECK WARNING',
+            ') > "ansys_beam.out"',
+            'exit /b 0',
+          ].join('\r\n') + '\r\n'
+        );
+      } else {
+        fs.writeFileSync(
+          simAnsysBin,
+          [
+            '#!/bin/sh',
+            'cat > "ansys_beam.mntr" <<EOF',
+            '    1     1     1     2     2   0.500000E+00   0.500000E+00',
+            '    1     2     1     1     3   0.100000E+01   0.500000E+00',
+            'SOLUTION IS DONE',
+            'EOF',
+            'cat > "ansys_beam.out" <<EOF',
+            ' *** WARNING *** CP = 0.2',
+            ' SIMULATED ANSYS CHECK WARNING',
+            'EOF',
+            'exit 0',
+          ].join('\n') + '\n',
+          { mode: 0o755 }
+        );
+      }
+      await cfgStage10.update('ansys.runner', simAnsysBin, vscode.ConfigurationTarget.Global);
+      const beforeRunIds = await listIframeIds();
+      await formCdp.evalJs(`document.getElementById('btn-run')?.click(); true`);
+
+      const mntrDone = await waitUntil(
+        () => fs.existsSync(path.join(aDir, 'ansys_beam.mntr')) && fs.readFileSync(path.join(aDir, 'ansys_beam.mntr'), 'utf8').includes('SOLUTION IS DONE'),
+        15000
+      );
+      assert.equal(mntrDone, true, 'Expected simulated ANSYS MAPDL to produce completed .mntr');
+
+      let monSnap = null;
+      const tMon0 = Date.now();
+      while (Date.now() - tMon0 < 12000 && !monSnap) {
+        const targets = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+        const cands = targets.filter((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !beforeRunIds.has(t.id));
+        for (const c of cands) {
+          let tmp;
+          try {
+            tmp = await createCdpClient(c.webSocketDebuggerUrl, 'active-frame');
+            const st = await tmp.evalJs(`({
+              badge: document.getElementById('status-badge')?.textContent || '',
+              step: document.getElementById('kpi-step')?.textContent || '',
+              poly: Boolean(document.querySelector('#dt-svg polyline')),
+              diags: document.querySelectorAll('#diag-list .diag').length,
+            })`);
+            tmp.ws.close();
+            if (st.badge === 'Completed OK' && st.poly) { monSnap = st; break; }
+          } catch { try { tmp?.ws.close(); } catch { /* ignore */ } }
+        }
+        if (!monSnap) await new Promise((r) => setTimeout(r, 350));
+      }
+      assert.ok(monSnap, 'Expected Live ANSYS Monitor to display Completed OK + log10(DT) chart');
+      assert.equal(monSnap.step, '1 / 2');
+      assert.ok(monSnap.diags >= 1, 'Expected .out warning in ANSYS Monitor');
+
+      const aOutUri = vscode.Uri.file(path.join(aDir, 'ansys_beam.out'));
+      const hasAOutDiag = await waitUntil(() => vscode.languages.getDiagnostics(aOutUri).length >= 1, 8000);
+      assert.equal(hasAOutDiag, true, 'Expected ANSYS .out warning published to VS Code Problems');
+
+      formCdp.ws.close();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      summary.stages.ansysJobStudio = { formCli: formCheck.cli, monSnap, problemsCount: vscode.languages.getDiagnostics(aOutUri).length };
+      recordStep('v0.20.0 ANSYS MAPDL Job Studio (.export_ansys) + Live .mntr/.out Monitor', `${monSnap.badge} (${monSnap.step}), diags=${monSnap.diags}`);
+    } finally {
+      await cfgStage10.update('ansys.runner', prevAnsys, vscode.ConfigurationTarget.Global);
+    }
+  }
   } finally {
     await cfgStage10.update('autoOpenResults', prevAutoOpen10, vscode.ConfigurationTarget.Global);
   }

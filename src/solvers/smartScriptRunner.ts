@@ -328,9 +328,12 @@ export class SmartScriptRunner {
       return null;
     }
 
-    // ansys_py (PyMAPDL / PyDPF — uses femWorkbench.ansys.runner if configured, else selected Python)
+    // ansys_py (PyMAPDL / PyDPF — uses selected Python unless femWorkbench.ansys.runner is a custom template or explicit Python interpreter; never feed .py to a native MAPDL binary like ansys252/ANSYS242.exe)
     const ansysCfg = cfg.get<string>('ansys.runner', '').trim();
-    if (ansysCfg) {
+    const looksLikeMapdlBinary = /^(?:ansys(?:\d{3,4})?|mapdl)(?:\.(?:exe|bat|cmd))?$/i.test(
+      ansysCfg.split(/[\\/]/).pop() || ''
+    );
+    if (ansysCfg && !looksLikeMapdlBinary) {
       const stem = path.basename(scriptName, path.extname(scriptName));
       if (isCustomCommandTemplate(ansysCfg)) {
         return {
@@ -344,7 +347,7 @@ export class SmartScriptRunner {
         return { executable: foundAnsys, args: [scriptName] };
       }
       void this.promptMissingRunner(
-        `Configured ANSYS runner ('${ansysCfg}') was not found. Browse to your ANSYS/Python executable or reset to auto.`,
+        `Configured ANSYS runner ('${ansysCfg}') was not found. Browse to your Python/ANSYS executable or reset to auto.`,
         'femWorkbench.ansys.runner',
         'ansys'
       );

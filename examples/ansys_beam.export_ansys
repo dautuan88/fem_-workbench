@@ -1,0 +1,11 @@
+# ANSYS MAPDL Job Export Manifest (FEM Workbench)
+job = ansys_beam
+input = ansys_beam.cdb
+output = ansys_beam.out
+np = 4
+mode = dmp
+memory = 4096
+db_memory = 1024
+license =
+gpus = 0
+extra_args =

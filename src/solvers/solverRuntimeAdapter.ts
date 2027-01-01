@@ -495,19 +495,16 @@ export async function discoverZsetExecutables(opts?: {
 
   const launcherRe = platform === 'win32' ? /^zrun(?:\.(?:exe|bat|cmd))?$/i : /^Zrun$/;
   const searchDirs = opts?.extraDirs ?? getStandardZsetSearchDirs(platform, homeDir, envVars);
-  const pathApi = platform === 'win32' ? path.win32 : path.posix;
-  const rawZ7 = envVars.Z7PATH?.trim() ?? '';
-  const normZ7 = rawZ7
-    ? (platform === 'win32' ? pathApi.normalize(rawZ7).toLowerCase() : pathApi.normalize(rawZ7)).replace(/[\\/]+$/, '')
-    : '';
+  const normPosix = (p: string) => {
+    const slash = p.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    return platform === 'win32' ? slash.toLowerCase() : slash;
+  };
+  const normZ7 = envVars.Z7PATH?.trim() ? normPosix(envVars.Z7PATH) : '';
   for (const dir of searchDirs) {
     try {
       const entries = await fs.readdir(dir, { withFileTypes: true });
-      const normDir = (platform === 'win32' ? pathApi.normalize(dir).toLowerCase() : pathApi.normalize(dir)).replace(
-        /[\\/]+$/,
-        ''
-      );
-      const isEnvDir = Boolean(normZ7 && (normDir === normZ7 || normDir.startsWith(normZ7 + pathApi.sep)));
+      const normDir = normPosix(dir);
+      const isEnvDir = Boolean(normZ7 && (normDir === normZ7 || normDir.startsWith(`${normZ7}/`)));
       for (const ent of entries) {
         if (!ent.isFile() && !ent.isSymbolicLink()) continue;
         if (!launcherRe.test(ent.name)) continue;
@@ -538,6 +535,167 @@ export async function resolveZsetExecutable(
     return resolveCommandPath((configuredPath ?? '').trim());
   }
   const discovered = await discoverZsetExecutables(opts);
+  return discovered[0]?.path ?? null;
+}
+
+export interface AnsysExecutableCandidate {
+  path: string;
+  label: string;
+  source: 'path' | 'env' | 'standard-dir';
+  versionSortKey: number;
+}
+
+export function isAutoAnsysSetting(val?: string): boolean {
+  const trimmed = (val ?? '').trim().toLowerCase();
+  return !trimmed || trimmed === 'ansys' || trimmed === 'mapdl' || trimmed === 'auto';
+}
+
+function parseAnsysLauncherRank(fileName: string): number {
+  const base = fileName.replace(/\.(?:exe|bat|cmd)$/i, '').toLowerCase();
+  if (base === 'ansys' || base === 'mapdl') return 999999;
+  const m = /^ansys(\d{3,4})$/.exec(base);
+  if (m) return Number(m[1]);
+  return 0;
+}
+
+/**
+ * Bounded O(1) ANSYS MAPDL search directories from `AWP_ROOTxxx` env vars + standard Windows/Linux paths.
+ */
+export function getStandardAnsysSearchDirs(
+  platform: NodeJS.Platform = process.platform,
+  envVars: Record<string, string | undefined> = process.env
+): string[] {
+  const dirs: string[] = [];
+  const add = (d: string | undefined) => {
+    const trimmed = d?.trim();
+    if (trimmed && !dirs.includes(trimmed)) dirs.push(trimmed);
+  };
+
+  // Extract all AWP_ROOT<digits> env vars sorted newest-first (e.g. AWP_ROOT252 > AWP_ROOT251 > AWP_ROOT242)
+  const awpKeys = Object.keys(envVars)
+    .filter((k) => /^AWP_ROOT\d{3,}$/i.test(k) && Boolean(envVars[k]?.trim()))
+    .sort((a, b) => Number(b.slice(8)) - Number(a.slice(8)));
+
+  if (platform === 'win32') {
+    const p = path.win32;
+    for (const k of awpKeys) {
+      add(p.join(envVars[k]!.trim(), 'ansys', 'bin', 'winx64'));
+    }
+    const pf = envVars.ProgramFiles || 'C:\\Program Files';
+    for (const ver of ['v252', 'v251', 'v242', 'v241', 'v232', 'v231', 'v222']) {
+      add(p.join(pf, 'ANSYS Inc', ver, 'ansys', 'bin', 'winx64'));
+    }
+    return dirs;
+  }
+
+  for (const k of awpKeys) {
+    add(path.posix.join(envVars[k]!.trim(), 'ansys', 'bin'));
+  }
+  for (const root of ['/usr/ansys_inc', '/opt/ansys_inc', '/ansys_inc']) {
+    for (const ver of ['v252', 'v251', 'v242', 'v241', 'v232', 'v231', 'v222']) {
+      add(path.posix.join(root, ver, 'ansys', 'bin'));
+    }
+  }
+  return dirs;
+}
+
+export async function discoverAnsysExecutables(opts?: {
+  platform?: NodeJS.Platform;
+  envVars?: Record<string, string | undefined>;
+  pathCandidates?: string[];
+  extraDirs?: string[];
+}): Promise<AnsysExecutableCandidate[]> {
+  const platform = opts?.platform ?? process.platform;
+  const envVars = opts?.envVars ?? process.env;
+  const seen = new Set<string>();
+  const results: AnsysExecutableCandidate[] = [];
+
+  const pushCandidate = (fullPath: string, source: AnsysExecutableCandidate['source']) => {
+    const clean = fullPath.trim();
+    if (!clean) return;
+    const norm = platform === 'win32' ? path.win32.normalize(clean).toLowerCase() : path.posix.normalize(clean);
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    const name = clean.split(/[\\/]/).pop() || clean;
+    const rank = parseAnsysLauncherRank(name);
+    const srcTag = source === 'path' ? 'PATH' : source === 'env' ? 'AWP_ROOT' : 'ANSYS';
+    results.push({ path: clean, label: `${name} (${srcTag})`, source, versionSortKey: rank });
+  };
+
+  if (opts?.pathCandidates) {
+    for (const c of opts.pathCandidates) {
+      if (c && (await isExistingFile(c))) pushCandidate(c, 'path');
+    }
+  } else {
+    const locator = platform === 'win32' ? 'where' : 'which';
+    for (const cmd of ['ansys', 'mapdl']) {
+      try {
+        const { stdout } = await execFileAsync(locator, [cmd], { timeout: 2500 });
+        for (const line of stdout.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed && (await isExistingFile(trimmed))) pushCandidate(trimmed, 'path');
+        }
+      } catch {
+        // Not on PATH
+      }
+    }
+  }
+
+  const launcherRe =
+    platform === 'win32' ? /^(?:ansys(?:\d{3,4})?|mapdl)\.(?:exe|bat|cmd)$/i : /^(?:ansys(?:\d{3,4})?|mapdl)$/i;
+  const searchDirs = opts?.extraDirs ?? getStandardAnsysSearchDirs(platform, envVars);
+  const normPosix = (p: string) => {
+    const slash = p.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    return platform === 'win32' ? slash.toLowerCase() : slash;
+  };
+  const awpNorms = Object.keys(envVars)
+    .filter((k) => /^AWP_ROOT\d{3,}$/i.test(k) && Boolean(envVars[k]?.trim()))
+    .map((k) => normPosix(envVars[k]!))
+    .filter(Boolean);
+
+  for (const dir of searchDirs) {
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      const normDir = normPosix(dir);
+      const isEnvDir = awpNorms.some((r) => normDir === r || normDir.startsWith(`${r}/`));
+      for (const ent of entries) {
+        if (!ent.isFile() && !ent.isSymbolicLink()) continue;
+        if (!launcherRe.test(ent.name)) continue;
+        const full = path.join(dir, ent.name);
+        if (await isExistingFile(full)) {
+          pushCandidate(full, isEnvDir ? 'env' : 'standard-dir');
+        }
+      }
+    } catch {
+      // Directory absent or unreadable
+    }
+  }
+
+  const sourceOrder: Record<AnsysExecutableCandidate['source'], number> = {
+    path: 0,
+    env: 1,
+    'standard-dir': 2,
+  };
+  results.sort((a, b) => {
+    if (sourceOrder[a.source] !== sourceOrder[b.source]) {
+      return sourceOrder[a.source] - sourceOrder[b.source];
+    }
+    if (b.versionSortKey !== a.versionSortKey) {
+      return b.versionSortKey - a.versionSortKey;
+    }
+    return a.path.localeCompare(b.path);
+  });
+  return results;
+}
+
+export async function resolveAnsysExecutable(
+  configuredPath?: string,
+  opts?: Parameters<typeof discoverAnsysExecutables>[0]
+): Promise<string | null> {
+  if (!isAutoAnsysSetting(configuredPath)) {
+    return resolveCommandPath((configuredPath ?? '').trim());
+  }
+  const discovered = await discoverAnsysExecutables(opts);
   return discovered[0]?.path ?? null;
 }
 

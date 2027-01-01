@@ -3,12 +3,14 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { PythonBridge } from './backend/pythonBridge.js';
 import { AbaqusExportFormEditorProvider } from './editors/abaqusExportFormEditor.js';
+import { AnsysExportFormEditorProvider } from './editors/ansysExportFormEditor.js';
 import { ExportFormEditorProvider } from './editors/exportFormEditor.js';
 import { FemViewerProvider } from './editors/femViewerProvider.js';
 import { ZsetExportFormEditorProvider } from './editors/zsetExportFormEditor.js';
 import { decodeFwbAny } from './parsers/fwbCodec.js';
 import { isZsetInpText } from './parsers/zsetParser.js';
 import { AbaqusRunner } from './solvers/abaqusRunner.js';
+import { AnsysRunner } from './solvers/ansysRunner.js';
 import { CodeAsterRunner } from './solvers/codeAsterRunner.js';
 import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
 import { EnvironmentOnboardingManager } from './solvers/environmentOnboarding.js';
@@ -57,6 +59,8 @@ export function activate(context: vscode.ExtensionContext): void {
   abaqusRunner.setOnboarding(onboarding);
   const zsetRunner = new ZsetRunner(viewerProvider);
   zsetRunner.setOnboarding(onboarding);
+  const ansysRunner = new AnsysRunner(viewerProvider);
+  ansysRunner.setOnboarding(onboarding);
   const smartScriptRunner = new SmartScriptRunner(pythonBridge, fenicsxRunner, viewerProvider, onboarding);
   const scriptCodeLensProvider = new FemScriptCodeLensProvider();
   const commSupport = new CodeAsterLanguageSupport(context);
@@ -138,6 +142,8 @@ export function activate(context: vscode.ExtensionContext): void {
     abaqusRunner,
     ZsetExportFormEditorProvider.register(context),
     zsetRunner,
+    AnsysExportFormEditorProvider.register(context),
+    ansysRunner,
     vscode.languages.registerCodeLensProvider(
       [{ language: 'python' }, { pattern: '**/*.py' }, { pattern: '**/*.inp' }],
       scriptCodeLensProvider
@@ -230,6 +236,8 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.commands.executeCommand('vscode.openWith', uri, AbaqusExportFormEditorProvider.viewType);
       } else if (ext === '.export_zset') {
         await vscode.commands.executeCommand('vscode.openWith', uri, ZsetExportFormEditorProvider.viewType);
+      } else if (ext === '.export_ansys') {
+        await vscode.commands.executeCommand('vscode.openWith', uri, AnsysExportFormEditorProvider.viewType);
       } else if (ext === '.npz') {
         await vscode.commands.executeCommand('vscode.openWith', uri, FemViewerProvider.npzViewType);
       } else {
@@ -377,6 +385,24 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await zsetRunner.createExportFromInp(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.runAnsysJob', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.export_ansys')) {
+        vscode.window.showWarningMessage('Open or select an ANSYS .export_ansys job file first.');
+        return;
+      }
+      await ansysRunner.runJob(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.createAnsysExport', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !/\.(?:dat|cdb|mac|inp)$/i.test(uri.fsPath)) {
+        vscode.window.showWarningMessage('Select an ANSYS .dat / .cdb / .mac file first to create a .export_ansys job.');
+        return;
+      }
+      await ansysRunner.createExportFromInput(uri);
     }),
 
     vscode.commands.registerCommand('femWorkbench.runFemScript', async (arg?: unknown) => {

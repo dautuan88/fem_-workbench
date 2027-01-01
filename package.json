@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome, FEniCSx, Gmsh & Z-set (Docker, Podman, Native).",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -167,6 +167,16 @@
         "priority": "default"
       },
       {
+        "viewType": "femWorkbench.ansysExportForm",
+        "displayName": "ANSYS MAPDL Job Studio (.export_ansys)",
+        "selector": [
+          {
+            "filenamePattern": "*.export_ansys"
+          }
+        ],
+        "priority": "default"
+      },
+      {
         "viewType": "femWorkbench.npzViewer",
         "displayName": "FEM 3D Viewer (NPZ / CAD)",
         "selector": [
@@ -324,6 +334,18 @@
       {
         "command": "femWorkbench.createZsetExport",
         "title": "Create Z-set Job (.export_zset)",
+        "category": "FEM Workbench",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "femWorkbench.runAnsysJob",
+        "title": "Run ANSYS MAPDL Job (.export_ansys)",
+        "category": "FEM Workbench",
+        "icon": "$(play)"
+      },
+      {
+        "command": "femWorkbench.createAnsysExport",
+        "title": "Create ANSYS MAPDL Job (.export_ansys)",
         "category": "FEM Workbench",
         "icon": "$(new-file)"
       },
@@ -506,6 +528,16 @@
           "group": "navigation"
         },
         {
+          "command": "femWorkbench.runAnsysJob",
+          "when": "resourceExtname == .export_ansys",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.createAnsysExport",
+          "when": "resourceExtname =~ /\\.(dat|cdb|mac)$/i",
+          "group": "navigation"
+        },
+        {
           "command": "femWorkbench.validateCodeAsterStudy",
           "when": "resourceExtname =~ /\\.(export|comm)$/i",
           "group": "navigation"
@@ -560,6 +592,11 @@
         {
           "command": "femWorkbench.runZsetJob",
           "when": "resourceExtname == .export_zset",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runAnsysJob",
+          "when": "resourceExtname == .export_ansys",
           "group": "navigation"
         },
         {
