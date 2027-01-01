@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.14.0] - 2027-01-01
+
+### Fixed (4 Field REX Fixes: Surface+Edges Rendering, Viewer Defaults & Linux Code_Aster Docker)
+- **REX 1 — `Surface + Edges` Edge Visibility & Default (`src/webview/index.ts`)**:
+  - Fixed a `vtk.js` global static polygon-offset bug where `probeElemMapper.setResolveCoincidentTopologyPolygonOffsetParameters(-2, -2)` overwrote the global static `PolygonOffset` for all mappers in the scene, pushing `TrisEdges` behind `Tris` (`-1 > -2`) and making mesh edges completely invisible in `Surface + Edges` mode.
+  - Switched `probeElemMapper` to per-instance `setRelativeCoincidentTopologyPolygonOffsetParameters(-4, -4)`, restoring crisp mesh edges on every surface and result dataset (`Surface + Edges` remains the default representation mode).
+  - Locked a permanent WebGL pixel-diff regression test in `test/e2e/verifyWebviewChrome.mjs` verifying `surfaceEdges` renders visibly different edge pixels (> 6,600 edge pixels on `cantilever_beam.vtu`) compared to `surface`.
+- **REX 2 — Pure Mesh Default Field = `Solid Geometry (No Field)` (`src/webview/caeHelpers.ts`, `src/webview/index.ts`)**:
+  - Added `chooseDefaultFieldName()` and expanded `isInternalMetadataField()` to classify synthetic mesh quality & group metadata fields (`Quality_SICN`, `Quality_AspectRatio`, `Quality_Gamma`, `MED_ElementFamily`, `ANSYS_MatID`, `Gmsh_PhysicalID`, `Abaqus_Elset`, `Zset_Elset`).
+  - Opening pure mesh files (`.inp`, `.cdb`, `.msh`, `.med`, `.geof`, `.geo`, `.step`) now defaults to **`Solid Geometry (No Field)` (`__solid__`)**, while simulation result files (`.vtu`, `.rmed`, `.pvd`, `.xdmf`, `.frd`, `.fil`, `.odb`, `.ut`) still auto-select physical result fields (`SIGM_VonMises`, `RESU____DEPL`, `Temperature`, etc.). Also resets `activeFieldName` cleanly when switching to a different file.
+- **REX 3 — Default Colormap Palette = `Blue to Red Rainbow` (`src/webview/index.ts`, `src/webview/charts.ts`, `src/webview/caeHelpers.ts`)**:
+  - Changed the default colormap palette from `Cool to Warm` to calibrated ParaView **`Blue to Red Rainbow`** across the viewer, selector, and bookmark fallback.
+- **REX 4 — Linux Code_Aster Docker Execution (`src/solvers/solverRuntimeAdapter.ts`, `package.json`, `src/solvers/codeAsterRunner.ts`, `src/solvers/environmentOnboarding.ts`, `src/solvers/smartScriptRunner.ts`)**:
+  - Official `simvia/code_aster:stable` installs `run_aster` via Spack and requires `source /opt/activate.sh` (not on default `$PATH`). Added `buildCodeAsterContainerArgs()` so Docker/Podman containers automatically source `/opt/activate.sh` when `run_aster` is not on `$PATH`, while staying instant on PATH-installed images (`local/code-aster:latest`) with safe positional `"$1"` quoting.
+  - Added `-e TMPDIR=/tmp -e USER=fem -e LOGNAME=fem` alongside `-u uid:gid -e HOME=/tmp` on Linux Docker so Python `getpass.getuser()` and OpenMPI/scratch directories never fail when the host UID is absent from container `/etc/passwd`.
+  - Updated default `femWorkbench.codeAster.dockerImage` from `local/code-aster:latest` to official `simvia/code_aster:stable` (with automatic local `*aster*` fallback in `auto` mode).
+
 ## [0.13.2] - 2027-01-01
 
 ### Fixed (REX: Official Docker Hub Image & Tag for Code_Aster)

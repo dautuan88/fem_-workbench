@@ -19,6 +19,7 @@ import {
   resolveDefaultDockerPlatform,
 } from './onboardingHelpers.js';
 import {
+  DEFAULT_CODE_ASTER_DOCKER_IMAGE,
   isCustomCommandTemplate,
   resolveCodeAsterExecution,
   ResolvedSolverCommand,
@@ -44,7 +45,7 @@ export class CodeAsterRunner {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const configured = cfg.get<string>('codeAster.runner', 'auto').trim();
     const singularityImage = cfg.get<string>('codeAster.singularityImage', '').trim();
-    const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest').trim() || 'local/code-aster:latest';
+    const dockerImage = cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE).trim() || DEFAULT_CODE_ASTER_DOCKER_IMAGE;
     const dockerPlatform = resolveDefaultDockerPlatform(
       process.platform,
       process.arch,
@@ -158,7 +159,7 @@ export class CodeAsterRunner {
     const fileName = path.basename(exportUri.fsPath);
     const runner = cfg.get<string>('codeAster.runner', 'auto').trim();
     const singularityImage = cfg.get<string>('codeAster.singularityImage', '').trim();
-    const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest').trim() || 'local/code-aster:latest';
+    const dockerImage = cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE).trim() || DEFAULT_CODE_ASTER_DOCKER_IMAGE;
     const dockerPlatform = resolveDefaultDockerPlatform(
       process.platform,
       process.arch,

@@ -48,6 +48,7 @@ import {
   buildShrunkPolysAndPoints,
   buildTechnicalReportCsv,
   chooseDefaultComponent,
+  chooseDefaultFieldName,
   ColorScaleMode,
   computeAsmeStressLinearization,
   computeAsmeTensorStressLinearization,
@@ -195,7 +196,7 @@ class FemWebviewApp {
   private activeStep = 0;
   private activeFieldName = '__solid__';
   private activeComponent = '__magnitude__';
-  private colormapName = 'Cool to Warm';
+  private colormapName = 'Blue to Red Rainbow';
   private autoRange = true;
   private customMin = 0;
   private customMax = 1;
@@ -855,7 +856,7 @@ class FemWebviewApp {
     // Highlighted Element (Salome Elem Info) glowing 3D face + bright outline
     this.probeElemMapper.setInputData(this.probeElemPolyData);
     this.probeElemMapper.setResolveCoincidentTopologyToPolygonOffset();
-    this.probeElemMapper.setResolveCoincidentTopologyPolygonOffsetParameters(-2, -2);
+    this.probeElemMapper.setRelativeCoincidentTopologyPolygonOffsetParameters(-4, -4);
     this.probeElemActor.setMapper(this.probeElemMapper);
     this.probeElemActor.getProperty().setColor(1.0, 0.24, 0.44);
     this.probeElemActor.getProperty().setOpacity(0.55);
@@ -2775,6 +2776,9 @@ class FemWebviewApp {
     this.cachedTopoResult = null;
     this.lodEnabled = Boolean(ts0 && ts0.numSurfaceCells > 50000);
     this.elChkLod.checked = this.lodEnabled;
+    if (!isSameFileReload) {
+      this.activeFieldName = '__solid__';
+    }
     this.populateFieldSelectors(ts0);
     if (isSameFileReload && ts0) {
       const hasPrevField = prevField === '__solid__' || this.getCombinedFields(ts0).some((f) => f.name === prevField);
@@ -2848,15 +2852,8 @@ class FemWebviewApp {
       }
     }
 
-    const preferred =
-      allFields.find((f) => f.name.toLowerCase().includes('mises') || f.name.toLowerCase().includes('sieq')) ??
-      allFields.find((f) => f.name.toLowerCase().includes('sigm') || f.name.toLowerCase().includes('stress')) ??
-      allFields.find((f) => f.name.toLowerCase().includes('depl') || f.name.toLowerCase() === 'u') ??
-      allFields.find((f) => !isInternalMetadataField(f.name)) ??
-      allFields[0];
-
     if (!allFields.some((f) => f.name === this.activeFieldName)) {
-      this.activeFieldName = preferred ? preferred.name : '__solid__';
+      this.activeFieldName = chooseDefaultFieldName(allFields);
     }
     this.elFieldSelect.value = this.activeFieldName;
     this.populateComponentSelector();

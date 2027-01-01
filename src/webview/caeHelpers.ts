@@ -48,7 +48,7 @@ export function parseViewBookmark(raw: string): ViewBookmark {
     version: 1,
     activeFieldName: parsed.activeFieldName,
     activeComponent: typeof parsed.activeComponent === 'string' ? parsed.activeComponent : '__magnitude__',
-    colormapName: typeof parsed.colormapName === 'string' ? parsed.colormapName : 'Cool to Warm',
+    colormapName: typeof parsed.colormapName === 'string' ? parsed.colormapName : 'Blue to Red Rainbow',
     colorBands: typeof parsed.colorBands === 'number' && parsed.colorBands >= 0 ? parsed.colorBands : 256,
     colorScale: parsed.colorScale === 'log10' ? 'log10' : 'linear',
     colorUnit: typeof parsed.colorUnit === 'string' ? parsed.colorUnit : '',
@@ -795,10 +795,24 @@ export function extractTopKTuples(
   return heap;
 }
 
-const INTERNAL_METADATA_FIELD_RE = /^(?:vtk|med_elementfamily|med_nodefamily|gmsh_|abaqus_|ansys_)/i;
+const INTERNAL_METADATA_FIELD_RE = /^(?:vtk|med_elementfamily|med_nodefamily|gmsh_|abaqus_|ansys_|zset_elset|quality_)/i;
 
 export function isInternalMetadataField(fieldName: string): boolean {
   return INTERNAL_METADATA_FIELD_RE.test(fieldName);
+}
+
+/**
+ * Pick the default field when opening a FEM file:
+ * - Simulation result files: prioritize Von Mises / Stress / Displacement / any physical field.
+ * - Pure mesh files (only quality/group/family/material metadata or zero fields): '__solid__' (Solid Geometry / No Field).
+ */
+export function chooseDefaultFieldName(fields: ReadonlyArray<{ name: string }>): string {
+  const preferred =
+    fields.find((f) => f.name.toLowerCase().includes('mises') || f.name.toLowerCase().includes('sieq')) ??
+    fields.find((f) => f.name.toLowerCase().includes('sigm') || f.name.toLowerCase().includes('stress')) ??
+    fields.find((f) => f.name.toLowerCase().includes('depl') || f.name.toLowerCase() === 'u') ??
+    fields.find((f) => !isInternalMetadataField(f.name));
+  return preferred ? preferred.name : '__solid__';
 }
 
 /**

@@ -21,6 +21,7 @@ import {
 import {
   ContainerEngine,
   ContainerSolverKind,
+  DEFAULT_CODE_ASTER_DOCKER_IMAGE,
   isValidContainerImageTag,
   listLocalContainerImages,
   rankContainerImagesForSolver,
@@ -311,7 +312,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           {
             id: 'code_aster',
             label: '$(beaker) Code_Aster',
-            description: `${cfg.get<string>('codeAster.runner', 'auto')} | Docker: ${cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest')}`,
+            description: `${cfg.get<string>('codeAster.runner', 'auto')} | Docker: ${cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE)}`,
             detail: 'Auto-detect, browse run_aster/as_run/cave, select .sif, or pick local Docker image version',
           },
           {
@@ -365,7 +366,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
 
   public async configureCodeAsterRunnerInteractive(): Promise<string | undefined> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
-    const dockerImage = cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest');
+    const dockerImage = cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE);
     const sifImage = cfg.get<string>('codeAster.singularityImage', '');
     const picked = await vscode.window.showQuickPick(
       [
@@ -420,7 +421,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
       return 'singularity';
     }
     if (picked.choice === 'docker') {
-      const chosen = await this.pickDockerImageInteractive('code_aster', dockerImage, 'local/code-aster:latest');
+      const chosen = await this.pickDockerImageInteractive('code_aster', dockerImage, DEFAULT_CODE_ASTER_DOCKER_IMAGE);
       if (!chosen) return undefined;
       await cfg.update('codeAster.dockerImage', chosen.imageTag, target);
       await cfg.update('codeAster.runner', chosen.engine, target);

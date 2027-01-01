@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 
-function samplePngDistinctColors(pngB64, cropRect) {
+function decodePngPixels(pngB64) {
   const buf = Buffer.from(pngB64, 'base64');
   let pos = 8; // skip PNG signature
   let width = 0;
@@ -58,6 +58,33 @@ function samplePngDistinctColors(pngB64, cropRect) {
       recon[rowOut + x] = val;
     }
   }
+  return { width, height, bpp, bitDepth, recon };
+}
+
+function countPngDiffPixels(pngB64A, pngB64B, cropRect) {
+  const a = decodePngPixels(pngB64A);
+  const b = decodePngPixels(pngB64B);
+  const x0 = Math.max(0, Math.floor(cropRect.left));
+  const y0 = Math.max(0, Math.floor(cropRect.top));
+  const x1 = Math.min(a.width, b.width, Math.floor(cropRect.left + cropRect.width));
+  const y1 = Math.min(a.height, b.height, Math.floor(cropRect.top + cropRect.height));
+  let diffPx = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const oa = (y * a.width + x) * a.bpp;
+      const ob = (y * b.width + x) * b.bpp;
+      const d =
+        Math.abs(a.recon[oa] - b.recon[ob]) +
+        Math.abs(a.recon[oa + 1] - b.recon[ob + 1]) +
+        Math.abs(a.recon[oa + 2] - b.recon[ob + 2]);
+      if (d > 24) diffPx++;
+    }
+  }
+  return diffPx;
+}
+
+function samplePngDistinctColors(pngB64, cropRect) {
+  const { width, height, bpp, bitDepth, recon } = decodePngPixels(pngB64);
 
   const x0 = Math.max(0, Math.floor(cropRect.left));
   const y0 = Math.max(0, Math.floor(cropRect.top));
@@ -669,6 +696,53 @@ async function main() {
         pxCheck.distinctColors >= 8,
         `WebGL render check failed for ${key} (expected >= 8 distinct mesh/colormap pixels): ${JSON.stringify(pxCheck)}`
       );
+
+      if (key === 'inp' || key === 'cdb') {
+        const meshDefaults = await cdp.evalJs(`({
+          field: document.getElementById('sel-field')?.value,
+          repr: document.getElementById('sel-repr')?.value,
+          cmap: document.getElementById('sel-cmap')?.value,
+        })`);
+        assert.equal(meshDefaults.field, '__solid__', `${key} pure mesh must default to Solid Geometry (__solid__), got ${meshDefaults.field}`);
+        assert.equal(meshDefaults.repr, 'surfaceEdges', `${key} must default to surfaceEdges, got ${meshDefaults.repr}`);
+        assert.equal(meshDefaults.cmap, 'Blue to Red Rainbow', `${key} must default to Blue to Red Rainbow, got ${meshDefaults.cmap}`);
+      }
+
+      if (key === 'vtu') {
+        const vtuDefaults = await cdp.evalJs(`({
+          field: document.getElementById('sel-field')?.value,
+          repr: document.getElementById('sel-repr')?.value,
+          cmap: document.getElementById('sel-cmap')?.value,
+        })`);
+        assert.equal(vtuDefaults.repr, 'surfaceEdges', `VTU must default to surfaceEdges, got ${vtuDefaults.repr}`);
+        assert.equal(vtuDefaults.cmap, 'Blue to Red Rainbow', `VTU must default to Blue to Red Rainbow, got ${vtuDefaults.cmap}`);
+        assert.notEqual(vtuDefaults.field, '__solid__', 'VTU result must auto-select physical result field');
+
+        // REX lock: verify Surface+Edges actually renders visible mesh edges (pixel diff vs Surface mode)
+        await cdp.evalJs(`(() => {
+          const sel = document.getElementById('sel-repr');
+          sel.value = 'surface';
+          sel.dispatchEvent(new Event('change'));
+          return true;
+        })()`);
+        await new Promise((r) => setTimeout(r, 150));
+        const shotSurface = await cdp.call('Page.captureScreenshot', { format: 'png' });
+        const diffRatio = Buffer.compare(Buffer.from(shot.data, 'base64'), Buffer.from(shotSurface.data, 'base64'));
+        assert.notEqual(diffRatio, 0, 'Surface+Edges and Surface screenshots must differ (mesh edges must render visibly)');
+        const changedPx = countPngDiffPixels(shot.data, shotSurface.data, canvasRect);
+        assert.ok(
+          changedPx >= 250,
+          `Surface+Edges failed to draw visible mesh edges (only ${changedPx} pixels differed from Surface mode)`
+        );
+        await cdp.evalJs(`(() => {
+          const sel = document.getElementById('sel-repr');
+          sel.value = 'surfaceEdges';
+          sel.dispatchEvent(new Event('change'));
+          return true;
+        })()`);
+        console.log(`✔ Surface+Edges WebGL edge-visibility pixel diff verified: ${changedPx} edge pixels rendered`);
+      }
+
       console.log(`✔ Chrome WebGL rendered ${fname}: ${canvasRect.stats} (${pxCheck.distinctColors}+ distinct colors)`);
     }
 

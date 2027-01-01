@@ -35,6 +35,7 @@ import {
   snapshotFemOutputDir,
 } from '../src/solvers/femScriptDetector.js';
 import {
+  buildCodeAsterContainerArgs,
   buildContainerCommand,
   expandCommandTemplate,
   getExtraExecutableDirs,
@@ -70,6 +71,7 @@ import {
   buildShrunkPolysAndPoints,
   buildTechnicalReportCsv,
   chooseDefaultComponent,
+  chooseDefaultFieldName,
   computeAsmeStressLinearization,
   computeFieldDifference,
   computeHistogramBins,
@@ -774,8 +776,7 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
     '-w',
     '/work',
     'local/code-aster:latest',
-    'run_aster',
-    'demo.export',
+    ...buildCodeAsterContainerArgs('demo.export'),
   ]);
 
   const caveExec = await resolveCodeAsterExecution(
@@ -3143,4 +3144,74 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
     true
   );
   assert.equal(isWindowsStorePythonStub('C:\\Python312\\python.exe'), false);
+
+  // 8. v0.14.0 REX locks: pure-mesh No Field default, Rainbow default, Linux Code_Aster Docker Spack activation + UID env
+  assert.equal(isInternalMetadataField('Quality_SICN'), true);
+  assert.equal(isInternalMetadataField('Quality_AspectRatio'), true);
+  assert.equal(isInternalMetadataField('Quality_Gamma'), true);
+  assert.equal(
+    chooseDefaultFieldName([
+      { name: 'Quality_SICN' },
+      { name: 'Quality_AspectRatio' },
+      { name: 'Abaqus_Elset' },
+      { name: 'ANSYS_MatID' },
+      { name: 'MED_ElementFamily' },
+      { name: 'Gmsh_PhysicalID' },
+    ]),
+    '__solid__'
+  );
+  assert.equal(chooseDefaultFieldName([]), '__solid__');
+  assert.equal(
+    chooseDefaultFieldName([{ name: 'Quality_SICN' }, { name: 'Temperature' }]),
+    'Temperature'
+  );
+  assert.equal(
+    chooseDefaultFieldName([{ name: 'RESU____DEPL' }, { name: 'SIGM_VonMises' }]),
+    'SIGM_VonMises'
+  );
+  const defaultBm = parseViewBookmark(JSON.stringify({ version: 1, activeFieldName: '__solid__' }));
+  assert.equal(defaultBm?.colormapName, 'Blue to Red Rainbow');
+  assert.equal(defaultBm?.representationMode, 'surfaceEdges');
+
+  const linuxAsterExec = await resolveCodeAsterExecution(
+    {
+      runner: 'docker',
+      singularityImage: '',
+      dockerImage: 'simvia/code_aster:stable',
+      dockerPlatform: '',
+      workDir: '/home/eng/study',
+      targetFile: 'beam case.export',
+      mode: 'export',
+      platform: 'linux',
+      arch: 'x64',
+    },
+    mkProbes([{ ref: 'simvia/code_aster:stable', repository: 'simvia/code_aster', tag: 'stable', size: '2.1GB' }])
+  );
+  assert.ok(linuxAsterExec, 'Expected Linux Code_Aster Docker resolution');
+  assert.equal(linuxAsterExec.runtimeKind, 'docker');
+  assert.ok(linuxAsterExec.args.includes('HOME=/tmp'));
+  assert.ok(linuxAsterExec.args.includes('TMPDIR=/tmp'));
+  assert.ok(linuxAsterExec.args.includes('USER=fem'));
+  assert.ok(linuxAsterExec.args.includes('LOGNAME=fem'));
+  const expectedInner = buildCodeAsterContainerArgs('beam case.export');
+  assert.deepEqual(linuxAsterExec.args.slice(-expectedInner.length), expectedInner);
+  assert.ok(
+    expectedInner[2].includes('_f="$1"; shift;') &&
+      expectedInner[2].includes('/opt/activate.sh') &&
+      expectedInner[2].includes('exec run_aster "$_f"')
+  );
+
+  // Priority ranking: official simvia/code_aster > code-aster/salome_meca > generic aster-* dev images
+  const rankedAster = rankContainerImagesForSolver(
+    [
+      { ref: 'aster-dev:latest', repository: 'aster-dev', tag: 'latest', size: '1GB' },
+      { ref: 'local/code-aster:latest', repository: 'local/code-aster', tag: 'latest', size: '2GB' },
+      { ref: 'simvia/code_aster:18.1.0', repository: 'simvia/code_aster', tag: '18.1.0', size: '2GB' },
+    ],
+    'code_aster',
+    'simvia/code_aster:stable'
+  );
+  assert.equal(rankedAster[0].ref, 'simvia/code_aster:18.1.0');
+  assert.equal(rankedAster[1].ref, 'local/code-aster:latest');
+  assert.equal(rankedAster[2].ref, 'aster-dev:latest');
 });

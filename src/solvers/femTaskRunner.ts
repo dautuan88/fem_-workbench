@@ -116,15 +116,18 @@ export function disposeFemTaskStatusBar(): void {
  * when running standalone files without an open workspace.
  */
 export async function executeTrackedFemTask(opts: TrackedFemTaskOptions): Promise<void> {
-  const shellExec = opts.shellCommandLine
+  const isWinBatch = process.platform === 'win32' && /\.(?:bat|cmd)$/i.test(opts.executable);
+  const taskExec = opts.shellCommandLine
     ? new vscode.ShellExecution(opts.shellCommandLine, { cwd: opts.cwd })
-    : new vscode.ShellExecution(opts.executable, opts.args, { cwd: opts.cwd });
+    : isWinBatch
+      ? new vscode.ShellExecution(opts.executable, opts.args, { cwd: opts.cwd })
+      : new vscode.ProcessExecution(opts.executable, opts.args, { cwd: opts.cwd });
 
   const taskScope =
     vscode.workspace.getWorkspaceFolder(opts.targetUri) ??
     (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
 
-  const task = new vscode.Task(opts.definition, taskScope, opts.name, 'FEM Workbench', shellExec);
+  const task = new vscode.Task(opts.definition, taskScope, opts.name, 'FEM Workbench', taskExec);
   task.presentationOptions = {
     reveal: vscode.TaskRevealKind.Always,
     panel: vscode.TaskPanelKind.Shared,

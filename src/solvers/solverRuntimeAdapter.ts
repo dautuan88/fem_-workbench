@@ -109,7 +109,7 @@ export function buildContainerCommand(
     const uid = hostOpts?.uid ?? (typeof process.getuid === 'function' ? process.getuid() : undefined);
     const gid = hostOpts?.gid ?? (typeof process.getgid === 'function' ? process.getgid() : undefined);
     if (uid !== undefined && gid !== undefined) {
-      args.push('-u', `${uid}:${gid}`, '-e', 'HOME=/tmp');
+      args.push('-u', `${uid}:${gid}`, '-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp', '-e', 'USER=fem', '-e', 'LOGNAME=fem');
     }
   }
   if (platform) args.push('--platform', platform);
@@ -298,6 +298,22 @@ export function isImageMatchingSolver(imageRef: string, solver: ContainerSolverK
   return /dolfinx|fenics/.test(lower);
 }
 
+function containerImagePriority(imageRef: string, solver: ContainerSolverKind, prefLower: string): number {
+  const lower = imageRef.toLowerCase();
+  if (prefLower && lower === prefLower) return 4;
+  if (solver === 'code_aster') {
+    if (/simvia\/code[_-]?aster/.test(lower)) return 3;
+    if (/code[_-]?aster|salome[_-]?meca/.test(lower)) return 2;
+    return isImageMatchingSolver(imageRef, solver) ? 1 : 0;
+  }
+  if (solver === 'salome') {
+    if (/simvia\/salome/.test(lower)) return 3;
+    return isImageMatchingSolver(imageRef, solver) ? 2 : 0;
+  }
+  if (/dolfinx\/dolfinx/.test(lower)) return 3;
+  return isImageMatchingSolver(imageRef, solver) ? 2 : 0;
+}
+
 /**
  * Rank local Docker/Podman images so solver-matching images (and the preferred default tag) appear first.
  */
@@ -310,10 +326,9 @@ export function rankContainerImagesForSolver(
   return images
     .map((img) => ({ ...img, matchesSolver: isImageMatchingSolver(img.ref, solver) }))
     .sort((a, b) => {
-      const aPref = prefLower && a.ref.toLowerCase() === prefLower ? 1 : 0;
-      const bPref = prefLower && b.ref.toLowerCase() === prefLower ? 1 : 0;
-      if (aPref !== bPref) return bPref - aPref;
-      if (a.matchesSolver !== b.matchesSolver) return a.matchesSolver ? -1 : 1;
+      const aPrio = containerImagePriority(a.ref, solver, prefLower);
+      const bPrio = containerImagePriority(b.ref, solver, prefLower);
+      if (aPrio !== bPrio) return bPrio - aPrio;
       return a.ref.localeCompare(b.ref);
     });
 }
@@ -415,6 +430,24 @@ async function resolveContainerEngineForRunner(
   return probes.detectContainerEngine();
 }
 
+export const DEFAULT_CODE_ASTER_DOCKER_IMAGE = 'simvia/code_aster:stable';
+
+/**
+ * Build container inner arguments for Code_Aster so both PATH-installed images
+ * (`local/code-aster:latest`) and official Spack images (`simvia/code_aster:stable`,
+ * which require `source /opt/activate.sh`) invoke `run_aster` reliably without shell injection
+ * or positional-parameter clobbering (`$1` is captured and shifted before sourcing `/opt/activate.sh`).
+ */
+export function buildCodeAsterContainerArgs(targetFile: string): string[] {
+  return [
+    'bash',
+    '-c',
+    '_f="$1"; shift; command -v run_aster >/dev/null 2>&1 || { test -f /opt/activate.sh && . /opt/activate.sh >/dev/null 2>&1 || true; }; exec run_aster "$_f"',
+    '--',
+    targetFile,
+  ];
+}
+
 export interface CodeAsterRuntimeConfig {
   runner: string;
   singularityImage: string;
@@ -505,7 +538,7 @@ export async function resolveCodeAsterExecution(
           imageTag,
           dockerPlatform,
           cfg.workDir,
-          ['run_aster', cfg.targetFile],
+          buildCodeAsterContainerArgs(cfg.targetFile),
           { platform: cfg.platform, executableOverride: enginePath }
         );
       }

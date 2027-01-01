@@ -2,9 +2,9 @@ import { AsmeLinearizationResult, ExtremeTupleRow, HistogramSummary } from './ca
 import { LineSample } from './filters.js';
 
 export const COLORMAP_CHOICES = [
+  'Blue to Red Rainbow',
   'Cool to Warm',
   'Cool to Warm (Extended)',
-  'Blue to Red Rainbow',
   'Turbo',
   'Rainbow Desaturated',
   'Viridis (matplotlib)',

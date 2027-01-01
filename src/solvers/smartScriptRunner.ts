@@ -14,6 +14,7 @@ import {
 import { FenicsxRunner } from './fenicsxRunner.js';
 import { executeTrackedFemTask } from './femTaskRunner.js';
 import {
+  DEFAULT_CODE_ASTER_DOCKER_IMAGE,
   expandCommandTemplate,
   isCustomCommandTemplate,
   resolveCodeAsterExecution,
@@ -265,7 +266,7 @@ export class SmartScriptRunner {
       const resolved = await resolveCodeAsterExecution({
         runner: cfg.get<string>('codeAster.runner', 'auto').trim() || 'auto',
         singularityImage: cfg.get<string>('codeAster.singularityImage', '').trim(),
-        dockerImage: cfg.get<string>('codeAster.dockerImage', 'local/code-aster:latest').trim(),
+        dockerImage: cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE).trim(),
         dockerPlatform: cfg.get<string>('codeAster.dockerPlatform', ''),
         workDir: scriptDir,
         targetFile: scriptName,
