@@ -290,10 +290,10 @@ export function parseDockerImagesOutput(stdout: string): LocalContainerImage[] {
 export function isImageMatchingSolver(imageRef: string, solver: ContainerSolverKind): boolean {
   const lower = imageRef.toLowerCase();
   if (solver === 'code_aster') {
-    return /code[_-]?aster|salome[_-]?meca|\baster\b|aster[-_]/.test(lower);
+    return /code[_-]?aster|\baster\b|aster[-_]/.test(lower);
   }
   if (solver === 'salome') {
-    return /salome/.test(lower);
+    return /salome/.test(lower) && !/salome[_-]?meca/.test(lower);
   }
   return /dolfinx|fenics/.test(lower);
 }
@@ -303,7 +303,7 @@ function containerImagePriority(imageRef: string, solver: ContainerSolverKind, p
   if (prefLower && lower === prefLower) return 4;
   if (solver === 'code_aster') {
     if (/simvia\/code[_-]?aster/.test(lower)) return 3;
-    if (/code[_-]?aster|salome[_-]?meca/.test(lower)) return 2;
+    if (/code[_-]?aster/.test(lower)) return 2;
     return isImageMatchingSolver(imageRef, solver) ? 1 : 0;
   }
   if (solver === 'salome') {
@@ -450,7 +450,6 @@ export function buildCodeAsterContainerArgs(targetFile: string): string[] {
 
 export interface CodeAsterRuntimeConfig {
   runner: string;
-  singularityImage: string;
   dockerImage: string;
   dockerPlatform: string;
   workDir: string;
@@ -465,8 +464,7 @@ export interface CodeAsterRuntimeConfig {
  * Unified Code_Aster runtime resolver:
  * 1. Custom command template (`{file}` / `{stem}` / `{dir}` / `{wslDir}`)
  * 2. Native / `.deb` / Conda (`run_aster`, `as_run`, `cave`, or explicit path)
- * 3. Singularity / Apptainer `.sif` (official Salome-Meca container format)
- * 4. Docker / Podman container image
+ * 3. Docker / Podman container image (`simvia/code_aster:stable` or local `*aster*`)
  */
 export async function resolveCodeAsterExecution(
   cfg: CodeAsterRuntimeConfig,
@@ -486,8 +484,7 @@ export async function resolveCodeAsterExecution(
   }
 
   // 1. Native / .deb / Conda
-  const isExplicitContainer =
-    runner === 'docker' || runner === 'podman' || runner === 'singularity' || runner === 'apptainer';
+  const isExplicitContainer = runner === 'docker' || runner === 'podman';
   if (!isExplicitContainer) {
     const candidates = runner === 'auto' ? (cfg.mode === 'export' ? ['run_aster', 'as_run', 'cave'] : ['run_aster']) : [runner];
     for (const bin of candidates) {
@@ -505,17 +502,7 @@ export async function resolveCodeAsterExecution(
     }
   }
 
-  // 2. Singularity / Apptainer (.sif — official Salome-Meca format)
-  if ((runner === 'auto' || runner === 'singularity' || runner === 'apptainer') && cfg.singularityImage.trim()) {
-    const sifPath = cfg.singularityImage.trim();
-    const singEngine = await resolveSingularityEngineForRunner(runner, probes);
-    if (singEngine && (await probes.fileExists(sifPath))) {
-      const singPath = await resolveExecutableForProbe(singEngine, probes);
-      return buildSingularityCommand(singEngine, sifPath, cfg.workDir, ['run_aster', cfg.targetFile], singPath);
-    }
-  }
-
-  // 3. Docker / Podman
+  // 2. Docker / Podman
   if (runner === 'auto' || runner === 'docker' || runner === 'podman') {
     const containerEngine = await resolveContainerEngineForRunner(runner, probes);
     if (containerEngine) {
@@ -550,9 +537,6 @@ export async function resolveCodeAsterExecution(
 
 export interface SalomeRuntimeConfig {
   runner: string;
-  singularityImage: string;
-  /** Optional fallback to Code_Aster's Salome-Meca `.sif` since Salome-Meca bundles both Salome & Code_Aster. */
-  fallbackSingularityImage?: string;
   dockerImage: string;
   dockerPlatform?: string;
   workDir: string;
@@ -578,8 +562,7 @@ export async function resolveSalomeExecution(
     };
   }
 
-  const isExplicitContainer =
-    runner === 'docker' || runner === 'podman' || runner === 'singularity' || runner === 'apptainer';
+  const isExplicitContainer = runner === 'docker' || runner === 'podman';
   if (!isExplicitContainer) {
     const salomeBin = runner === 'auto' ? 'salome' : runner;
     if (await probes.commandExists(salomeBin)) {
@@ -590,21 +573,6 @@ export async function resolveSalomeExecution(
         executable: execPath,
         args: ['-t', '--shutdown-servers=1', cfg.scriptName],
       };
-    }
-  }
-
-  const sifPath = cfg.singularityImage.trim() || (cfg.fallbackSingularityImage ?? '').trim();
-  if ((runner === 'auto' || runner === 'singularity' || runner === 'apptainer') && sifPath) {
-    const singEngine = await resolveSingularityEngineForRunner(runner, probes);
-    if (singEngine && (await probes.fileExists(sifPath))) {
-      const singPath = await resolveExecutableForProbe(singEngine, probes);
-      return buildSingularityCommand(
-        singEngine,
-        sifPath,
-        cfg.workDir,
-        ['salome', '-t', '--shutdown-servers=1', cfg.scriptName],
-        singPath
-      );
     }
   }
 

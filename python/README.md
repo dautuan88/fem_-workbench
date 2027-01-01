@@ -8,7 +8,7 @@ Standalone, MIT-licensed Python FEM data backend powering **FEM Workbench for VS
 - Pure `numpy` + `h5py` support for:
   - `.vtu`, `.vtp`, `.vtk` (ASCII, base64 inline, and appended raw/zlib-compressed binary)
   - `.pvd` multi-timestep ParaView collections
-  - `.med` / `.rmed` (Salome-Meca / Code_Aster HDF5 meshes & fields including `NOEU`, `ELNO`, `ELGA`)
+  - `.med` / `.rmed` (Code_Aster / Salome HDF5 meshes & fields including `NOEU`, `ELNO`, `ELGA`)
   - `.xdmf` / `.h5` (FEniCSx temporal meshes & point/cell attributes)
   - `.npz` smart inspector & converter (distinguishing mesh+fields archives from DOF-only archives)
   - `.bp` ADIOS2 inspection and optional `adios2`/`vtk` reading

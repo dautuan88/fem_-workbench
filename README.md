@@ -4,7 +4,7 @@
 
 # FEM Workbench for VS Code
 
-**Multi-solver Finite Element Analysis (FEM) Workbench & interactive 3D VTK/VTU/VTP/PVTU/MED/RMED/XDMF/Z-set postprocessor directly inside VS Code — built for Code_Aster, Salome-Meca, FEniCSx (DOLFINx), Gmsh, Z-set (ZéBuLoN), Abaqus, ANSYS, and Remote SSH workflows.**
+**Multi-solver Finite Element Analysis (FEM) Workbench & interactive 3D VTK/VTU/VTP/PVTU/MED/RMED/XDMF/Z-set postprocessor directly inside VS Code — built for Code_Aster, Salome, FEniCSx (DOLFINx), Gmsh, Z-set (ZéBuLoN), Abaqus, ANSYS, and Remote SSH workflows.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -26,12 +26,12 @@
 - **FEniCSx / DOLFINx Live Execution (`.py` → Depth-2 Auto-Opened `.pvd`/`.xdmf` + SMESH `#N`/`#E` & Quality)**: Runs Serial, MPI, or Docker (`dolfinx/dolfinx:stable`) scripts with live terminal logs and automatically discovers & opens newly generated results even inside nested subdirectories (e.g. `post_results/sub_run/fenicsx_sub.pvd`), ready for immediate SMESH `#N`/`#E` ID overlay and Zero-Python **Mesh Quality / Controls**.
 - **Commercial Solvers (`Abaqus`, `ANSYS`, `Z-set`)**: Zero-Python result & mesh visualization (`.inp`/`.dat`/`.fil`/`.cdb`/`.geof`/`.ut`/`.odb` bridge) and runner configurators are included; live commercial solver execution demos will be added once verified on licensed workstations.
 
-### Video Demo: Smart Mesh & Solver Workflows — Gmsh Python, Salome-Meca & Z-set (ZéBuLoN)
+### Video Demo: Smart Mesh & Solver Workflows — Gmsh Python, Salome & Z-set (ZéBuLoN)
 
-![Gmsh Python Script to 3D Mesh, Salome-Meca & Z-set Live Demo](media/gmsh_zset_salome_demo.gif)
+![Gmsh Python Script to 3D Mesh, Salome & Z-set Live Demo](media/gmsh_zset_salome_demo.gif)
 
 - **Gmsh Python Script → 1-Click 3D Mesh (`import gmsh` / `from gmsh import ...` / `import pygmsh`)**: Open any Gmsh Python script and click the inline **CodeLens (`▶ Generate Gmsh Mesh & Visualize`)** or the **Editor Title Bar Play button** — FEM Workbench executes your script and automatically opens the generated 3D mesh (`.msh`/`.med`/`.vtu`) side-by-side in the WebGL viewer with mesh quality metrics (`SICN`, `Gamma`, `AR`) and CAD surface tag picking.
-- **Salome / Salome-Meca Script Execution (`import salome` / `import salome_notebook` / `SMESH` / `GEOM`)**: Automatically detects Salome Python meshing scripts and launches them via **Native `salome -t`**, **Singularity / Apptainer `.sif`** (`salome_meca*.sif` with `--cleanenv`), **Docker / Podman**, or a **Custom Command Template**, auto-opening generated `.med`/`.rmed` meshes beside the editor.
+- **Salome Script Execution (`import salome` / `import salome_notebook` / `SMESH` / `GEOM`)**: Automatically detects Salome Python meshing scripts and launches them via **Docker / Podman** (`simvia/salome:latest`), **Native `salome -t`**, or a **Custom Command Template**, auto-opening generated `.med`/`.rmed` meshes beside the editor.
 - **Z-set (ZéBuLoN) Zero-Python Postprocessing & `Zrun` Runner**: Open `.geof` meshes and `.ut`/`.utp` (+ `.node`/`.ctnod`/`.integ`) multi-timestep results directly with **Zero Python** (automatic `U`, 6-component `SIG`/`ETO`/`EIN`, `SIG_VonMises`, Principal Stresses `σ1/σ2/σ3`, and Multi-Case CSV), plus 1-click **`▶ Run Z-set (Zrun) & Visualize`** CodeLens on Z-set `.inp` decks and `Muscat`/`BasicTools`/`zset` Python scripts.
 
 ---
@@ -40,7 +40,7 @@
 
 Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaView, **FEM Workbench** combines:
 
-- **Zero-Python First-Priority File Viewer**: Opens pre-existing meshes and simulation results **without Python** on Windows, macOS, Linux, and Remote SSH — covering VTK (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`), Code_Aster / Salome-Meca (`.med`, `.rmed` via lazy WebAssembly `libhdf5` including `NOEU`/`ELNO`/`ELGA` clouds, `FAS`/`GRO` groups & Von Mises), Gmsh (`.msh` v2/v4 ASCII & binary), Abaqus (`.inp` assemblies/sets/surfaces/`*BOUNDARY`/`*CLOAD`), ANSYS (`.cdb` NBLOCK/EBLOCK/CMBLOCK), FEniCSx (`.xdmf` + HDF5), plus honest offline `.odb`/`.rst`/`.rth` diagnostic cards with companion-file discovery. Python is reserved strictly for generating meshes from CAD/scripts (`.geo`, `.step`, `.py`), running Code_Aster/FEniCSx solvers, and optional volumetric solid slicing.
+- **Zero-Python First-Priority File Viewer**: Opens pre-existing meshes and simulation results **without Python** on Windows, macOS, Linux, and Remote SSH — covering VTK (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`), Code_Aster / Salome (`.med`, `.rmed` via lazy WebAssembly `libhdf5` including `NOEU`/`ELNO`/`ELGA` clouds, `FAS`/`GRO` groups & Von Mises), Gmsh (`.msh` v2/v4 ASCII & binary), Abaqus (`.inp` assemblies/sets/surfaces/`*BOUNDARY`/`*CLOAD`), ANSYS (`.cdb` NBLOCK/EBLOCK/CMBLOCK), FEniCSx (`.xdmf` + HDF5), plus honest offline `.odb`/`.rst`/`.rth` diagnostic cards with companion-file discovery. Python is reserved strictly for generating meshes from CAD/scripts (`.geo`, `.step`, `.py`), running Code_Aster/FEniCSx solvers, and optional volumetric solid slicing.
 - **Standalone Python FEM Backend (`fem-workbench-core`)**: MIT-licensed Python library (`numpy` + lazy `h5py`, with optional `gmsh`/`meshio`/`adios2`) handling Code_Aster `.med`/`.rmed` (including `NOEU`, `NOE.<TYPE>` `ELNO`, `MAI.<TYPE>` `ELGA` Gauss-point clouds, and `MED_NO_PROFILE_INTERNAL` profiles), FEniCSx `.pvd`/`.pvtu`/`.xdmf`, `.bp` ADIOS2 inspection, Abaqus `.inp`, ANSYS `.cdb`, and smart `.npz` (`champs_fenics.npz`) validation.
 - **Remote SSH Native**: Extension Host and Python backend execute on your remote Linux/Ubuntu compute server while streaming compact 4-byte aligned binary buffers (`FWB1`/`FWBZ` zlib-compressed) in chunks to the local VS Code Webview.
 - **Solver-Agnostic Architecture**: One shared postprocessor across **Code_Aster**, **FEniCSx (DOLFINx)**, and **Gmsh** rather than duplicating viewers per solver.
@@ -73,7 +73,7 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 4. **Environments & Solvers (Optional, Non-Invasive)**:
    - Restricted workstation without admin rights? Keep **Status Bar → `FEM: Visualizer Mode`** (`femWorkbench.operatingMode = "visualizer-only"`).
    - Need live meshing from `.geo`/`.step`/`.py` scripts, Code_Aster/FEniCSx solver execution, or solid volumetric slicing: run **Setup Local Python & Gmsh (`.venv` — Opt-In)** or pick an existing Conda/venv via **Select FEM Python Environment**.
-   - Run **FEniCSx (`Serial` / `MPI` / Docker)**, **Code_Aster (`.export` / Docker / `.sif` / `run_aster`)**, and **Salome / Salome-Meca (`.py` → `.med`)** directly via right-click, CodeLens, or the **FEM Project Explorer** sidebar — with automatic live solver terminal logs, a **Running Job Status Bar** (`Show Live Terminal` / `Stop`), live-polling **Code_Aster Convergence Monitor**, and **automatic side-by-side 3D Viewer opening** of newly generated results (`.rmed`, `.pvd`, `.xdmf`, `.vtu`, `.ut`, `.odb`, `.med`, `.msh`, including nested output subdirectories). Use **FEM Workbench: Configure Solver Runner, Path & Docker Version** (or the Status Bar **Environment Hub**) to browse executables/`.sif` images or choose between multiple locally installed Docker/Podman image versions for **Code_Aster**, **Salome**, **FEniCSx**, **Z-set**, **Abaqus**, and **ANSYS**.
+   - Run **FEniCSx (`Serial` / `MPI` / Docker)**, **Code_Aster (`.export` / Docker `simvia/code_aster:stable` / `run_aster`)**, and **Salome (`.py` → `.med` via Docker `simvia/salome:latest` / `salome -t`)** directly via right-click, CodeLens, or the **FEM Project Explorer** sidebar — with automatic live solver terminal logs, a **Running Job Status Bar** (`Show Live Terminal` / `Stop`), live-polling **Code_Aster Convergence Monitor**, and **automatic side-by-side 3D Viewer opening** of newly generated results (`.rmed`, `.pvd`, `.xdmf`, `.vtu`, `.ut`, `.odb`, `.med`, `.msh`, including nested output subdirectories). Use **FEM Workbench: Configure Solver Runner, Path & Docker Version** (or the Status Bar **Environment Hub**) to browse executables or choose between multiple locally installed Docker/Podman image versions for **Code_Aster**, **Salome**, **FEniCSx**, **Z-set**, **Abaqus**, and **ANSYS**.
 
 ---
 
@@ -137,7 +137,7 @@ At the default setting (`femWorkbench.backendMode = "auto"`), FEM Workbench auto
 - **`.export` Form Editor**: Bi-directional graphical editor for Code_Aster `.export` studies (parameters `P` + file/unit table `F`, file browser, duplicate logical unit & missing-input validation, one-click Run & Validate).
 - **`.comm` Language Support & Study Validator**: 27 clean-room MIT Code_Aster command snippets, hover signatures, **`SignatureHelpProvider`**, **`INCLUDE`/`POURSUITE`** cross-file concept validation, live Python `code_aster.Cata.Commands` catalog extractor (`femWorkbench.extractCodeAsterCatalog`), and `.comm` ↔ `.export` `UNITE` checks.
 - **Study Generator**: Command **FEM Workbench: Generate Simulation Study** generates ready-to-run **Code_Aster** (`.comm` + `.export`) or **FEniCSx** (`.py`) templates for Static Elasticity, Modal Analysis, and Steady Thermal problems + `fem-workbench.json`.
-- **Execution, Multi-Runtime Adapter & Smart Script Runner**: Runs **Code_Aster**, **Salome / Salome-Meca**, **FEniCSx (DOLFINx Serial & MPI)**, and **Z-set (`Zrun`)** seamlessly across **Native / `.deb` / Conda**, **Singularity / Apptainer `.sif`** (official Salome-Meca & HPC containers with `--cleanenv`), **Docker / Podman** (with automatic local image discovery, interactive **Docker Image & Version Picker**, `dolfinx/dolfinx:stable`, `simvia/salome:latest`, and Linux `-u uid:gid` ownership preservation), and **Custom Command Templates** (`{file}`, `{stem}`, `{dir}`, `{wslDir}`, `{ranks}` for WSL2 / HPC `module load`). Opens a **Live `.mess` Newton Convergence Monitor** (`RESI_GLOB_RELA`/`MAXI`), routes `.mess` errors/alarms to **Problems**, and auto-opens generated results side-by-side. Opening any `.py` script importing `gmsh`, `salome`, `code_aster`, `dolfinx`, `abaqus`/`odbAccess`, `ansys.mapdl`/`ansys.dpf`, or `Muscat`/`BasicTools`/`zset` displays a 1-click **CodeLens** (`▶ Run ... & Visualize`) and editor toolbar button that runs the script and auto-opens the newest generated mesh or result file beside the editor.
+- **Execution, Multi-Runtime Adapter & Smart Script Runner**: Runs **Code_Aster**, **Salome**, **FEniCSx (DOLFINx Serial & MPI)**, and **Z-set (`Zrun`)** seamlessly across **Docker / Podman** (recommended — with automatic local image discovery, interactive **Docker Image & Version Picker**, `simvia/code_aster:stable`, `simvia/salome:latest`, `dolfinx/dolfinx:stable`, and Linux `-u uid:gid` ownership preservation), **Native / `.deb` / Conda**, and **Custom Command Templates** (`{file}`, `{stem}`, `{dir}`, `{wslDir}`, `{ranks}` for WSL2 / HPC `module load`). Opens a **Live `.mess` Newton Convergence Monitor** (`RESI_GLOB_RELA`/`MAXI`), routes `.mess` errors/alarms to **Problems**, and auto-opens generated results side-by-side. Opening any `.py` script importing `gmsh`, `salome`, `code_aster`, `dolfinx`, `abaqus`/`odbAccess`, `ansys.mapdl`/`ansys.dpf`, or `Muscat`/`BasicTools`/`zset` displays a 1-click **CodeLens** (`▶ Run ... & Visualize`) and editor toolbar button that runs the script and auto-opens the newest generated mesh or result file beside the editor.
 
 ### Z-set (ZéBuLoN) Zero-Python Support
 - **`.geof` Meshes & `.ut` / `.utp` Multi-Timestep Results (100% Zero-Python)**: Open Z-set `.geof` meshes (all 1D/2D/3D linear & quadratic elements `c3d4/5/6/8/10/13/15/20`, `c2d3/4/6/8`, `nset`/`elset`/`faset`/`liset`) and `.ut`/`.utp` results (`.node`, `.ctnod`, and Gauss-point `.integ` with auto endianness/precision detection) without installing Z-set or Python. Automatically assembles displacement vector `U`, symmetric 6-component stress/strain tensors (`SIG`, `ETO`, `EIN`), and `SIG_VonMises` — unlocking Principal Stresses (`σ1/σ2/σ3`), Hydrostatic (`σm`), Triaxiality (`η`), and ASME VIII Div.2 Stress Linearization.
@@ -166,7 +166,7 @@ At the default setting (`femWorkbench.backendMode = "auto"`), FEM Workbench auto
 | `.inp`, `.dat`, `.fil`, `.frd` | Zero-Python (TS) & Python | Abaqus parts/assemblies/sets/`*BOUNDARY`/`*CLOAD` + `.dat`/`.fil`/CalculiX `.frd` results, plus conflict-free Z-set `.inp` sniffing |
 | `.cdb` | Zero-Python (TS) & Python | ANSYS `NBLOCK`/`EBLOCK`/`CMBLOCK`/`ET` mesh & components |
 | `.odb`, `.rst`, `.rth` | 3-Tier Fallback / Diagnostic | Local/Remote-SSH `abaqus python`, companion `.fil`/`.frd` auto-pairing, standalone `odb_to_vtu.py` generator & honest vendor-runtime guidance |
-| `.med`, `.rmed` | Zero-Python (WASM HDF5) & Python (`h5py`) | Code_Aster / Salome-Meca HDF5 meshes, groups (`FAS`), timesteps (`NDT`/`PDT`), `NOEU`, `ELNO`, and `ELGA` Gauss-point fields |
+| `.med`, `.rmed` | Zero-Python (WASM HDF5) & Python (`h5py`) | Code_Aster / Salome HDF5 meshes, groups (`FAS`), timesteps (`NDT`/`PDT`), `NOEU`, `ELNO`, and `ELGA` Gauss-point fields |
 | `.xdmf`, `.xmf` | Zero-Python (WASM HDF5) & Python (`h5py`) | FEniCSx `XDMFFile` static & temporal collections |
 | `.npz` | Python (`numpy`) | Smart inspector distinguishing self-contained mesh+field archives from DOF-vector-only exports |
 | `.bp` | Python (`adios2` opt.) | ADIOS2 directory inspector and reader when `adios2` is installed |
@@ -188,7 +188,7 @@ Open the folder in VS Code and press **F5** (configured in `.vscode/launch.json`
 - `examples/pressure_vessel.vtp` (cylindrical shell with `Temperature_K`)
 - `examples/modal_plate.vtk` (plate vibration mode shape)
 
-### 2. Installing Open-Source FEA Solvers (Gmsh, FEniCSx, Salome / Salome-Meca, Code_Aster)
+### 2. Installing Open-Source FEA Solvers (Gmsh, FEniCSx, Salome, Code_Aster)
 
 FEM Workbench never requires solvers on your local laptop and **never installs packages automatically without your consent**. Pre-existing meshes and results open **100% Zero-Python**. When you want to generate meshes from scripts or run FEA calculations, you can either run **FEM Workbench: Install Open-Source FEA Solver** (`Environment Hub → Install Open-Source Solvers...`) for guided opt-in installation in a visible terminal, or install directly:
 
@@ -196,10 +196,10 @@ FEM Workbench never requires solvers on your local laptop and **never installs p
 |---|---|---|
 | **Gmsh** (`.geo` / `.step` / `.py`) | — (native pip wheel is faster) | **1-Click inside VS Code**: `Setup Local Python & Gmsh (.venv — Opt-In)` or `pip install numpy h5py gmsh` |
 | **FEniCSx / DOLFINx** (Serial & MPI) | `docker pull dolfinx/dolfinx:stable` | **Conda (macOS/Linux)**: `conda create -n fem-dolfinx -c conda-forge fenics-dolfinx mpich h5py`<br>**Ubuntu `.deb`**: `sudo add-apt-repository ppa:fenics-packages/fenics && sudo apt install fenicsx`<br>**HPC `.sif`**: `apptainer pull dolfinx.sif docker://dolfinx/dolfinx:stable` |
-| **Salome / Salome-Meca** (`.py` → `.med`) | `docker pull --platform linux/amd64 simvia/salome:latest` *(any tag e.g. `:9.16.0` auto-detected)* | Official Linux installer or **Salome-Meca `.sif`** from [salome-platform.org](https://www.salome-platform.org/) / [code-aster.org](https://code-aster.org/) |
-| **Code_Aster** (`.export` / `.comm` / `.py`) | `docker pull --platform linux/amd64 simvia/code_aster:stable` *(other official tags: `:18.1.0`, `:17.4.22`, `:oldstable`; any local `*aster*` tag auto-detected)* | Official **Salome-Meca Singularity/Apptainer `.sif`** (Linux / WSL2 / HPC) or native `run_aster` / `as_run` / `cave` |
+| **Salome** (`.py` → `.med`) | `docker pull --platform linux/amd64 simvia/salome:latest` *(any tag e.g. `:9.16.0` auto-detected)* | Official Linux installer from [salome-platform.org](https://www.salome-platform.org/) |
+| **Code_Aster** (`.export` / `.comm` / `.py`) | `docker pull --platform linux/amd64 simvia/code_aster:stable` *(recommended; other official tags: `:18.1.0`, `:17.4.22`, `:oldstable`; any local `*aster*` tag auto-detected)* | Native `run_aster` / `as_run` / `cave` (Linux / WSL2 / HPC) |
 
-- **Choose Paths & Docker Versions**: Open **Status Bar → Environment Hub → Configure Solver Runners, Paths & Docker Versions...** (`FEM Workbench: Configure Solver Runner, Path & Docker Version`) to browse any executable, select a `.sif` container, define a custom HPC/WSL2 template, or pick between multiple locally installed Docker/Podman image tags for **Code_Aster**, **Salome / Salome-Meca**, **FEniCSx / DOLFINx**, **Z-set**, **Abaqus**, and **ANSYS**.
+- **Choose Paths & Docker Versions**: Open **Status Bar → Environment Hub → Configure Solver Runners, Paths & Docker Versions...** (`FEM Workbench: Configure Solver Runner, Path & Docker Version`) to browse any executable, define a custom HPC/WSL2 template, or pick between multiple locally installed Docker/Podman image tags for **Code_Aster**, **Salome**, **FEniCSx / DOLFINx**, **Z-set**, **Abaqus**, and **ANSYS**.
 - **Auto-Discovery**: GUI VS Code automatically probes standard Docker/Podman/Homebrew/Conda paths and discovers installed Conda `dolfinx` environments even when your workspace uses a separate `.venv` for Gmsh.
 - **Visualizer-Only Mode**: On restricted corporate laptops without admin rights, switch **Status Bar → `FEM: Visualizer Mode`** (`femWorkbench.operatingMode = "visualizer-only"`) to silence all solver prompts while keeping full Zero-Python 3D visualization active.
 
@@ -208,7 +208,7 @@ FEM Workbench never requires solvers on your local laptop and **never installs p
 | **Zero-Python Viewer & Editors** (`.vtu`/`.pvtu`/`.vtp`/`.vtk`/`.pvd`/`.med`/`.rmed`/`.msh`/`.geof`/`.ut`/`.inp`/`.cdb`/`.xdmf`) | Native | Native | Native |
 | **Python Core (`numpy`, `h5py`) & `gmsh` wheel** | Native | Native | Native |
 | **FEniCSx (`dolfinx`)** | Native (`.deb` / `conda` / Docker / `.sif`) | Native (`conda-forge`) or Docker (`arm64`/`amd64`) | Docker, **WSL2 (Ubuntu)**, or **Remote SSH** |
-| **Salome & Code_Aster (`salome`, `run_aster`)** | Native / Salome-Meca `.sif` / Docker | Docker (`linux/amd64`) or **Remote SSH** | Docker, **WSL2 (Ubuntu)**, or **Remote SSH** |
+| **Salome & Code_Aster (`salome`, `run_aster`)** | Docker (`simvia/code_aster:stable`, `simvia/salome:latest`) / Native | Docker (`linux/amd64`) or **Remote SSH** | Docker, **WSL2 (Ubuntu)**, or **Remote SSH** |
 
 ```bash
 pip install -e "./python[dev]"

@@ -2201,17 +2201,18 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
           `v0.8.0: Expected '${expectedSolver}' in Configure Solver Runner QuickPick, got: ${solverListText.slice(0, 300)}`
         );
       }
+      assert.ok(!solverListText.includes('Salome-Meca'), 'v0.15.0: Salome-Meca must be removed from solver QuickPick');
       await driveQuickPick(wbCdp, 'Code_Aster');
-      await waitForQuickInput(wbCdp, 'Singularity');
+      await waitForQuickInput(wbCdp, 'Docker / Podman');
       const caOptsText = await wbCdp.evalJs(`document.querySelector('.quick-input-widget')?.textContent || ''`);
-      assert.ok(caOptsText.includes('Singularity (.sif)'), 'Expected Singularity (.sif) option for Code_Aster');
+      assert.ok(!caOptsText.includes('Singularity'), 'v0.15.0: Singularity (.sif) must be removed from Code_Aster QuickPick');
       assert.ok(caOptsText.includes('Docker / Podman Image & Version'), 'Expected Docker / Podman Image & Version option');
       await driveQuickPick(wbCdp, 'Docker / Podman Image & Version');
       await waitForQuickInput(wbCdp, HAS_DOCKER_ASTER ? 'aster' : 'Enter custom Docker');
       const dockerListText = await wbCdp.evalJs(`document.querySelector('.quick-input-widget')?.textContent || ''`);
       if (HAS_DOCKER_ASTER) {
         assert.ok(
-          /aster|salome_meca/i.test(dockerListText),
+          /aster/i.test(dockerListText),
           `v0.8.0: Expected local Docker Code_Aster image tags in version picker, got: ${dockerListText.slice(0, 300)}`
         );
       }
@@ -2638,7 +2639,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but DOLFINx environment was not found.');
   }
 
-  // 10c. Live Salome / Salome-Meca Docker Python Meshing -> Auto-Open .med in 3D Viewer
+  // 10c. Live Salome Docker Python Meshing -> Auto-Open .med in 3D Viewer
   if (HAS_DOCKER_SALOME) {
     const salomeDir = path.join(WS_DIR, 'salome_live_test');
     fs.mkdirSync(salomeDir, { recursive: true });

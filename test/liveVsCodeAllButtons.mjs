@@ -51,7 +51,7 @@ function detectDockerImageMatching(regex) {
 }
 
 function detectCodeAsterDocker() {
-  return detectDockerImageMatching(/code[_-]?aster|salome[_-]?meca|\baster\b|aster[-_]/i);
+  return detectDockerImageMatching(/code[_-]?aster|\baster\b|aster[-_]/i);
 }
 
 function prepareIsolatedWorkspace(wsDir, pyExe) {

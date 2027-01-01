@@ -748,7 +748,6 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
   const dockerExec = await resolveCodeAsterExecution(
     {
       runner: 'docker',
-      singularityImage: '',
       dockerImage: 'local/code-aster:latest',
       dockerPlatform: 'linux/amd64',
       workDir: '/tmp/study',
@@ -782,7 +781,6 @@ test('Environment onboarding helpers: mode detection, venv paths, error classifi
   const caveExec = await resolveCodeAsterExecution(
     {
       runner: 'auto',
-      singularityImage: '',
       dockerImage: '',
       dockerPlatform: '',
       workDir: '/tmp/study',
@@ -2701,36 +2699,7 @@ test('v0.5.0 SolverRuntimeAdapter: Native/.deb, Singularity/Apptainer .sif, Dock
     ...opts,
   });
 
-  // 2. Code_Aster: Native -> Apptainer .sif -> Podman -> Custom Template
-  const caSing = await resolveCodeAsterExecution(
-    {
-      runner: 'auto',
-      singularityImage: '/opt/salome_meca/salome_meca.sif',
-      dockerImage: 'local/code-aster:latest',
-      dockerPlatform: '',
-      workDir: '/work/study',
-      targetFile: 'pipe.export',
-      mode: 'export',
-    },
-    mkProbes({
-      detectSingularityEngine: async () => 'apptainer',
-      fileExists: async (p) => p === '/opt/salome_meca/salome_meca.sif',
-    })
-  );
-  assert.equal(caSing?.runtimeKind, 'singularity');
-  assert.equal(caSing?.executable, 'apptainer');
-  assert.deepEqual(caSing?.args, [
-    'exec',
-    '--cleanenv',
-    '--bind',
-    '/work/study:/work',
-    '--pwd',
-    '/work',
-    '/opt/salome_meca/salome_meca.sif',
-    'run_aster',
-    'pipe.export',
-  ]);
-
+  // 2. Code_Aster: Native -> Docker/Podman -> Custom Template (Salome-Meca .sif removed in v0.15.0)
   // Linux Docker adds -u uid:gid; Podman and macOS Docker do NOT
   const linuxDocker = buildContainerCommand('docker', 'dolfinx/dolfinx:stable', undefined, '/work/fx', ['python3', 'a.py'], {
     platform: 'linux',
@@ -2795,7 +2764,6 @@ test('v0.5.0 SolverRuntimeAdapter: Native/.deb, Singularity/Apptainer .sif, Dock
   const caPodman = await resolveCodeAsterExecution(
     {
       runner: 'auto',
-      singularityImage: '',
       dockerImage: 'local/code-aster:latest',
       dockerPlatform: '',
       workDir: '/work/study',
@@ -2812,24 +2780,22 @@ test('v0.5.0 SolverRuntimeAdapter: Native/.deb, Singularity/Apptainer .sif, Dock
   assert.equal(caPodman?.runtimeKind, 'podman');
   assert.equal(caPodman?.executable, 'podman');
 
-  // 3. Salome automatically shares Code_Aster's Salome-Meca .sif when salome.singularityImage is empty
-  const salShared = await resolveSalomeExecution(
+  // 3. Salome runs via Docker/Podman or Native `salome` (Salome-Meca .sif removed in v0.15.0)
+  const salDocker = await resolveSalomeExecution(
     {
       runner: 'auto',
-      singularityImage: '',
-      fallbackSingularityImage: '/opt/salome_meca/salome_meca.sif',
-      dockerImage: '',
+      dockerImage: 'simvia/salome:latest',
       workDir: '/work/mesh',
       scriptName: 'build_pipe.py',
     },
     mkProbes({
-      detectSingularityEngine: async () => 'singularity',
-      fileExists: async (p) => p === '/opt/salome_meca/salome_meca.sif',
+      detectContainerEngine: async () => 'docker',
+      containerImageExists: async (_eng, tag) => tag === 'simvia/salome:latest',
     })
   );
-  assert.equal(salShared?.runtimeKind, 'singularity');
-  assert.equal(salShared?.executable, 'singularity');
-  assert.deepEqual(salShared?.args.slice(-4), ['salome', '-t', '--shutdown-servers=1', 'build_pipe.py']);
+  assert.equal(salDocker?.runtimeKind, 'docker');
+  assert.equal(salDocker?.executable, 'docker');
+  assert.deepEqual(salDocker?.args.slice(-4), ['salome', '-t', '--shutdown-servers=1', 'build_pipe.py']);
 
   // 4. FEniCSx MPI in Docker container (dolfinx/dolfinx:stable) when native DOLFINx absent
   const fxDockerMpi = await resolveFenicsxExecution(
@@ -2932,7 +2898,6 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   const salAuto = await resolveSalomeExecution(
     {
       runner: 'auto',
-      singularityImage: '',
       dockerImage: '',
       workDir: '/work/mesh',
       scriptName: 'gen_pipe.py',
@@ -2950,7 +2915,6 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   const caAuto = await resolveCodeAsterExecution(
     {
       runner: 'auto',
-      singularityImage: '',
       dockerImage: 'nonexistent/aster:99',
       dockerPlatform: '',
       workDir: '/work/study',
@@ -2986,21 +2950,25 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   assert.ok(fxAuto?.args.includes('dolfinx/dolfinx:stable') || fxAuto?.args.includes('dolfinx/dolfinx:v0.9.0'));
 
   // 5. Chief Engineer REX regressions:
-  // (a) runner='singularity' falls back to apptainer on Apptainer-only HPC systems
-  const sifApptainer = await resolveCodeAsterExecution(
+  // (a) FEniCSx runner='singularity' falls back to apptainer on Apptainer-only HPC systems
+  const sifApptainer = await resolveFenicsxExecution(
     {
       runner: 'singularity',
-      singularityImage: '/opt/sif/salome_meca.sif',
+      customCommand: '',
+      singularityImage: '/opt/sif/dolfinx.sif',
       dockerImage: '',
-      dockerPlatform: '',
+      pythonExecutable: 'python3',
+      nativeDolfinxReady: false,
+      useMpi: false,
+      ranks: 1,
+      mpiCommand: 'mpirun',
       workDir: '/hpc/case',
-      targetFile: 'study.export',
-      mode: 'export',
+      scriptName: 'solve.py',
     },
     {
       commandExists: async (cmd) => cmd === 'apptainer',
       resolveCommand: async (cmd) => (cmd === 'apptainer' ? '/usr/bin/apptainer' : null),
-      fileExists: async (p) => p === '/opt/sif/salome_meca.sif',
+      fileExists: async (p) => p === '/opt/sif/dolfinx.sif',
       detectSingularityEngine: async () => 'apptainer',
       detectContainerEngine: async () => null,
       containerImageExists: async () => false,
@@ -3013,7 +2981,6 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   const caveFull = await resolveCodeAsterExecution(
     {
       runner: '/opt/aster/bin/cave',
-      singularityImage: '',
       dockerImage: '',
       dockerPlatform: '',
       workDir: '/work',
@@ -3176,7 +3143,6 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   const linuxAsterExec = await resolveCodeAsterExecution(
     {
       runner: 'docker',
-      singularityImage: '',
       dockerImage: 'simvia/code_aster:stable',
       dockerPlatform: '',
       workDir: '/home/eng/study',
@@ -3211,7 +3177,7 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   assert.ok(linuxAsterWithUid.args.includes('USER=fem'));
   assert.ok(linuxAsterWithUid.args.includes('LOGNAME=fem'));
 
-  // Priority ranking: official simvia/code_aster > code-aster/salome_meca > generic aster-* dev images
+  // Priority ranking: official simvia/code_aster > code-aster > generic aster-* dev images (no salome_meca)
   const rankedAster = rankContainerImagesForSolver(
     [
       { ref: 'aster-dev:latest', repository: 'aster-dev', tag: 'latest', size: '1GB' },
@@ -3224,4 +3190,7 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   assert.equal(rankedAster[0].ref, 'simvia/code_aster:18.1.0');
   assert.equal(rankedAster[1].ref, 'local/code-aster:latest');
   assert.equal(rankedAster[2].ref, 'aster-dev:latest');
+  assert.equal(isImageMatchingSolver('salome_meca:2024', 'code_aster'), false);
+  assert.equal(isImageMatchingSolver('salome_meca:2024', 'salome'), false);
+  assert.ok(!/salome[_ -]meca/i.test(guideMd), 'Setup guide must not reference removed Salome-Meca .sif workflow');
 });

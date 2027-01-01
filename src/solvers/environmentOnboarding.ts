@@ -201,14 +201,14 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
       },
       {
         label: '$(tools) Configure Solver Runners, Paths & Docker Versions...',
-        description: 'Code_Aster • Salome / Salome-Meca • FEniCSx • Z-set • Abaqus • ANSYS',
-        detail: 'Browse local executables, select .sif images, or pick installed Docker/Podman image versions per solver',
+        description: 'Code_Aster • Salome • FEniCSx • Z-set • Abaqus • ANSYS',
+        detail: 'Browse local executables or pick installed Docker/Podman image versions per solver',
         action: () => this.configureSolverRunnerInteractive(),
       },
       {
-        label: '$(beaker) Configure Code_Aster Runner (Native / Singularity .sif / Docker)',
+        label: '$(beaker) Configure Code_Aster Runner (Docker / Podman / Native)',
         description: vscode.workspace.getConfiguration('femWorkbench').get<string>('codeAster.runner', 'auto'),
-        detail: 'Quick shortcut for Code_Aster executable, .sif container, or local Docker image/tag',
+        detail: 'Quick shortcut for Code_Aster Docker image/tag or native executable',
         action: () => this.configureSolverRunnerInteractive('code_aster'),
       },
       {
@@ -313,13 +313,13 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
             id: 'code_aster',
             label: '$(beaker) Code_Aster',
             description: `${cfg.get<string>('codeAster.runner', 'auto')} | Docker: ${cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE)}`,
-            detail: 'Auto-detect, browse run_aster/as_run/cave, select .sif, or pick local Docker image version',
+            detail: 'Auto-detect, pick local Docker/Podman image version, or browse run_aster/as_run/cave',
           },
           {
             id: 'salome',
-            label: '$(circuit-board) Salome / Salome-Meca',
+            label: '$(circuit-board) Salome',
             description: `${cfg.get<string>('salome.runner', 'auto')} | Docker: ${cfg.get<string>('salome.dockerImage', '') || 'auto'}`,
-            detail: 'Auto-detect, browse salome executable, select .sif, or pick local Docker image version',
+            detail: 'Auto-detect, pick local Docker/Podman image version, or browse salome executable',
           },
           {
             id: 'fenicsx',
@@ -367,11 +367,10 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
   public async configureCodeAsterRunnerInteractive(): Promise<string | undefined> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const dockerImage = cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE);
-    const sifImage = cfg.get<string>('codeAster.singularityImage', '');
     const picked = await vscode.window.showQuickPick(
       [
         {
-          label: '$(search) Auto-Detect (Native run_aster/as_run/cave -> Singularity .sif -> Docker/Podman)',
+          label: '$(search) Auto-Detect (Native run_aster/as_run/cave -> Docker/Podman)',
           description: 'Recommended cross-platform default',
           choice: 'auto',
         },
@@ -379,11 +378,6 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           label: `$(vm) Select Local Docker / Podman Image & Version...`,
           description: dockerImage || 'Choose from locally installed Docker/Podman images',
           choice: 'docker',
-        },
-        {
-          label: `$(package) Select Salome-Meca / Code_Aster Singularity (.sif) Image...`,
-          description: sifImage || 'Official Salome-Meca Apptainer/Singularity container (Linux/HPC)',
-          choice: 'singularity',
         },
         {
           label: '$(folder-opened) Browse Executable / Wrapper Script...',
@@ -403,23 +397,6 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
       return this.browseCodeAsterRunnerInteractive();
     }
     const target = this.getConfigTarget();
-    if (picked.choice === 'singularity') {
-      const sifPicked = await vscode.window.showOpenDialog({
-        canSelectMany: false,
-        canSelectFiles: true,
-        canSelectFolders: false,
-        filters: { 'Singularity / Apptainer Image': ['sif', 'simg'] },
-        title: 'Select Salome-Meca / Code_Aster Singularity (.sif) Image',
-      });
-      if (!sifPicked || sifPicked.length === 0) return undefined;
-      await cfg.update('codeAster.singularityImage', sifPicked[0].fsPath, target);
-      await cfg.update('codeAster.runner', 'singularity', target);
-      await this.refreshStatusBar(true);
-      void vscode.window.showInformationMessage(
-        `FEM Workbench Code_Aster Singularity image set to '${path.basename(sifPicked[0].fsPath)}'.`
-      );
-      return 'singularity';
-    }
     if (picked.choice === 'docker') {
       const chosen = await this.pickDockerImageInteractive('code_aster', dockerImage, DEFAULT_CODE_ASTER_DOCKER_IMAGE);
       if (!chosen) return undefined;
@@ -454,11 +431,10 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
   public async configureSalomeRunnerInteractive(): Promise<string | undefined> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const dockerImage = cfg.get<string>('salome.dockerImage', '');
-    const sifImage = cfg.get<string>('salome.singularityImage', '');
     const picked = await vscode.window.showQuickPick(
       [
         {
-          label: '$(search) Auto-Detect (Native salome -> Singularity .sif -> Docker/Podman)',
+          label: '$(search) Auto-Detect (Native salome -> Docker/Podman)',
           description: 'Recommended cross-platform default',
           choice: 'auto',
         },
@@ -468,13 +444,8 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           choice: 'docker',
         },
         {
-          label: '$(package) Select Salome / Salome-Meca Singularity (.sif) Image...',
-          description: sifImage || 'Official Salome-Meca .sif container',
-          choice: 'singularity',
-        },
-        {
           label: '$(folder-opened) Browse Salome Executable / Wrapper Script...',
-          description: 'Pick salome, runSalome, salome_meca, .sh, or .bat',
+          description: 'Pick salome, runSalome, .sh, or .bat',
           choice: 'browse',
         },
         {
@@ -483,7 +454,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           choice: 'template',
         },
       ],
-      { placeHolder: 'Configure how FEM Workbench executes Salome / Salome-Meca meshing scripts' }
+      { placeHolder: 'Configure how FEM Workbench executes Salome meshing scripts' }
     );
     if (!picked) return undefined;
     const target = this.getConfigTarget();
@@ -493,30 +464,13 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
         canSelectMany: false,
         canSelectFiles: true,
         canSelectFolders: false,
-        title: 'Select Salome / Salome-Meca Executable or Wrapper Script',
+        title: 'Select Salome Executable or Wrapper Script',
       });
       if (!browsed || browsed.length === 0) return undefined;
       await cfg.update('salome.runner', browsed[0].fsPath, target);
       await this.refreshStatusBar(true);
       void vscode.window.showInformationMessage(`FEM Workbench Salome runner set to '${browsed[0].fsPath}'.`);
       return browsed[0].fsPath;
-    }
-    if (picked.choice === 'singularity') {
-      const sifPicked = await vscode.window.showOpenDialog({
-        canSelectMany: false,
-        canSelectFiles: true,
-        canSelectFolders: false,
-        filters: { 'Singularity / Apptainer Image': ['sif', 'simg'] },
-        title: 'Select Salome / Salome-Meca Singularity (.sif) Image',
-      });
-      if (!sifPicked || sifPicked.length === 0) return undefined;
-      await cfg.update('salome.singularityImage', sifPicked[0].fsPath, target);
-      await cfg.update('salome.runner', 'singularity', target);
-      await this.refreshStatusBar(true);
-      void vscode.window.showInformationMessage(
-        `FEM Workbench Salome Singularity image set to '${path.basename(sifPicked[0].fsPath)}'.`
-      );
-      return 'singularity';
     }
     if (picked.choice === 'docker') {
       const chosen = await this.pickDockerImageInteractive('salome', dockerImage, 'simvia/salome:latest');
@@ -791,7 +745,7 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
       {
         installKind: 'guide',
         label: '$(book) Open Full Installation Guide (.deb, Singularity .sif, Remote SSH)',
-        description: 'Ubuntu PPA, Salome-Meca .sif, HPC Apptainer & official links',
+        description: 'Ubuntu PPA, Docker/Podman, HPC Apptainer & official links',
         detail: 'View step-by-step instructions for all platforms',
       },
     ];

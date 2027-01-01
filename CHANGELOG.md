@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.0] - 2027-01-01
+
+### Removed & Simplified (Remove Salome-Meca & `.sif` Code_Aster/Salome Plumbing — Docker-First)
+- **Removed Salome-Meca & Code_Aster/Salome `.sif` Settings & Runtime Paths**:
+  - Removed `femWorkbench.codeAster.singularityImage`, `femWorkbench.salome.singularityImage`, and `fallbackSingularityImage` from `package.json`, `src/solvers/solverRuntimeAdapter.ts`, `src/solvers/codeAsterRunner.ts`, `src/solvers/smartScriptRunner.ts`, `src/solvers/environmentOnboarding.ts`, and `src/solvers/onboardingHelpers.ts`.
+  - Removed all `Salome-Meca` / `salome_meca` references from solver QuickPick UI, Docker image matching, Setup Guide, `README.md`, and Python docstrings.
+  - Streamlined Code_Aster & Salome execution around **official Docker images** (`simvia/code_aster:stable`, `simvia/salome:latest`), **Native binaries** (`run_aster`, `as_run`, `cave`, `salome`), and **Custom Command Templates**.
+
 ## [0.14.0] - 2027-01-01
 
 ### Fixed (4 Field REX Fixes: Surface+Edges Rendering, Viewer Defaults & Linux Code_Aster Docker)

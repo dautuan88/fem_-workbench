@@ -10,8 +10,7 @@ export interface CodeAsterRunnerAvailability {
   available: boolean;
   cmd: string;
   extraArgs: string[];
-  source: 'configured' | 'path' | 'singularity' | 'docker' | 'podman' | 'missing' | 'missing-docker-image';
-  singularityImage?: string;
+  source: 'configured' | 'path' | 'docker' | 'podman' | 'missing' | 'missing-docker-image';
   dockerImage?: string;
   dockerPlatform?: string;
 }
@@ -369,11 +368,9 @@ export function summarizeOperatingStatus(
 
   const yesNo = (ok: boolean, note?: string) => (ok ? `Ready${note ? ` (${note})` : ''}` : 'Not configured');
   const asterLabel =
-    asterAvailability?.source === 'singularity'
-      ? `singularity:${path.basename(asterAvailability.singularityImage ?? 'salome_meca.sif')}`
-      : asterAvailability?.source === 'docker' || asterAvailability?.source === 'podman'
-        ? `${asterAvailability.source}:${asterAvailability.dockerImage}`
-        : (asterAvailability?.cmd ?? undefined);
+    asterAvailability?.source === 'docker' || asterAvailability?.source === 'podman'
+      ? `${asterAvailability.source}:${asterAvailability.dockerImage}`
+      : (asterAvailability?.cmd ?? undefined);
   const tooltipLines = [
     `Mode: ${modeLabel}${operatingMode === 'visualizer-only' ? ' (locked by user setting)' : ''}`,
     `Pure-TS / WASM Viewer (.vtu/.pvtu/.vtp/.vtk/.pvd/.med/.rmed/.msh/.geof/.ut/.inp/.cdb/.xdmf): Ready (No Python needed)`,
@@ -508,7 +505,7 @@ export function formatSetupGuideMarkdown(
     `| **Python Compute & Scripting Backend** (Solid volumetric slicing, \`.bp\`/\`.npz\`, massive meshes, \`.geo\`/\`.py\` meshing & solver runs) | ${badge(status.pythonCoreReady)} | Native on Windows, macOS & Linux via user \`.venv\` |`,
     `| **Gmsh Desktop Studio** (live \`.geo\`, Python \`gmsh\`, \`.step\`, 1D/2D/3D meshing) | ${badge(status.gmshReady)} | Native on Windows, macOS & Linux via pip \`gmsh\` wheel |`,
     `| **FEniCSx (DOLFINx + MPI)** (Native/\`.deb\`/Conda, Singularity \`.sif\`, Docker/Podman, Custom Template) | ${badge(status.fenicsxReady)} | Native on Linux & macOS; **Windows requires WSL2 / Docker / Podman / Remote SSH** |`,
-    `| **Code_Aster & Salome-Meca** (Native/\`.deb\`, Singularity/Apptainer \`.sif\`, Docker/Podman, Custom Template) | ${badge(status.codeAsterReady)} | Native & \`.sif\` on Linux; **Docker/Podman/WSL2/SSH on Windows & macOS** |`,
+    `| **Code_Aster & Salome** (Docker/Podman, Native/\`.deb\`, Custom Template) | ${badge(status.codeAsterReady)} | Docker/Podman on Linux, macOS & Windows; Native on Linux |`,
     '',
     '---',
     '',
@@ -539,12 +536,12 @@ export function formatSetupGuideMarkdown(
     '- **Custom Command Template (HPC `module load` / WSL2)**: Set `femWorkbench.fenicsx.customCommand`, e.g. `module load fenicsx && mpirun -n {ranks} python3 {file}` or `wsl -d Ubuntu -- bash -lc "cd \'{wslDir}\' && mpirun -n {ranks} python3 {file}"`.',
     '- **Official download & Docker docs**: https://fenicsproject.org/download/',
     '',
-    '## 4. Code_Aster, Salome / Salome-Meca & Z-set — Native / `.sif` / Docker / Podman / Remote SSH',
+    '## 4. Code_Aster, Salome & Z-set — Docker / Podman / Native / Remote SSH',
     '',
-    '- **Salome (Docker / Native / `.sif`)**: Pull `docker pull --platform linux/amd64 simvia/salome:latest` (or any version tag like `simvia/salome:9.16.0`), or pick a local `salome` binary / Salome-Meca `.sif` in **Configure Solver Runner**. Any local Salome Docker image is auto-detected.',
-    '- **Code_Aster (Docker / Salome-Meca `.sif` / Native)**: Pull `docker pull --platform linux/amd64 simvia/code_aster:stable` (other official tags: `18.1.0`, `17.4.22`, `oldstable` on Docker Hub `simvia/code_aster`, or any local `*aster*` / `salome_meca*` Docker tag) or pick an official Salome-Meca `.sif` in **Configure Solver Runner**. Multiple local Docker versions are listed directly in the version picker.',
+    '- **Salome (Docker / Native)**: Pull `docker pull --platform linux/amd64 simvia/salome:latest` (or any version tag like `simvia/salome:9.16.0`), or pick a local `salome` binary in **Configure Solver Runner**. Any local Salome Docker image is auto-detected.',
+    '- **Code_Aster (Docker Recommended / Native)**: Pull `docker pull --platform linux/amd64 simvia/code_aster:stable` (other official tags: `18.1.0`, `17.4.22`, `oldstable` on Docker Hub `simvia/code_aster`, or any local `*aster*` Docker tag) or pick native `run_aster` / `as_run` / `cave` in **Configure Solver Runner**. Multiple local Docker versions are listed directly in the version picker.',
     '- **Z-set / Abaqus / ANSYS**: Pre-existing Z-set (`.geof`/`.ut`), Abaqus (`.inp`/`.fil`/`.dat`), CalculiX (`.frd`), and ANSYS (`.cdb`) files open **100% Zero-Python** with no license. To execute licensed solvers or extract `.odb`, browse to your binary or configure Remote SSH in **Configure Solver Runner**.',
-    '- **Remote SSH (Recommended for Windows/macOS HPC users)**: Install VS Code **Remote - SSH**, connect to your Linux compute server where `run_aster` / `Salome-Meca` / `Zrun` / `dolfinx` is installed, and open the study folder remotely.',
+    '- **Remote SSH (Recommended for Windows/macOS HPC users)**: Install VS Code **Remote - SSH**, connect to your Linux compute server where `run_aster` / `salome` / `Zrun` / `dolfinx` is installed, and open the study folder remotely.',
     '- **Interactive Quick Start Walkthrough**: Run Command Palette -> **FEM Workbench: Open Quick Start Walkthrough (English)** (`femWorkbench.openWalkthrough`).',
     '- **Official portals**: https://code-aster.org/ · https://www.salome-platform.org/ · https://gmsh.info/',
     '',

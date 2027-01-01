@@ -54,7 +54,7 @@ AI agents and contributors MUST design, test, and document features accurately a
 | **Extension UI & Pure-TS Viewer** (`.vtu`, `.pvtu`, `.vtp`, `.vtk`, `.pvd`, editors) | Native | Native | Native |
 | **Python Core (`numpy`, `h5py`) & `gmsh` wheel** | Native | Native | Native |
 | **FEniCSx (`dolfinx`)** | Native (`conda` / Docker) | Native (`conda-forge` / Docker) | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** (no official Windows native `dolfinx` build) |
-| **Code_Aster (`run_aster`)** | Native (`Salome-Meca` / `conda-forge`) | Via **Docker** (`--platform linux/amd64`) or **Remote SSH** | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |
+| **Code_Aster (`run_aster`)** | Docker (`simvia/code_aster:stable`) or Native (`run_aster` / `conda-forge`) | Via **Docker** (`--platform linux/amd64`) or **Remote SSH** | Via **WSL2 (Ubuntu)**, Docker, or **Remote SSH** |
 
 Mandatory implementation & verification rules for cross-platform safety:
 1. Never assume POSIX-only Conda/venv layout (`bin/python`): support `win32` venv (`Scripts\\python.exe`) and Conda root `python.exe`, check `AppData\\Local` / `ProgramData` / `miniforge3` / `/opt/anaconda3`, check Windows `.exe`/`.bat`/`.cmd` runner wrappers, always enforce `PYTHONUTF8=1` + `PYTHONIOENCODING=utf-8` on spawned Python subprocesses, and normalize `\\` relative paths inside `.pvd`/`.pvtu` XML manifests.

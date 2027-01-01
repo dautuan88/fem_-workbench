@@ -44,7 +44,6 @@ export class CodeAsterRunner {
   public async inspectRunnerAvailability(): Promise<CodeAsterRunnerAvailability> {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const configured = cfg.get<string>('codeAster.runner', 'auto').trim();
-    const singularityImage = cfg.get<string>('codeAster.singularityImage', '').trim();
     const dockerImage = cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE).trim() || DEFAULT_CODE_ASTER_DOCKER_IMAGE;
     const dockerPlatform = resolveDefaultDockerPlatform(
       process.platform,
@@ -58,7 +57,6 @@ export class CodeAsterRunner {
 
     const resolved = await resolveCodeAsterExecution({
       runner: configured,
-      singularityImage,
       dockerImage,
       dockerPlatform,
       workDir: '.',
@@ -66,15 +64,6 @@ export class CodeAsterRunner {
       mode: 'export',
     });
     if (resolved) {
-      if (resolved.runtimeKind === 'singularity') {
-        return {
-          available: true,
-          cmd: resolved.executable,
-          extraArgs: [],
-          source: 'singularity',
-          singularityImage,
-        };
-      }
       if (resolved.runtimeKind === 'docker' || resolved.runtimeKind === 'podman') {
         const matchedImg = /\(([^)]+)\)$/.exec(resolved.label)?.[1] ?? dockerImage;
         return {
@@ -158,7 +147,6 @@ export class CodeAsterRunner {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const fileName = path.basename(exportUri.fsPath);
     const runner = cfg.get<string>('codeAster.runner', 'auto').trim();
-    const singularityImage = cfg.get<string>('codeAster.singularityImage', '').trim();
     const dockerImage = cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE).trim() || DEFAULT_CODE_ASTER_DOCKER_IMAGE;
     const dockerPlatform = resolveDefaultDockerPlatform(
       process.platform,
@@ -167,7 +155,6 @@ export class CodeAsterRunner {
     );
     const resolved = await resolveCodeAsterExecution({
       runner,
-      singularityImage,
       dockerImage,
       dockerPlatform,
       workDir: cwd,

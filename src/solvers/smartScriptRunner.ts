@@ -265,7 +265,6 @@ export class SmartScriptRunner {
     if (det.kind === 'code_aster_py') {
       const resolved = await resolveCodeAsterExecution({
         runner: cfg.get<string>('codeAster.runner', 'auto').trim() || 'auto',
-        singularityImage: cfg.get<string>('codeAster.singularityImage', '').trim(),
         dockerImage: cfg.get<string>('codeAster.dockerImage', DEFAULT_CODE_ASTER_DOCKER_IMAGE).trim(),
         dockerPlatform: cfg.get<string>('codeAster.dockerPlatform', ''),
         workDir: scriptDir,
@@ -277,7 +276,7 @@ export class SmartScriptRunner {
       }
 
       void this.promptMissingRunner(
-        `Code_Aster runner (native 'run_aster', Singularity/Apptainer .sif, or Docker/Podman image) was not found.`,
+        `Code_Aster runner (Docker/Podman image or native 'run_aster') was not found.`,
         'femWorkbench.codeAster.runner',
         'code_aster'
       );
@@ -287,8 +286,6 @@ export class SmartScriptRunner {
     if (det.kind === 'salome') {
       const resolved = await resolveSalomeExecution({
         runner: cfg.get<string>('salome.runner', 'auto').trim() || 'auto',
-        singularityImage: cfg.get<string>('salome.singularityImage', '').trim(),
-        fallbackSingularityImage: cfg.get<string>('codeAster.singularityImage', '').trim(),
         dockerImage: cfg.get<string>('salome.dockerImage', '').trim(),
         dockerPlatform: cfg.get<string>('codeAster.dockerPlatform', ''),
         workDir: scriptDir,
@@ -298,7 +295,7 @@ export class SmartScriptRunner {
         return { executable: resolved.executable, args: resolved.args, shellCommandLine: resolved.shellCommandLine };
       }
       void this.promptMissingRunner(
-        `Salome runner (native 'salome', Singularity/Apptainer Salome-Meca .sif, or Docker/Podman image) was not found.`,
+        `Salome runner (Docker/Podman image or native 'salome') was not found.`,
         'femWorkbench.salome.runner',
         'salome'
       );

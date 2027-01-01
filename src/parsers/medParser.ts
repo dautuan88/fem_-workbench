@@ -775,7 +775,7 @@ function appendDerivedVonMisesMed(fields: ParsedFieldInput[], warnings: string[]
 }
 
 /**
- * Pure-Node/WASM Zero-Python parser for Code_Aster / Salome-Meca `.med` and `.rmed` HDF5 files.
+ * Pure-Node/WASM Zero-Python parser for Code_Aster / Salome `.med` and `.rmed` HDF5 files.
  */
 export async function parseMedRmedBuffer(
   bytes: Uint8Array,

@@ -1,8 +1,8 @@
 {
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
-  "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome-Meca, FEniCSx, Gmsh & Z-set (Native, Singularity .sif, Docker, Podman).",
-  "version": "0.14.0",
+  "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome, FEniCSx, Gmsh & Z-set (Docker, Podman, Native).",
+  "version": "0.15.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -632,12 +632,7 @@
           "type": "string",
           "default": "auto",
           "restricted": true,
-          "description": "Code_Aster runner: 'auto' (native/.deb/Conda run_aster/as_run/cave -> Singularity/Apptainer .sif -> Docker/Podman), 'singularity', 'apptainer', 'docker', 'podman', custom executable path, or custom command template with {file}/{stem}/{dir}/{wslDir}."
-        },
-        "femWorkbench.codeAster.singularityImage": {
-          "type": "string",
-          "default": "",
-          "description": "Optional path to an official Salome-Meca / Code_Aster Singularity/Apptainer .sif container (e.g. /opt/salome_meca/salome_meca.sif). Also reused automatically by Salome if femWorkbench.salome.singularityImage is empty."
+          "description": "Code_Aster runner: 'auto' (native/.deb/Conda run_aster/as_run/cave -> Docker/Podman), 'docker', 'podman', custom executable path, or custom command template with {file}/{stem}/{dir}/{wslDir}."
         },
         "femWorkbench.codeAster.dockerImage": {
           "type": "string",
@@ -653,12 +648,7 @@
           "type": "string",
           "default": "auto",
           "restricted": true,
-          "description": "Salome / Salome-Meca runner: 'auto' (native 'salome' -> Singularity/Apptainer .sif -> Docker/Podman), 'singularity', 'apptainer', 'docker', 'podman', custom executable path, or custom command template with {file}/{stem}/{dir}/{wslDir}."
-        },
-        "femWorkbench.salome.singularityImage": {
-          "type": "string",
-          "default": "",
-          "description": "Optional path to a Salome / Salome-Meca Singularity/Apptainer .sif image (falls back to femWorkbench.codeAster.singularityImage when empty)."
+          "description": "Salome runner: 'auto' (native 'salome' -> Docker/Podman), 'docker', 'podman', custom executable path, or custom command template with {file}/{stem}/{dir}/{wslDir}."
         },
         "femWorkbench.salome.dockerImage": {
           "type": "string",

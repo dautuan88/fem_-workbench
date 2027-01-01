@@ -1,7 +1,7 @@
 """Clean-room Code_Aster Catalog Extractor (MIT).
 
 Introspects `code_aster.Cata.Commands` when running inside a Python environment
-that has Code_Aster installed (e.g. Ubuntu workstation / Salome-Meca container
+that has Code_Aster installed (e.g. Ubuntu workstation / Code_Aster Docker container
 over VS Code Remote SSH) and emits a structured JSON schema for VS Code
 completion, hover, and SignatureHelp.
 """
@@ -70,7 +70,7 @@ def extract_code_aster_catalog() -> dict[str, Any]:
             "commands": [],
             "reason": (
                 f"Python module 'code_aster.Cata.Commands' is not installed in the active Python environment ({exc}). "
-                "Built-in Code_Aster syntax support remains active; select your Ubuntu/Salome-Meca Python environment "
+                "Built-in Code_Aster syntax support remains active; select your Ubuntu/Code_Aster Python environment "
                 "over Remote SSH to extract the full version-exact catalog."
             ),
         }

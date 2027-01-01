@@ -1,4 +1,4 @@
-"""Code_Aster / Salome-Meca MED & RMED HDF5 reader."""
+"""Code_Aster / Salome MED & RMED HDF5 reader."""
 
 from __future__ import annotations
 
@@ -336,7 +336,7 @@ def _read_med_mesh(
 
 
 def read_med_rmed(path: str | Path, include_volume: bool = True) -> FemDataset:
-    """Read Code_Aster / Salome-Meca .med or .rmed HDF5 file."""
+    """Read Code_Aster / Salome .med or .rmed HDF5 file."""
     try:
         import h5py
     except ImportError as exc:
