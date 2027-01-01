@@ -74,6 +74,11 @@ import {
   toWslPath,
 } from '../src/solvers/solverRuntimeAdapter.js';
 import {
+  buildPetscOptionsString,
+  createDefaultFenicsxStudioConfig,
+  parsePetscMonitorOutput,
+} from '../src/parsers/fenicsxPetscParser.js';
+import {
   buildAnsysCliArgs,
   createDefaultAnsysExport,
   formatAnsysCliPreview,
@@ -3752,4 +3757,32 @@ test('v0.20.0 ANSYS MAPDL Job Studio (.export_ansys): parser, CLI builder, .mntr
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('v0.21.0 FEniCSx Run & PETSc Studio: PETSC_OPTIONS builder & SNES/KSP monitor parser', () => {
+  const cfg = createDefaultFenicsxStudioConfig('dolfinx/dolfinx:stable', 4);
+  cfg.kspType = 'cg';
+  cfg.pcType = 'lu';
+  cfg.luSolver = 'mumps';
+  cfg.extraPetscOptions = '-ksp_rtol 1e-10';
+  const opts = buildPetscOptionsString(cfg, '.fwb_petsc_monitor.log');
+  assert.equal(
+    opts,
+    '-ksp_type cg -pc_type lu -pc_factor_mat_solver_type mumps -snes_monitor ascii:.fwb_petsc_monitor.log -ksp_monitor ascii:.fwb_petsc_monitor.log -ksp_rtol 1e-10'
+  );
+
+  const sample = [
+    '  0 SNES Function norm 1.500000000000e+00',
+    '    0 KSP Residual norm 1.500000000000e+00',
+    '    1 KSP Residual norm 2.340000000000e-05',
+    '  1 SNES Function norm 1.200000000000e-06',
+    '  2 SNES Function norm 3.100000000000e-12',
+    '  Nonlinear solve converged due to CONVERGED_FNORM_RELATIVE iterations 2',
+  ].join('\n');
+  const parsed = parsePetscMonitorOutput(sample);
+  assert.equal(parsed.status, 'completed');
+  assert.equal(parsed.snes.length, 3);
+  assert.equal(parsed.ksp.length, 2);
+  assert.ok(Math.abs(parsed.snes[2].norm - 3.1e-12) < 1e-16);
+  assert.equal(parsePetscMonitorOutput('Linear solve did not converge due to DIVERGED_ITS').status, 'failed');
 });

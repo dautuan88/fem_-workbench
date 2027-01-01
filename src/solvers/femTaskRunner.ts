@@ -8,6 +8,7 @@ export interface TrackedFemTaskOptions {
   executable: string;
   args: string[];
   shellCommandLine?: string;
+  env?: Record<string, string>;
   presentationOptions?: vscode.TaskPresentationOptions;
   onDidStart?: () => void;
   onTaskReady?: (requestStop: () => Promise<void>) => void;
@@ -124,11 +125,12 @@ export function disposeFemTaskStatusBar(): void {
  */
 export async function executeTrackedFemTask(opts: TrackedFemTaskOptions): Promise<void> {
   const isWinBatch = process.platform === 'win32' && /\.(?:bat|cmd)$/i.test(opts.executable);
+  const execOpts = opts.env ? { cwd: opts.cwd, env: opts.env } : { cwd: opts.cwd };
   const taskExec = opts.shellCommandLine
-    ? new vscode.ShellExecution(opts.shellCommandLine, { cwd: opts.cwd })
+    ? new vscode.ShellExecution(opts.shellCommandLine, execOpts)
     : isWinBatch
-      ? new vscode.ShellExecution(opts.executable, opts.args, { cwd: opts.cwd })
-      : new vscode.ProcessExecution(opts.executable, opts.args, { cwd: opts.cwd });
+      ? new vscode.ShellExecution(opts.executable, opts.args, execOpts)
+      : new vscode.ProcessExecution(opts.executable, opts.args, execOpts);
 
   const taskScope =
     vscode.workspace.getWorkspaceFolder(opts.targetUri) ??

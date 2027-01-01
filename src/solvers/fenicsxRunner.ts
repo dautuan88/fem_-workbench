@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { PythonBridge } from '../backend/pythonBridge.js';
 import { FemViewerProvider } from '../editors/femViewerProvider.js';
+import { buildPetscOptionsString, FenicsxStudioConfig } from '../parsers/fenicsxPetscParser.js';
 import { FemProjectManifest } from '../types/fem.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
 import { executeTrackedFemTask } from './femTaskRunner.js';
@@ -159,13 +160,131 @@ export class FenicsxRunner {
     await this.executeSimulationTask(scriptUri, resolved, useMpi, ranks);
   }
 
+  public async runSimulationWithStudioConfig(
+    scriptUri: vscode.Uri,
+    studioCfg: FenicsxStudioConfig,
+    hooks?: {
+      monitorLogFile?: string;
+      onTaskReady?: (requestStop: () => Promise<void>) => void;
+      onFinished?: (exitCode: number | undefined) => void | Promise<void>;
+    }
+  ): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('femWorkbench');
+    if (cfg.get<string>('operatingMode', 'auto') === 'visualizer-only') {
+      void vscode.window.showWarningMessage(
+        'FEniCSx execution is disabled while femWorkbench.operatingMode is set to "visualizer-only".'
+      );
+      await hooks?.onFinished?.(1);
+      return;
+    }
+
+    const openDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === scriptUri.toString());
+    if (openDoc?.isDirty) await openDoc.save();
+
+    const scriptName = path.basename(scriptUri.fsPath);
+    const cwd = path.dirname(scriptUri.fsPath);
+    const customCommand = cfg.get<string>('fenicsx.customCommand', '').trim();
+    const singularityImage = cfg.get<string>('fenicsx.singularityImage', '').trim();
+    const configuredFenicsxPy = cfg.get<string>('fenicsx.pythonPath', '').trim();
+    const ranks = Math.max(1, Math.trunc(studioCfg.ranks) || 1);
+
+    const needsPythonProbe = !customCommand && (studioCfg.runtime === 'auto' || studioCfg.runtime === 'native');
+    let py = configuredFenicsxPy || 'python3';
+    let nativeDolfinxReady = false;
+    if (needsPythonProbe) {
+      py = configuredFenicsxPy || (await this.pythonBridge.resolvePythonPath());
+      const probe = await this.pythonBridge.probeEnvironment(py).catch(() => null);
+      nativeDolfinxReady = Boolean(probe?.fenicsxReady);
+      if (!nativeDolfinxReady) {
+        const discovered = await this.pythonBridge.findPythonWithModule('dolfinx', configuredFenicsxPy);
+        if (discovered) {
+          py = discovered;
+          nativeDolfinxReady = true;
+        }
+      }
+    }
+
+    const configuredMpi = cfg.get<string>('fenicsx.mpiCommand', 'mpirun');
+    const mpiCmd = studioCfg.useMpi ? await resolveMpiExecutable(py, configuredMpi) : configuredMpi;
+    const resolved = await resolveFenicsxExecution({
+      runner: studioCfg.runtime,
+      customCommand,
+      singularityImage,
+      dockerImage: studioCfg.dockerImage,
+      pythonExecutable: py,
+      nativeDolfinxReady,
+      useMpi: studioCfg.useMpi,
+      ranks,
+      mpiCommand: mpiCmd,
+      workDir: cwd,
+      scriptName,
+    });
+
+    if (!resolved) {
+      void vscode.window.showErrorMessage(
+        `No FEniCSx runtime found for mode '${studioCfg.runtime}' (Conda/venv dolfinx or Docker '${studioCfg.dockerImage}').`
+      );
+      await hooks?.onFinished?.(1);
+      return;
+    }
+
+    const petscOpts = buildPetscOptionsString(studioCfg);
+    const launcherPath = path.join(this.pythonBridge.getBundledPythonRoot(), 'fem_workbench_core', 'fenicsx_studio_launch.py');
+    const studioEnv: Record<string, string> = {};
+    if (petscOpts) studioEnv.PETSC_OPTIONS = petscOpts;
+    if (hooks?.monitorLogFile) studioEnv.FEM_PETSC_MONITOR_LOG = hooks.monitorLogFile;
+    if (studioCfg.kspType !== 'default') studioEnv.FEM_PETSC_KSP_TYPE = studioCfg.kspType;
+    if (studioCfg.pcType !== 'default') studioEnv.FEM_PETSC_PC_TYPE = studioCfg.pcType;
+    if (studioCfg.pcType === 'lu' && studioCfg.luSolver !== 'default') studioEnv.FEM_PETSC_LU_SOLVER = studioCfg.luSolver;
+    studioEnv.FEM_PETSC_SNES_MONITOR = studioCfg.snesMonitor ? '1' : '0';
+    studioEnv.FEM_PETSC_KSP_MONITOR = studioCfg.kspMonitor ? '1' : '0';
+
+    let taskResolved = resolved;
+    let env: Record<string, string> | undefined;
+    if (resolved.runtimeKind === 'docker' || resolved.runtimeKind === 'podman') {
+      const rmIdx = resolved.args.indexOf('--rm');
+      const nextArgs = [...resolved.args];
+      const inject: string[] = [];
+      for (const [k, v] of Object.entries(studioEnv)) {
+        inject.push('-e', `${k}=${v}`);
+      }
+      inject.push('-v', `${launcherPath.replace(/\\/g, '/')}:/tmp/_fwb_fenicsx_launch.py:ro`);
+      nextArgs.splice(rmIdx >= 0 ? rmIdx + 1 : 1, 0, ...inject);
+      const sIdx = nextArgs.lastIndexOf(scriptName);
+      if (sIdx >= 0) {
+        nextArgs.splice(sIdx, 0, '/tmp/_fwb_fenicsx_launch.py');
+      }
+      taskResolved = { ...resolved, args: nextArgs };
+    } else if (resolved.runtimeKind === 'native') {
+      const nextArgs = [...resolved.args];
+      const sIdx = nextArgs.lastIndexOf(scriptName);
+      if (sIdx >= 0) {
+        nextArgs.splice(sIdx, 0, launcherPath);
+      }
+      taskResolved = { ...resolved, args: nextArgs };
+      env = studioEnv;
+    } else {
+      env = studioEnv;
+    }
+
+    await this.executeSimulationTask(scriptUri, taskResolved, studioCfg.useMpi, ranks, {
+      env,
+      onTaskReady: hooks?.onTaskReady,
+      onFinished: hooks?.onFinished,
+    });
+  }
+
   private async executeSimulationTask(
     scriptUri: vscode.Uri,
     resolved: ResolvedSolverCommand,
     useMpi: boolean,
-    ranks: number
+    ranks: number,
+    extra?: {
+      env?: Record<string, string>;
+      onTaskReady?: (requestStop: () => Promise<void>) => void;
+      onFinished?: (exitCode: number | undefined) => void | Promise<void>;
+    }
   ): Promise<void> {
-    const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const cwd = path.dirname(scriptUri.fsPath);
     const scriptName = path.basename(scriptUri.fsPath);
     const startTime = Date.now();
@@ -179,10 +298,14 @@ export class FenicsxRunner {
       executable: resolved.executable,
       args: resolved.args,
       shellCommandLine: resolved.shellCommandLine,
+      env: extra?.env,
+      onTaskReady: extra?.onTaskReady,
       onStartError: (err) => {
         vscode.window.showErrorMessage(`Failed to start FEniCSx task: ${String(err)}`);
+        void extra?.onFinished?.(1);
       },
       onDidEndProcess: async (exitCode) => {
+        await extra?.onFinished?.(exitCode);
         if (exitCode !== 0) {
           vscode.window.showErrorMessage(
             `FEniCSx simulation '${scriptName}' exited with code ${exitCode ?? 'unknown'}.`

@@ -58,7 +58,7 @@ export class FemScriptCodeLensProvider implements vscode.CodeLensProvider, vscod
     if (!det) return [];
 
     const topRange = new vscode.Range(0, 0, 0, 0);
-    return [
+    const lenses = [
       new vscode.CodeLens(topRange, {
         title: `$(play) ${det.actionTitle}`,
         tooltip: `Detected ${det.label} script (${det.runnerHint}). Click to run and auto-open generated mesh/results beside editor.`,
@@ -66,6 +66,17 @@ export class FemScriptCodeLensProvider implements vscode.CodeLensProvider, vscod
         arguments: [document.uri],
       }),
     ];
+    if (det.kind === 'fenicsx') {
+      lenses.push(
+        new vscode.CodeLens(topRange, {
+          title: '$(settings-gear) FEniCSx Run & PETSc Studio',
+          tooltip: 'Configure Native/Docker runtime, MPI ranks, PETSC_OPTIONS presets, and view live SNES/KSP convergence.',
+          command: 'femWorkbench.openFenicsxStudio',
+          arguments: [document.uri],
+        })
+      );
+    }
+    return lenses;
   }
 }
 

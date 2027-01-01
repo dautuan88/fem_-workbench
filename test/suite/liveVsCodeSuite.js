@@ -3112,6 +3112,90 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       await cfgStage10.update('ansys.runner', prevAnsys, vscode.ConfigurationTarget.Global);
     }
   }
+
+  // 10g. v0.21.0 FEniCSx Run & PETSc Studio (LIVE DOLFINx + PETSC_OPTIONS + Live KSP Convergence SVG)
+  if (REQUIRE_LIVE_SOLVERS) {
+    const fxStudioDir = path.join(WS_DIR, 'fenicsx_studio_live');
+    fs.mkdirSync(fxStudioDir, { recursive: true });
+    const fxScript = path.join(fxStudioDir, 'poisson_petsc_studio.py');
+    fs.writeFileSync(
+      fxScript,
+      [
+        'from mpi4py import MPI',
+        'from dolfinx import mesh, fem',
+        'from dolfinx.fem.petsc import LinearProblem',
+        'import ufl',
+        'import numpy as np',
+        'domain = mesh.create_unit_square(MPI.COMM_WORLD, 8, 8)',
+        'V = fem.functionspace(domain, ("Lagrange", 1))',
+        'u = ufl.TrialFunction(V)',
+        'v = ufl.TestFunction(V)',
+        'a = ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx',
+        'L = fem.Constant(domain, 1.0) * v * ufl.dx',
+        'tdim = domain.topology.dim',
+        'domain.topology.create_connectivity(tdim - 1, tdim)',
+        'bfacets = mesh.exterior_facet_indices(domain.topology)',
+        'bdofs = fem.locate_dofs_topological(V, tdim - 1, bfacets)',
+        'bc = fem.dirichletbc(fem.Constant(domain, 0.0), bdofs, V)',
+        'try:',
+        '    problem = LinearProblem(a, L, bcs=[bc], petsc_options_prefix="poisson_")',
+        'except TypeError:',
+        '    problem = LinearProblem(a, L, bcs=[bc])',
+        'uh = problem.solve()',
+        'print("PETSC_STUDIO_OK", float(np.max(uh.x.array)))',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    const prevIds = await listIframeIds();
+    await vscode.commands.executeCommand('femWorkbench.openFenicsxStudio', vscode.Uri.file(fxScript));
+
+    let studioCdp = null;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 12000 && !studioCdp) {
+      const targets = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+      const cands = targets.filter((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !prevIds.has(t.id));
+      for (const c of cands) {
+        let tmp;
+        try {
+          tmp = await createCdpClient(c.webSocketDebuggerUrl, 'active-frame');
+          const ok = await tmp.evalJs(`Boolean(document.getElementById('sel-ksp') && document.getElementById('petsc-preview'))`);
+          if (ok) { studioCdp = tmp; break; }
+          tmp.ws.close();
+        } catch { try { tmp?.ws.close(); } catch { /* ignore */ } }
+      }
+      if (!studioCdp) await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.ok(studioCdp, 'Expected FEniCSx Run & PETSc Studio webview');
+
+    const previewTxt = await studioCdp.evalJs(`(async () => {
+      document.getElementById('sel-ksp').value = 'cg';
+      document.getElementById('sel-ksp').dispatchEvent(new Event('change'));
+      document.getElementById('sel-pc').value = 'jacobi';
+      document.getElementById('sel-pc').dispatchEvent(new Event('change'));
+      await new Promise((r) => setTimeout(r, 250));
+      return document.getElementById('petsc-preview')?.textContent || '';
+    })()`);
+    assert.ok(previewTxt.includes('-ksp_type cg') && previewTxt.includes('-pc_type jacobi'), `Unexpected PETSC_OPTIONS preview: ${previewTxt}`);
+
+    await studioCdp.evalJs(`document.getElementById('btn-run')?.click(); true`);
+    let monSnap = null;
+    const tRun0 = Date.now();
+    while (Date.now() - tRun0 < 35000 && !monSnap) {
+      const st = await studioCdp.evalJs(`({
+        badge: document.getElementById('status-badge')?.textContent || '',
+        kspIt: document.getElementById('kpi-ksp-it')?.textContent || '',
+        poly: Boolean(document.querySelector('#petsc-svg polyline')),
+      })`);
+      if (st.badge === 'Completed OK' && st.poly) { monSnap = st; break; }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    assert.ok(monSnap, 'Expected Live FEniCSx Run & PETSc Studio to reach Completed OK with live KSP convergence SVG');
+    studioCdp.ws.close();
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    summary.stages.fenicsxPetscStudio = { previewTxt, monSnap };
+    recordStep('v0.21.0 FEniCSx Run & PETSc Studio (LIVE DOLFINx + KSP Convergence)', `${monSnap.badge} (KSP iter=${monSnap.kspIt})`);
+  }
   } finally {
     await cfgStage10.update('autoOpenResults', prevAutoOpen10, vscode.ConfigurationTarget.Global);
   }

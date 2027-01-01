@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.21.0] - 2027-01-01
+
+### Added (FEniCSx Run & PETSc Studio — Inline Runtime/MPI/PETSC_OPTIONS Panel & Live SNES/KSP Convergence Monitor)
+- **PETSc Options Builder & Monitor Parser (`src/parsers/fenicsxPetscParser.ts`)**:
+  - Builds clean `PETSC_OPTIONS` strings from presets (`-ksp_type cg/gmres/bcgs/preonly`, `-pc_type lu/hypre/gamg/ilu/jacobi`, `-pc_factor_mat_solver_type mumps/superlu_dist`, `-snes_monitor`, `-ksp_monitor`, and custom flags) without modifying Python solver code or creating redundant `.export_fenicsx` files.
+  - Parses real PETSc `SNES Function norm` and `KSP Residual norm` lines into live convergence curves.
+- **FEniCSx Run & PETSc Studio (`src/solvers/fenicsxStudioPanel.ts`, `src/solvers/fenicsxRunner.ts`, `src/solvers/femTaskRunner.ts`, `src/solvers/smartScriptRunner.ts`)**:
+  - Surfaced directly on any `dolfinx`/`fenics` `.py` script via inline CodeLens (**FEniCSx Run & PETSc Studio**) and Editor Title Bar.
+  - Lets engineers switch **Native Conda/venv** vs **Docker (`dolfinx/dolfinx:stable`)**, configure **MPI ranks (`-np`)**, apply `PETSC_OPTIONS` presets (passed via `env` natively and `-e PETSC_OPTIONS=...` in Docker), watch **live PETSc `log10(Residual)` convergence**, stop jobs cleanly, and auto-open generated `.pvd`/`.xdmf`/`.vtu` results in the 3D Viewer.
+
 ## [0.20.0] - 2027-01-01
 
 ### Added (ANSYS MAPDL Job Studio — `.export_ansys` Form Editor, `AWP_ROOTxxx` Auto-Discovery, Live `.mntr`/`.out` Monitor & Graceful `.abt` Stop)

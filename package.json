@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome, FEniCSx, Gmsh & Z-set (Docker, Podman, Native).",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -296,6 +296,12 @@
         "icon": "$(server-process)"
       },
       {
+        "command": "femWorkbench.openFenicsxStudio",
+        "title": "Open FEniCSx Run & PETSc Studio",
+        "category": "FEM Workbench",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "femWorkbench.runFemScript",
         "title": "Run FEM Script & Visualize (Auto-Detect)",
         "category": "FEM Workbench",
@@ -580,6 +586,11 @@
           "group": "navigation"
         },
         {
+          "command": "femWorkbench.openFenicsxStudio",
+          "when": "resourceExtname == .py && femWorkbench.activePyIsFenicsx",
+          "group": "navigation"
+        },
+        {
           "command": "femWorkbench.runCodeAster",
           "when": "resourceExtname == .export",
           "group": "navigation"
@@ -793,7 +804,7 @@
           "type": "string",
           "default": "",
           "restricted": true,
-          "description": "Optional executable path or custom command template for running ANSYS / PyMAPDL scripts (empty = use selected FEM Python environment)."
+          "description": "Optional ANSYS MAPDL executable path (e.g. ansys251 / ANSYS242.exe) or custom command template for .export_ansys jobs (empty = auto-detect on PATH / AWP_ROOTxxx; PyMAPDL .py scripts use the selected Python environment)."
         },
         "femWorkbench.subdivideQuadraticElements": {
           "type": "boolean",

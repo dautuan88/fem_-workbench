@@ -23,6 +23,7 @@ import { isFemPythonSource, isFenicsxPythonSource, isGmshPythonSource } from './
 import { detectFemPythonScript } from './solvers/femScriptDetector.js';
 import { disposeFemTaskStatusBar, manageRunningFemTasks } from './solvers/femTaskRunner.js';
 import { FenicsxRunner } from './solvers/fenicsxRunner.js';
+import { FenicsxStudioPanel } from './solvers/fenicsxStudioPanel.js';
 import { buildStandaloneOdbToVtuScript } from './solvers/odbToVtuTemplate.js';
 import { FemScriptCodeLensProvider, SmartScriptRunner } from './solvers/smartScriptRunner.js';
 import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
@@ -55,6 +56,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const viewerProvider = new FemViewerProvider(context, pythonBridge, onboarding);
   const fenicsxRunner = new FenicsxRunner(pythonBridge, viewerProvider, onboarding);
+  const fenicsxStudio = new FenicsxStudioPanel(fenicsxRunner);
   const abaqusRunner = new AbaqusRunner(viewerProvider);
   abaqusRunner.setOnboarding(onboarding);
   const zsetRunner = new ZsetRunner(viewerProvider);
@@ -144,6 +146,7 @@ export function activate(context: vscode.ExtensionContext): void {
     zsetRunner,
     AnsysExportFormEditorProvider.register(context),
     ansysRunner,
+    fenicsxStudio,
     vscode.languages.registerCodeLensProvider(
       [{ language: 'python' }, { pattern: '**/*.py' }, { pattern: '**/*.inp' }],
       scriptCodeLensProvider
@@ -333,6 +336,15 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await fenicsxRunner.runSimulation(uri, true);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.openFenicsxStudio', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.py')) {
+        vscode.window.showWarningMessage('Open or select a FEniCSx Python script (.py) first.');
+        return;
+      }
+      await fenicsxStudio.openOrReveal(uri);
     }),
 
     vscode.commands.registerCommand('femWorkbench.runCodeAster', async (arg?: unknown) => {

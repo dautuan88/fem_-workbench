@@ -311,3 +311,115 @@ def openOdb(path, readOnly=True):
         assert "S_MIX" in fields and "S_MIX [SPOS]" in fields and "S_MIX [ENV_MAX]" in fields
         assert abs(float(fields["S_MIX"][1, 0]) - 55.0) < 1e-4
         assert abs(float(fields["S_MIX [SPOS]"][0, 0]) - 100.0) < 1e-4
+
+
+def test_fenicsx_studio_launch_monitor_dedup_and_snes_ksp_forwarding(tmp_path: Path) -> None:
+    """Verify v0.21.0 fenicsx_studio_launch deduplicates repeated KSP.solve monitors and forwards SNES -> getKSP."""
+    import os
+
+    mock_pkg = tmp_path / "mock_petsc"
+    (mock_pkg / "petsc4py").mkdir(parents=True)
+    (mock_pkg / "petsc4py" / "__init__.py").write_text("", encoding="utf-8")
+    (mock_pkg / "petsc4py" / "PETSc.py").write_text(
+        """
+class _Comm:
+    def getRank(self):
+        return 0
+
+COMM_WORLD = _Comm()
+
+class _PC:
+    def __init__(self):
+        self.pc_type = None
+        self.lu_solver = None
+    def setType(self, t):
+        self.pc_type = t
+    def setFactorSolverType(self, s):
+        self.lu_solver = s
+
+class KSP:
+    def __init__(self, handle=101, shared_state=None):
+        self.handle = handle
+        self._state = shared_state if shared_state is not None else {
+            "ksp_type": None, "pc": _PC(), "monitors": [], "dict": {}
+        }
+    @property
+    def ksp_type(self):
+        return self._state["ksp_type"]
+    def setType(self, t):
+        self._state["ksp_type"] = t
+    def getPC(self):
+        return self._state["pc"]
+    def getDict(self):
+        return self._state["dict"]
+    def setMonitor(self, fn):
+        self._state["monitors"].append(fn)
+    def solve(self):
+        for it, rnorm in ((0, 1.0), (1, 1e-6)):
+            for m in self._state["monitors"]:
+                m(self, it, rnorm)
+
+class SNES:
+    def __init__(self, handle=202):
+        self.handle = handle
+        self._ksp_state = {"ksp_type": None, "pc": _PC(), "monitors": [], "dict": {}}
+        self._monitors = []
+        self._dict = {}
+    def getDict(self):
+        return self._dict
+    def getKSP(self):
+        # Return a fresh transient wrapper each call (matching real petsc4py behavior)
+        return KSP(handle=303, shared_state=self._ksp_state)
+    def setMonitor(self, fn):
+        self._monitors.append(fn)
+    def solve(self):
+        for it, fnorm in ((0, 2.0), (1, 1e-8)):
+            for m in self._monitors:
+                m(self, it, fnorm)
+            for k_it, k_rn in ((0, 0.5),):
+                for km in self._ksp_state["monitors"]:
+                    km(self.getKSP(), k_it, k_rn)
+""",
+        encoding="utf-8",
+    )
+
+    user_script = tmp_path / "sim.py"
+    user_script.write_text(
+        """
+from petsc4py import PETSc
+k = PETSc.KSP()
+for _ in range(4):
+    k.solve()
+assert k.ksp_type == "cg"
+assert k.getPC().pc_type == "lu"
+assert k.getPC().lu_solver == "mumps"
+
+s = PETSc.SNES()
+for _ in range(2):
+    s.solve()
+assert s.getKSP().ksp_type == "cg"
+assert s.getKSP().getPC().pc_type == "lu"
+assert s.getKSP().getPC().lu_solver == "mumps"
+""",
+        encoding="utf-8",
+    )
+
+    log_file = tmp_path / "petsc_mon.log"
+    launcher = Path(__file__).resolve().parents[1] / "fem_workbench_core" / "fenicsx_studio_launch.py"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(mock_pkg),
+        "FEM_PETSC_MONITOR_LOG": str(log_file),
+        "FEM_PETSC_KSP_TYPE": "cg",
+        "FEM_PETSC_PC_TYPE": "lu",
+        "FEM_PETSC_LU_SOLVER": "mumps",
+        "FEM_PETSC_SNES_MONITOR": "1",
+        "FEM_PETSC_KSP_MONITOR": "1",
+    }
+    subprocess.run([sys.executable, str(launcher), str(user_script)], env=env, check=True, capture_output=True, text=True)
+    lines = [ln.strip() for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    ksp_lines = [ln for ln in lines if "KSP Residual norm" in ln]
+    snes_lines = [ln for ln in lines if "SNES Function norm" in ln]
+    # 4 KSP solves * 2 iters = 8 + 2 SNES solves * 2 KSP-inner calls * 1 iter = 12 (NOT O(N^2) inflated!)
+    assert len(ksp_lines) == 12
+    assert len(snes_lines) == 4
