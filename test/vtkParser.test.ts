@@ -3085,12 +3085,20 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   );
   assert.equal(
     macPlans.find((p) => p.id === 'code_aster_docker')?.command,
-    'docker pull --platform linux/amd64 simvia/code-aster:latest'
+    'docker pull --platform linux/amd64 simvia/code_aster:stable'
   );
   const linuxPlans = getOpenSourceSolverInstallPlans('linux', 'x64');
   assert.equal(linuxPlans.find((p) => p.id === 'salome_docker')?.command, 'docker pull simvia/salome:latest');
+  assert.equal(linuxPlans.find((p) => p.id === 'code_aster_docker')?.command, 'docker pull simvia/code_aster:stable');
+  assert.equal(isImageMatchingSolver('simvia/code_aster:stable', 'code_aster'), true);
+  assert.equal(isImageMatchingSolver('simvia/code_aster:18.1.0', 'code_aster'), true);
   const guideMd = formatSetupGuideMarkdown(null, 'auto');
-  assert.ok(guideMd.includes('simvia/salome:latest') && guideMd.includes('femWorkbench.installOpenSourceSolver'));
+  assert.ok(
+    guideMd.includes('simvia/salome:latest') &&
+      guideMd.includes('simvia/code_aster:stable') &&
+      !guideMd.includes('simvia/code-aster') &&
+      guideMd.includes('femWorkbench.installOpenSourceSolver')
+  );
 
   // Chief Engineer REX: safe terminal quoting across Windows PowerShell, cmd.exe, and POSIX shells
   const fxPlan = macPlans.find((p) => p.id === 'fenicsx_docker')!;

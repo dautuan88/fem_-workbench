@@ -453,10 +453,10 @@ export function getOpenSourceSolverInstallPlans(
     },
     {
       id: 'code_aster_docker',
-      label: '$(beaker) Code_Aster — Pull Docker Image (simvia/code-aster:latest)',
-      description: 'Code_Aster FEA solver container (run_aster) on macOS, Windows & Linux',
+      label: '$(beaker) Code_Aster — Pull Docker Image (simvia/code_aster:stable)',
+      description: 'Official Code_Aster FEA solver container (simvia/code_aster:stable) on macOS, Windows & Linux',
       requiresBinary: 'docker',
-      command: `docker pull ${amd64Flag}simvia/code-aster:latest`,
+      command: `docker pull ${amd64Flag}simvia/code_aster:stable`,
       docsUrl: 'https://code-aster.org/',
     }
   );
@@ -542,7 +542,7 @@ export function formatSetupGuideMarkdown(
     '## 4. Code_Aster, Salome / Salome-Meca & Z-set — Native / `.sif` / Docker / Podman / Remote SSH',
     '',
     '- **Salome (Docker / Native / `.sif`)**: Pull `docker pull --platform linux/amd64 simvia/salome:latest` (or any version tag like `simvia/salome:9.16.0`), or pick a local `salome` binary / Salome-Meca `.sif` in **Configure Solver Runner**. Any local Salome Docker image is auto-detected.',
-    '- **Code_Aster (Docker / Salome-Meca `.sif` / Native)**: Pull `simvia/code-aster:latest` (or use any local `*aster*` / `salome_meca*` Docker tag) or pick an official Salome-Meca `.sif` in **Configure Solver Runner**. Multiple local Docker versions are listed directly in the version picker.',
+    '- **Code_Aster (Docker / Salome-Meca `.sif` / Native)**: Pull `docker pull --platform linux/amd64 simvia/code_aster:stable` (other official tags: `18.1.0`, `17.4.22`, `oldstable` on Docker Hub `simvia/code_aster`, or any local `*aster*` / `salome_meca*` Docker tag) or pick an official Salome-Meca `.sif` in **Configure Solver Runner**. Multiple local Docker versions are listed directly in the version picker.',
     '- **Z-set / Abaqus / ANSYS**: Pre-existing Z-set (`.geof`/`.ut`), Abaqus (`.inp`/`.fil`/`.dat`), CalculiX (`.frd`), and ANSYS (`.cdb`) files open **100% Zero-Python** with no license. To execute licensed solvers or extract `.odb`, browse to your binary or configure Remote SSH in **Configure Solver Runner**.',
     '- **Remote SSH (Recommended for Windows/macOS HPC users)**: Install VS Code **Remote - SSH**, connect to your Linux compute server where `run_aster` / `Salome-Meca` / `Zrun` / `dolfinx` is installed, and open the study folder remotely.',
     '- **Interactive Quick Start Walkthrough**: Run Command Palette -> **FEM Workbench: Open Quick Start Walkthrough (English)** (`femWorkbench.openWalkthrough`).',

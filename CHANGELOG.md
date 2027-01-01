@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.2] - 2027-01-01
+
+### Fixed (REX: Official Docker Hub Image & Tag for Code_Aster)
+- **Code_Aster Official Docker Image (`src/solvers/onboardingHelpers.ts`, `README.md`, `test/vtkParser.test.ts`)**:
+  - Corrected the Code_Aster Docker pull image/tag in the **Guided Open-Source Solver Installer** (`femWorkbench.installOpenSourceSolver`), in-app Setup Guide, and `README.md` from non-existent `simvia/code-aster:latest` (HTTP 404) to the verified official Docker Hub image **`simvia/code_aster:stable`** (alongside verified tags `18.1.0`, `17.4.22`, `oldstable`, plus verified `simvia/salome:latest` / `9.16.0` / `9.14.0` and `dolfinx/dolfinx:stable` / `v0.12.0`).
+  - Locked permanent REX regression assertions in `test/vtkParser.test.ts` verifying `simvia/code_aster:stable` across installer plans, setup guide, and `isImageMatchingSolver()`.
+
 ## [0.13.1] - 2027-01-01
 
 ### Added (Marketplace Live Demo Video & Screenshots for Code_Aster & FEniCSx)
