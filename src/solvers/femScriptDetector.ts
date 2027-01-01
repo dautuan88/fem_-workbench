@@ -126,29 +126,39 @@ export function detectFemPythonScript(sourceText: string): FemScriptDetection | 
 }
 
 const FEM_OUTPUT_RANK: Record<string, number> = {
-  // Rank 1: Simulation results (highest priority)
+  // Rank 1: Primary multi-step / combined simulation result containers
   '.rmed': 1,
   '.pvd': 1,
   '.xdmf': 1,
   '.xmf': 1,
   '.pvtu': 1,
-  '.vtu': 1,
-  '.fil': 1,
-  '.frd': 1,
   '.ut': 1,
   '.utp': 1,
-  // Rank 2: Surface / legacy VTK
-  '.vtp': 2,
-  '.vtk': 2,
-  // Rank 3: Generated meshes
-  '.med': 3,
-  '.msh': 3,
-  '.geof': 3,
-  '.inp': 3,
-  '.cdb': 3,
+  '.odb': 1,
+  '.bp': 1,
+  // Rank 2: Single-step / rank-shard results
+  '.vtu': 2,
+  '.fil': 2,
+  '.frd': 2,
+  // Rank 3: Surface / legacy VTK
+  '.vtp': 3,
+  '.vtk': 3,
+  // Rank 4: Generated meshes
+  '.med': 4,
+  '.msh': 4,
+  '.geof': 4,
+  '.inp': 4,
+  '.cdb': 4,
 };
 
-const EXTRA_RESULT_SUBDIRS = ['results', 'output', 'out', 'mesh', 'meshes'];
+const SKIPPED_SCAN_DIRS = new Set([
+  'node_modules',
+  '__pycache__',
+  'venv',
+  'dist',
+  'build',
+  'tmp',
+]);
 
 export interface FemFileSnapshotEntry {
   fsPath: string;
@@ -157,26 +167,79 @@ export interface FemFileSnapshotEntry {
   size: number;
 }
 
-export async function snapshotFemOutputDir(baseDir: string): Promise<Map<string, FemFileSnapshotEntry>> {
+export async function snapshotFemOutputDir(
+  baseDir: string,
+  maxDepth = 2
+): Promise<Map<string, FemFileSnapshotEntry>> {
   const out = new Map<string, FemFileSnapshotEntry>();
-  const dirsToScan = [baseDir];
-  for (const sub of EXTRA_RESULT_SUBDIRS) {
-    dirsToScan.push(path.join(baseDir, sub));
-  }
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: baseDir, depth: 0 }];
+  const MAX_DIRS = 200;
+  const MAX_STATS = 2000;
+  let head = 0;
+  let statCount = 0;
 
-  for (const dir of dirsToScan) {
+  while (head < queue.length && head < MAX_DIRS && statCount < MAX_STATS) {
+    const cur = queue[head++];
     let entries;
     try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
+      entries = await fs.readdir(cur.dir, { withFileTypes: true });
     } catch {
       continue;
     }
     for (const ent of entries) {
-      if (!ent.isFile() || ent.name.startsWith('._')) continue;
+      if (statCount >= MAX_STATS) break;
+      if (ent.name.startsWith('._')) continue;
+      const fullPath = path.join(cur.dir, ent.name);
       const ext = path.extname(ent.name).toLowerCase();
-      if (!(ext in FEM_OUTPUT_RANK)) continue;
-      const fullPath = path.join(dir, ent.name);
+
+      if (ent.isDirectory()) {
+        if (ext === '.bp') {
+          try {
+            statCount++;
+            const st = await fs.stat(fullPath);
+            let maxMtime = st.mtimeMs;
+            let totalSize = 0;
+            try {
+              const children = await fs.readdir(fullPath);
+              for (const child of children) {
+                if (statCount >= MAX_STATS) break;
+                try {
+                  statCount++;
+                  const cst = await fs.stat(path.join(fullPath, child));
+                  if (cst.mtimeMs > maxMtime) maxMtime = cst.mtimeMs;
+                  totalSize += cst.size;
+                } catch {
+                  // Ignore transient child race
+                }
+              }
+            } catch {
+              // Empty or unreadable .bp children
+            }
+            out.set(fullPath, {
+              fsPath: fullPath,
+              ext: '.bp',
+              mtimeMs: maxMtime,
+              size: totalSize > 0 ? totalSize : st.size,
+            });
+          } catch {
+            // Ignore transient race
+          }
+          continue;
+        }
+        if (
+          cur.depth < maxDepth &&
+          !ent.name.startsWith('.') &&
+          !SKIPPED_SCAN_DIRS.has(ent.name.toLowerCase()) &&
+          queue.length < MAX_DIRS
+        ) {
+          queue.push({ dir: fullPath, depth: cur.depth + 1 });
+        }
+        continue;
+      }
+
+      if (!ent.isFile() || !(ext in FEM_OUTPUT_RANK)) continue;
       try {
+        statCount++;
         const st = await fs.stat(fullPath);
         if (st.size > 0) {
           out.set(fullPath, { fsPath: fullPath, ext, mtimeMs: st.mtimeMs, size: st.size });

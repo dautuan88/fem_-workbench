@@ -10,6 +10,7 @@ import { parseAbaqusInpText, parseAnsysCdbText } from '../src/parsers/inpCdbPars
 import { parseGmshMshBuffer } from '../src/parsers/mshParser.js';
 import { computeVonMisesFromBuffer, parseVtkFileBuffer, remapUint32ByUsedSrc, toUint32IdArray } from '../src/parsers/vtkParser.js';
 import { parseZsetGeofText } from '../src/parsers/zsetParser.js';
+import { pickNewestGeneratedFemFile, snapshotFemOutputDir } from '../src/solvers/femScriptDetector.js';
 import {
   computeAsmeStressLinearization,
   computeAsmeTensorStressLinearization,
@@ -517,4 +518,52 @@ test('Original sparse solver Node & Element IDs survive FWB1 roundtrip across Ab
   // 7. uint32 overflow (> 0xFFFFFFFF), negative, zero & empty-buffer safety
   assert.deepEqual(Array.from(toUint32IdArray([0, -5, 4294967297, 4294967295, 42])), [0, 0, 0, 4294967295, 42]);
   assert.equal(remapUint32ByUsedSrc(new Uint32Array(0), new Uint32Array([0, 1])).length, 0);
+});
+
+test('snapshotFemOutputDir & pickNewestGeneratedFemFile: depth-2 subdirs, .pvd priority over .vtu shards, .odb/.bp & junk skip', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-snap-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'node_modules'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+    const before = await snapshotFemOutputDir(tmpDir);
+
+    // Simulate solver writing nested depth-2 results: .pvd collection + newer .vtu MPI rank shard + junk files
+    const nested = path.join(tmpDir, 'post_results', 'run_01');
+    fs.mkdirSync(nested, { recursive: true });
+    const pvdPath = path.join(nested, 'solution.pvd');
+    const shardPath = path.join(nested, 'solution_p0_000000.vtu');
+    fs.writeFileSync(pvdPath, '<VTKFile type="Collection"/>', 'utf8');
+    fs.writeFileSync(shardPath, '<VTKFile type="UnstructuredGrid"/>', 'utf8');
+    // Junk files that must be ignored
+    fs.writeFileSync(path.join(tmpDir, 'node_modules', 'ignored.rmed'), 'junk', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.git', 'ignored.rmed'), 'junk', 'utf8');
+    fs.writeFileSync(path.join(nested, '._solution.rmed'), 'appledouble', 'utf8');
+
+    const after1 = await snapshotFemOutputDir(tmpDir);
+    const picked1 = pickNewestGeneratedFemFile(before, after1);
+    assert.equal(picked1, pvdPath, 'Expected depth-2 .pvd collection to beat .vtu shard and ignore junk dirs');
+
+    // Verify .bp ADIOS2 directory and in-place child-file overwrite on re-run are detected at Rank 1
+    const bpDir = path.join(tmpDir, 'out_adios', 'fields.bp');
+    fs.mkdirSync(bpDir, { recursive: true });
+    const bpData = path.join(bpDir, 'data.0');
+    fs.writeFileSync(bpData, 'ADIOS_RUN_1', 'utf8');
+    const after2 = await snapshotFemOutputDir(tmpDir);
+    const picked2 = pickNewestGeneratedFemFile(after1, after2);
+    assert.equal(picked2, bpDir, 'Expected newly created .bp ADIOS2 directory to be picked');
+
+    // Overwrite existing child file inside .bp without changing directory entry list
+    fs.writeFileSync(bpData, 'ADIOS_RUN_2_LONGER_PAYLOAD', 'utf8');
+    const after2b = await snapshotFemOutputDir(tmpDir);
+    const picked2b = pickNewestGeneratedFemFile(after2, after2b);
+    assert.equal(picked2b, bpDir, 'Expected in-place .bp child-file overwrite on re-run to be detected');
+
+    const odbPath = path.join(tmpDir, 'job.odb');
+    fs.writeFileSync(odbPath, 'ABAQUS_ODB_STUB', 'utf8');
+    const after3 = await snapshotFemOutputDir(tmpDir);
+    const picked3 = pickNewestGeneratedFemFile(after2b, after3);
+    assert.equal(picked3, odbPath, 'Expected newly created .odb file to be picked');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

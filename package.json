@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome-Meca, FEniCSx, Gmsh & Z-set (Native, Singularity .sif, Docker, Podman).",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -228,6 +228,12 @@
         "title": "Configure Solver Runner, Path & Docker Version",
         "category": "FEM Workbench",
         "icon": "$(tools)"
+      },
+      {
+        "command": "femWorkbench.manageRunningSolvers",
+        "title": "Show / Stop Running FEA Solver Jobs",
+        "category": "FEM Workbench",
+        "icon": "$(terminal)"
       },
       {
         "command": "femWorkbench.installOpenSourceSolver",

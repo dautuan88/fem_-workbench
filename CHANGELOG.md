@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.0] - 2027-01-01
+
+### Added & Improved (Live Solver Terminal UX, Status Bar Job Monitor & Recursive Auto-Open FEA Results)
+- **Unified Live Solver Terminal & Status Bar Monitor (`src/solvers/femTaskRunner.ts`, `src/extension.ts`)**:
+  - Enabled `TaskRevealKind.Always` by default across **all** FEA solver tasks (`Code_Aster`, `FEniCSx`, `Gmsh`, `Salome`, `Z-set`, `Abaqus`, `ANSYS`) so live solver stdout/stderr and step progress immediately appear in the integrated terminal.
+  - Added a live **Status Bar spinner** (`$(sync~spin) <Solver> (mm:ss)`) while any FEA job is running, with 1-click **`femWorkbench.manageRunningSolvers`** QuickPick to focus the live solver terminal or terminate a running job.
+- **Code_Aster Live Convergence Polling & Result Fallback (`src/solvers/codeAsterRunner.ts`)**:
+  - Added periodic 2-second live polling to the **Convergence Monitor** while Code_Aster is executing (supplementing `fs.watch` on Docker/network bind-mounts), automatically cleaned up on job completion.
+  - Added automatic snapshot fallback and `ViewColumn.Beside` auto-opening for generated `.rmed`/`.med` results.
+- **Recursive Depth-2 FEA Result Auto-Discovery (`src/solvers/femScriptDetector.ts`, `src/solvers/fenicsxRunner.ts`)**:
+  - Upgraded `snapshotFemOutputDir` to scan arbitrary subdirectories up to depth 2 (e.g., `results/solution.pvd`, `post_results/sub_run/u.xdmf`, `.bp` ADIOS2 folders, `.odb`), skipping `.git`/`node_modules`/`__pycache__`/`.venv`/`._*`, and prioritizing combined result containers (`.rmed`, `.pvd`, `.xdmf`, `.pvtu`, `.ut`, `.odb`, `.bp`) above single MPI `.vtu` rank shards.
+  - Verified end-to-end in Live Electron VS Code E2E: running **Code_Aster Docker**, **FEniCSx (nested subdir `.pvd`)**, and **Salome Docker** now automatically opens the generated 3D result/mesh side-by-side without manual opening.
+
 ## [0.12.0] - 2027-01-01
 
 ### Added & Improved (Original Sparse Solver Node & Element IDs Across Formats)

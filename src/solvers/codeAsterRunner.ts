@@ -13,6 +13,7 @@ import {
 import type { PythonBridge } from '../backend/pythonBridge.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
 import { executeTrackedFemTask } from './femTaskRunner.js';
+import { pickNewestGeneratedFemFile, snapshotFemOutputDir } from './femScriptDetector.js';
 import {
   CodeAsterRunnerAvailability,
   resolveDefaultDockerPlatform,
@@ -195,6 +196,8 @@ export class CodeAsterRunner {
 
     const messEntry = manifest.files.find((f) => f.type.toLowerCase() === 'mess');
     const messPath = messEntry ? path.resolve(cwd, messEntry.path) : null;
+    const beforeSnap = await snapshotFemOutputDir(cwd);
+    let livePollTimer: ReturnType<typeof setInterval> | undefined;
 
     await executeTrackedFemTask({
       definition: { type: 'femWorkbench', solver: 'code_aster', exportFile: exportUri.fsPath },
@@ -208,6 +211,23 @@ export class CodeAsterRunner {
         if (!messPath) return;
         const panel = this.getOrCreateConvergencePanel(messPath, fileName);
         void this.refreshConvergencePanel(panel, messPath);
+        // Periodic 2s live poll supplements fs.watch (which can lag on Docker/network bind-mounts)
+        livePollTimer = setInterval(() => {
+          if (this.convergencePanels.get(messPath) !== panel) {
+            if (livePollTimer) {
+              clearInterval(livePollTimer);
+              livePollTimer = undefined;
+            }
+            return;
+          }
+          void this.refreshConvergencePanel(panel, messPath);
+        }, 2000);
+      },
+      onCleanup: () => {
+        if (livePollTimer) {
+          clearInterval(livePollTimer);
+          livePollTimer = undefined;
+        }
       },
       onStartError: (err) => {
         vscode.window.showErrorMessage(`Failed to start Code_Aster task: ${String(err)}`);
@@ -224,18 +244,34 @@ export class CodeAsterRunner {
           return;
         }
         vscode.window.showInformationMessage(`Code_Aster study '${fileName}' finished.`);
-        if (cfg.get<boolean>('autoOpenResults', true)) {
+        const autoOpenNow = vscode.workspace
+          .getConfiguration('femWorkbench')
+          .get<boolean>('autoOpenResults', true);
+        if (autoOpenNow) {
+          let openedPath: string | null = null;
           const rmedEntry = manifest.files.find(
             (f) => ['rmed', 'med'].includes(f.type.toLowerCase()) && f.direction.toUpperCase().includes('R')
           );
           if (rmedEntry) {
-            const outUri = vscode.Uri.file(path.resolve(cwd, rmedEntry.path));
+            const candidate = path.resolve(cwd, rmedEntry.path);
             try {
-              await vscode.workspace.fs.stat(outUri);
-              await vscode.commands.executeCommand('vscode.openWith', outUri, FemViewerProvider.viewType);
+              const st = await fs.stat(candidate);
+              if (st.size > 0) openedPath = candidate;
             } catch {
-              // Output not created
+              // Output not at declared path; fall back to snapshot scan
             }
+          }
+          if (!openedPath) {
+            const afterSnap = await snapshotFemOutputDir(cwd);
+            openedPath = pickNewestGeneratedFemFile(beforeSnap, afterSnap);
+          }
+          if (openedPath && path.extname(openedPath).toLowerCase() !== '.bp') {
+            await vscode.commands.executeCommand(
+              'vscode.openWith',
+              vscode.Uri.file(openedPath),
+              FemViewerProvider.viewType,
+              vscode.ViewColumn.Beside
+            );
           }
         }
       },

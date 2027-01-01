@@ -6,6 +6,7 @@ import { FemViewerProvider } from '../editors/femViewerProvider.js';
 import { FemProjectManifest } from '../types/fem.js';
 import { EnvironmentOnboardingManager } from './environmentOnboarding.js';
 import { executeTrackedFemTask } from './femTaskRunner.js';
+import { FemFileSnapshotEntry, pickNewestGeneratedFemFile, snapshotFemOutputDir } from './femScriptDetector.js';
 import { resolveMpiExecutable } from './onboardingHelpers.js';
 import { resolveFenicsxExecution, ResolvedSolverCommand } from './solverRuntimeAdapter.js';
 
@@ -168,6 +169,7 @@ export class FenicsxRunner {
     const cwd = path.dirname(scriptUri.fsPath);
     const scriptName = path.basename(scriptUri.fsPath);
     const startTime = Date.now();
+    const beforeSnap = await snapshotFemOutputDir(cwd);
 
     await executeTrackedFemTask({
       definition: { type: 'femWorkbench', solver: 'fenicsx', script: scriptUri.fsPath },
@@ -188,60 +190,59 @@ export class FenicsxRunner {
           return;
         }
         vscode.window.showInformationMessage(`FEniCSx simulation '${scriptName}' completed (${resolved.label}).`);
-        if (cfg.get<boolean>('autoOpenResults', true)) {
-          await this.autoOpenGeneratedResults(scriptUri, startTime);
+        const autoOpenNow = vscode.workspace
+          .getConfiguration('femWorkbench')
+          .get<boolean>('autoOpenResults', true);
+        if (autoOpenNow) {
+          await this.autoOpenGeneratedResults(scriptUri, startTime, beforeSnap);
         }
       },
     });
   }
 
-  private async autoOpenGeneratedResults(scriptUri: vscode.Uri, sinceMs: number): Promise<void> {
+  private async autoOpenGeneratedResults(
+    scriptUri: vscode.Uri,
+    sinceMs: number,
+    beforeSnap: ReadonlyMap<string, FemFileSnapshotEntry>
+  ): Promise<void> {
     const dir = path.dirname(scriptUri.fsPath);
-    const candidates: Array<{ uri: vscode.Uri; mtime: number }> = [];
+    // 1. Recursive snapshot diff (scans script dir + all subdirs up to depth 2, prioritizing .pvd/.xdmf/.bp over .vtu shards)
+    const afterSnap = await snapshotFemOutputDir(dir);
+    let bestPath = pickNewestGeneratedFemFile(beforeSnap, afterSnap);
 
-    // 1. Check fem-workbench.json manifest declared results if present
-    try {
-      const manifestRaw = await fs.readFile(path.join(dir, 'fem-workbench.json'), 'utf8');
-      const manifest = JSON.parse(manifestRaw) as FemProjectManifest;
-      for (const rel of manifest.results ?? []) {
-        const full = path.resolve(dir, rel);
-        try {
-          const st = await fs.stat(full);
-          candidates.push({ uri: vscode.Uri.file(full), mtime: st.mtimeMs });
-        } catch {
-          // Not produced
-        }
-      }
-    } catch {
-      // No manifest
-    }
-
-    // 2. Also scan script directory for recently written result files
-    const resultExts = new Set(['.pvd', '.xdmf', '.vtu', '.vtp', '.vtk', '.rmed']);
-    try {
-      const entries = await fs.readdir(dir, { withFileTypes: true });
-      for (const ent of entries) {
-        const full = path.join(dir, ent.name);
-        const ext = path.extname(ent.name).toLowerCase();
-        if (resultExts.has(ext) || (ent.isDirectory() && ext === '.bp')) {
-          const st = await fs.stat(full);
-          if (st.mtimeMs >= sinceMs - 2000) {
-            candidates.push({ uri: vscode.Uri.file(full), mtime: st.mtimeMs });
+    // 2. Fallback: check fem-workbench.json manifest declared results (supports paths outside script dir)
+    if (!bestPath) {
+      const candidates: Array<{ fsPath: string; mtime: number }> = [];
+      try {
+        const manifestRaw = await fs.readFile(path.join(dir, 'fem-workbench.json'), 'utf8');
+        const manifest = JSON.parse(manifestRaw) as FemProjectManifest;
+        for (const rel of manifest.results ?? []) {
+          const full = path.resolve(dir, rel);
+          try {
+            const st = await fs.stat(full);
+            if (st.mtimeMs >= sinceMs - 2000) {
+              candidates.push({ fsPath: full, mtime: st.mtimeMs });
+            }
+          } catch {
+            // Not produced
           }
         }
+      } catch {
+        // No manifest
       }
-    } catch {
-      // Ignore scan error
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => b.mtime - a.mtime);
+        bestPath = candidates[0].fsPath;
+      }
     }
 
-    if (candidates.length === 0) return;
-    candidates.sort((a, b) => b.mtime - a.mtime);
-    const best = candidates[0].uri;
+    if (!bestPath) return;
+    const best = vscode.Uri.file(bestPath);
     const ext = path.extname(best.fsPath).toLowerCase();
     if (ext === '.bp') {
       await this.viewerProvider.openProgrammaticPanel(best);
     } else {
-      await vscode.commands.executeCommand('vscode.openWith', best, FemViewerProvider.viewType);
+      await vscode.commands.executeCommand('vscode.openWith', best, FemViewerProvider.viewType, vscode.ViewColumn.Beside);
     }
   }
 }

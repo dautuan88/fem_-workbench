@@ -16,6 +16,7 @@ import {
 } from './solvers/multiCaseSummary.js';
 import { isFemPythonSource, isFenicsxPythonSource, isGmshPythonSource } from './solvers/onboardingHelpers.js';
 import { detectFemPythonScript } from './solvers/femScriptDetector.js';
+import { disposeFemTaskStatusBar, manageRunningFemTasks } from './solvers/femTaskRunner.js';
 import { FenicsxRunner } from './solvers/fenicsxRunner.js';
 import { buildStandaloneOdbToVtuScript } from './solvers/odbToVtuTemplate.js';
 import { FemScriptCodeLensProvider, SmartScriptRunner } from './solvers/smartScriptRunner.js';
@@ -336,6 +337,12 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await smartScriptRunner.runZsetInp(uri);
     }),
+
+    vscode.commands.registerCommand('femWorkbench.manageRunningSolvers', async () => {
+      await manageRunningFemTasks();
+    }),
+
+    { dispose: () => disposeFemTaskStatusBar() },
 
     vscode.commands.registerCommand('femWorkbench.validateCodeAsterStudy', async (arg?: unknown) => {
       const uri = resolveTargetUri(arg, context.extensionUri);

@@ -229,11 +229,6 @@ export class SmartScriptRunner {
       executable: opts.executable,
       args: opts.args,
       shellCommandLine: opts.shellCommandLine,
-      presentationOptions: {
-        reveal: vscode.TaskRevealKind.Always,
-        panel: vscode.TaskPanelKind.Shared,
-        clear: false,
-      },
       onStartError: (err) => {
         void vscode.window.showErrorMessage(`Failed to start ${opts.label} task: ${String(err)}`);
       },

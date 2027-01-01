@@ -2436,14 +2436,57 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
   assert.equal(fs.existsSync(path.join(WS_DIR, 'code_aster_elasticity.export')), true, 'Expected generateStudy to create code_aster_elasticity.export');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 
-  // 10. Live Code_Aster Docker + Convergence Monitor & FEniCSx Serial+MPI Solvers
+  // Helper: wait for an auto-opened FEM 3D Viewer iframe displaying `expectedFile` (without manual vscode.openWith!)
+  const waitForAutoOpenedViewer = async (prevIds, expectedFile, timeoutMs = 45000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const list = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+      const candidates = list.filter(
+        (t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !prevIds.has(t.id)
+      );
+      for (const cand of candidates) {
+        let cdp;
+        try {
+          cdp = await createCdpClient(cand.webSocketDebuggerUrl, 'active-frame');
+          const snap = await cdp.evalJs(
+            `({ fn: document.getElementById('lbl-filename')?.textContent || '', stats: document.getElementById('lbl-stats')?.textContent || '', fields: Array.from(document.getElementById('sel-field')?.options || []).map((o) => o.value) })`
+          );
+          if (snap.fn.includes(expectedFile) && snap.stats.includes('pts')) {
+            return { cdp, snap };
+          }
+          cdp.ws.close();
+        } catch {
+          try { cdp?.ws.close(); } catch { /* ignore */ }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    throw new Error(`Timed out waiting for auto-opened FEM 3D Viewer with '${expectedFile}'`);
+  };
+
+  // 10. Live Code_Aster Docker + Convergence Monitor + Auto-Open .rmed & FEniCSx Subdir Auto-Open + Serial/MPI/Docker
+  const cfgStage10 = vscode.workspace.getConfiguration('femWorkbench');
+  const prevAutoOpen10 = cfgStage10.inspect('autoOpenResults')?.globalValue;
+  await cfgStage10.update('autoOpenResults', true, vscode.ConfigurationTarget.Global);
+  try {
   if (HAS_DOCKER_ASTER) {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    const rmedOut = path.join(WS_DIR, 'resultats.rmed');
+    if (fs.existsSync(rmedOut)) fs.unlinkSync(rmedOut);
+    const prevAsterIds = await listIframeIds();
     await vscode.commands.executeCommand('femWorkbench.runCodeAster', exportUri);
     const asterOk = await waitUntil(() => {
       const m = path.join(WS_DIR, 'code_aster_demo.mess');
       return fs.existsSync(m) && fs.readFileSync(m, 'utf8').includes('DIAGNOSTIC JOB : OK');
     }, 30000);
     assert.equal(asterOk, true, 'Expected live Docker Code_Aster run to pass');
+    // v0.13.0: Verify Code_Aster run AUTOMATICALLY opened resultats.rmed in 3D Viewer with FEA result fields!
+    const { cdp: asterRmedCdp, snap: asterRmedSnap } = await waitForAutoOpenedViewer(prevAsterIds, 'resultats.rmed', 25000);
+    assert.ok(
+      asterRmedSnap.fields.some((f) => /DEPL|SIEQ|SIGM/i.test(f)),
+      `Expected auto-opened Code_Aster resultats.rmed to expose DEPL/SIEQ/SIGM fields, got: ${JSON.stringify(asterRmedSnap)}`
+    );
+    asterRmedCdp.ws.close();
     await vscode.commands.executeCommand('femWorkbench.openMessConvergence', vscode.Uri.file(path.join(WS_DIR, 'code_aster_demo.mess')));
     const messWebviewOk = await waitUntil(async () => {
       const list = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
@@ -2451,8 +2494,9 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     }, 8000);
     assert.equal(messWebviewOk, true, 'Expected openMessConvergence to display Convergence Monitor webview');
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-    summary.stages.liveCodeAster = asterOk;
-    console.log('[kaizen-stage] 10a. liveCodeAster + convergence done');
+    summary.stages.liveCodeAster = { ok: asterOk, autoOpenedRmed: asterRmedSnap.fn, stats: asterRmedSnap.stats, fields: asterRmedSnap.fields };
+    recordStep('Live Code_Aster Docker -> Auto-Open resultats.rmed in 3D Viewer', `${asterRmedSnap.stats} (${asterRmedSnap.fields.join(', ')})`);
+    console.log('[kaizen-stage] 10a. liveCodeAster + auto-open .rmed + convergence done');
   } else if (REQUIRE_LIVE_SOLVERS) {
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but Docker local/code-aster:latest not found.');
   }
@@ -2460,11 +2504,52 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
   if (DOLFINX_PY) {
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const fxScript = vscode.Uri.file(path.join(WS_DIR, 'fenicsx_demo.py'));
+    // v0.13.0: Run FEniCSx script that writes into nested depth-2 subdir (post_results/sub_run/fenicsx_sub.pvd) and verify AUTOMATIC 3D Viewer open!
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    const fxSubDir = path.join(WS_DIR, 'fx_auto_open_test');
+    fs.mkdirSync(fxSubDir, { recursive: true });
+    const fxSubScriptPath = path.join(fxSubDir, 'fenicsx_sub_auto.py');
+    const fxSubOutDir = path.join(fxSubDir, 'post_results', 'sub_run');
+    fs.rmSync(path.join(fxSubDir, 'post_results'), { recursive: true, force: true });
+    fs.writeFileSync(
+      fxSubScriptPath,
+      [
+        'import os',
+        'from mpi4py import MPI',
+        'import dolfinx',
+        'from dolfinx import mesh, fem, io',
+        'import ufl',
+        'domain = mesh.create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)',
+        'V = fem.functionspace(domain, ("Lagrange", 1))',
+        'u = fem.Function(V, name="Temperature")',
+        'u.interpolate(lambda x: x[0] + 2.0 * x[1] + 3.0 * x[2])',
+        'out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "post_results", "sub_run")',
+        'os.makedirs(out_dir, exist_ok=True)',
+        'with io.VTKFile(MPI.COMM_WORLD, os.path.join(out_dir, "fenicsx_sub.pvd"), "w") as vtk:',
+        '    vtk.write_mesh(domain, 0.0)',
+        '    vtk.write_function([u], 0.0)',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const prevFxAutoIds = await listIframeIds();
+    await vscode.commands.executeCommand('femWorkbench.runFenicsx', vscode.Uri.file(fxSubScriptPath));
+    const { cdp: fxAutoCdp, snap: fxAutoSnap } = await waitForAutoOpenedViewer(prevFxAutoIds, 'fenicsx_sub.pvd', 40000);
+    assert.ok(
+      fxAutoSnap.stats.includes('27 pts') && fxAutoSnap.fields.includes('Temperature'),
+      `Expected FEniCSx depth-2 auto-opened fenicsx_sub.pvd with 27 pts & Temperature, got: ${JSON.stringify(fxAutoSnap)}`
+    );
+    fxAutoCdp.ws.close();
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+    assert.equal(fs.existsSync(path.join(fxSubOutDir, 'fenicsx_sub.pvd')), true);
+
     // v0.8.0: Run FEniCSx serial WITHOUT manually overriding femWorkbench.pythonPath — proves Conda DOLFINx auto-discovery!
     await vscode.commands.executeCommand('femWorkbench.runFenicsx', fxScript);
     const serialOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam.pvd')), 30000);
     assert.equal(serialOk, true, 'Expected live FEniCSx serial task (auto-discovered Conda DOLFINx) to create fenicsx_beam.pvd');
     await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     for (const f of fs.readdirSync(WS_DIR)) {
       if (f.startsWith('fenicsx_beam')) fs.unlinkSync(path.join(WS_DIR, f));
     }
@@ -2484,6 +2569,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       mpiOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam_p1_000001.vtu')), 30000);
       assert.equal(mpiOk, true, 'Expected live FEniCSx MPI task (via femWorkbench.fenicsx.pythonPath) to produce rank-1 .vtu');
       await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     } finally {
       await cfg.update('fenicsx.pythonPath', prevFxPy, vscode.ConfigurationTarget.Global);
     }
@@ -2500,18 +2586,19 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         dockerFxOk = await waitUntil(() => fs.existsSync(path.join(WS_DIR, 'fenicsx_beam.pvd')), 35000);
         assert.equal(dockerFxOk, true, 'Expected live FEniCSx Docker (dolfinx/dolfinx:stable) to create fenicsx_beam.pvd');
         await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
       } finally {
         await cfg.update('fenicsx.runner', prevFxRunner, vscode.ConfigurationTarget.Global);
       }
     }
-    summary.stages.liveFenicsx = { serialOk, mpiOk, dockerFxOk };
-    recordStep('Live FEniCSx (Conda Auto-Discover Serial + MPI + Docker)', JSON.stringify(summary.stages.liveFenicsx));
-    console.log('[kaizen-stage] 10b. liveFenicsx serial+mpi+docker done');
+    summary.stages.liveFenicsx = { autoSubdirPvd: fxAutoSnap.fn, serialOk, mpiOk, dockerFxOk };
+    recordStep('Live FEniCSx (Depth-2 Auto-Open .pvd + Conda Serial/MPI + Docker)', JSON.stringify(summary.stages.liveFenicsx));
+    console.log('[kaizen-stage] 10b. liveFenicsx subdir auto-open + serial+mpi+docker done');
   } else if (REQUIRE_LIVE_SOLVERS) {
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but DOLFINx environment was not found.');
   }
 
-  // 10c. Live Salome / Salome-Meca Docker Python Meshing -> .med -> 3D Viewer
+  // 10c. Live Salome / Salome-Meca Docker Python Meshing -> Auto-Open .med in 3D Viewer
   if (HAS_DOCKER_SALOME) {
     const salomeDir = path.join(WS_DIR, 'salome_live_test');
     fs.mkdirSync(salomeDir, { recursive: true });
@@ -2547,29 +2634,27 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         salLenses.some((l) => l.command?.command === 'femWorkbench.runFemScript' && /Salome/i.test(l.command?.title || '')),
       `Expected Salome CodeLens on salome_live_box.py, got: ${JSON.stringify(salLenses)}`
     );
+    const pSal = await listIframeIds();
     await vscode.commands.executeCommand('femWorkbench.runFemScript', salDoc.uri);
     const salomeMedOk = await waitUntil(() => fs.existsSync(salomeMedPath) && fs.statSync(salomeMedPath).size > 1000, 45000);
     assert.equal(salomeMedOk, true, 'Expected live Salome Docker script to generate salome_live_box.med');
-    await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);
-
-    const pSal = await listIframeIds();
-    const salCdp = await openNewWebviewTarget(pSal, () =>
-      vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(salomeMedPath), 'femWorkbench.viewer')
-    );
-    await waitForViewerReady(salCdp, 'salome_live_box.med', 20000);
+    const { cdp: salCdp, snap: salSnap } = await waitForAutoOpenedViewer(pSal, 'salome_live_box.med', 25000);
     smeshVerifiedFormats.push(await verifySmeshControlsOnViewer(salCdp, 'salome_med'));
-    const salStats = await salCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
+    const salStats = salSnap.stats;
     assert.ok(
       salStats.includes('27 pts') && salStats.includes('8 vol'),
-      `Expected 27 pts & 8 vol on Salome-generated salome_live_box.med, got: ${salStats}`
+      `Expected 27 pts & 8 vol on auto-opened Salome salome_live_box.med, got: ${salStats}`
     );
     salCdp.ws.close();
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-    summary.stages.liveSalome = { salomeMedOk, salStats };
-    recordStep('Live Salome Docker Meshing (.py -> .med -> 3D Viewer)', salStats);
-    console.log('[kaizen-stage] 10c. liveSalome meshing + 3D viewer done');
+    summary.stages.liveSalome = { salomeMedOk, autoOpenedMed: salSnap.fn, salStats };
+    recordStep('Live Salome Docker Meshing -> Auto-Open .med in 3D Viewer', salStats);
+    console.log('[kaizen-stage] 10c. liveSalome meshing + auto-open 3D viewer done');
   } else if (REQUIRE_LIVE_SOLVERS) {
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but no Salome Docker image was found.');
+  }
+  } finally {
+    await cfgStage10.update('autoOpenResults', prevAutoOpen10, vscode.ConfigurationTarget.Global);
   }
 
   summary.stages.smeshVerifiedFormats = smeshVerifiedFormats;

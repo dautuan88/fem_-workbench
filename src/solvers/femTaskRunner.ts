@@ -15,9 +15,103 @@ export interface TrackedFemTaskOptions {
   onStartError?: (err: unknown) => void;
 }
 
+interface RunningFemTaskEntry {
+  id: number;
+  name: string;
+  startedAt: number;
+  execution?: vscode.TaskExecution;
+  cleanup?: () => void;
+}
+
+let nextTaskId = 1;
+const runningFemTasks = new Map<number, RunningFemTaskEntry>();
+let solverStatusItem: vscode.StatusBarItem | undefined;
+let solverStatusTimer: ReturnType<typeof setInterval> | undefined;
+
+function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function updateSolverStatusBar(): void {
+  if (runningFemTasks.size === 0) {
+    if (solverStatusTimer) {
+      clearInterval(solverStatusTimer);
+      solverStatusTimer = undefined;
+    }
+    solverStatusItem?.hide();
+    return;
+  }
+  if (!solverStatusItem) {
+    solverStatusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 95);
+    solverStatusItem.command = 'femWorkbench.manageRunningSolvers';
+    solverStatusItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+  }
+  const active = Array.from(runningFemTasks.values());
+  const first = active[0];
+  const elapsed = formatElapsed(Date.now() - first.startedAt);
+  solverStatusItem.text =
+    active.length === 1
+      ? `$(sync~spin) ${first.name} (${elapsed})`
+      : `$(sync~spin) ${active.length} FEM jobs running (${elapsed})`;
+  solverStatusItem.tooltip = `Active FEM Solver(s):\n${active.map((a) => `• ${a.name} (${formatElapsed(Date.now() - a.startedAt)})`).join('\n')}\n\nClick to reveal live terminal or stop a running job.`;
+  solverStatusItem.show();
+  if (!solverStatusTimer) {
+    solverStatusTimer = setInterval(updateSolverStatusBar, 1000);
+  }
+}
+
+export async function manageRunningFemTasks(): Promise<void> {
+  const active = Array.from(runningFemTasks.values());
+  if (active.length === 0) {
+    void vscode.window.showInformationMessage('No FEM solver tasks are currently running.');
+    return;
+  }
+  const items: Array<vscode.QuickPickItem & { action: 'terminal' | 'stop'; taskId?: number }> = [
+    {
+      label: '$(terminal) Show Live Solver Terminal',
+      description: 'Focus the active solver log output panel',
+      action: 'terminal',
+    },
+    ...active.map((entry) => ({
+      label: `$(debug-stop) Stop: ${entry.name}`,
+      description: `Running for ${formatElapsed(Date.now() - entry.startedAt)}`,
+      action: 'stop' as const,
+      taskId: entry.id,
+    })),
+  ];
+  const picked = await vscode.window.showQuickPick(items, {
+    title: 'Running FEM Solver Jobs',
+    placeHolder: 'Focus live solver terminal or terminate a running job',
+  });
+  if (!picked) return;
+  if (picked.action === 'terminal') {
+    await vscode.commands.executeCommand('workbench.action.terminal.focus');
+  } else if (picked.action === 'stop' && picked.taskId !== undefined) {
+    const entry = runningFemTasks.get(picked.taskId);
+    entry?.execution?.terminate();
+  }
+}
+
+export function disposeFemTaskStatusBar(): void {
+  for (const entry of Array.from(runningFemTasks.values())) {
+    entry.cleanup?.();
+  }
+  if (solverStatusTimer) {
+    clearInterval(solverStatusTimer);
+    solverStatusTimer = undefined;
+  }
+  runningFemTasks.clear();
+  solverStatusItem?.dispose();
+  solverStatusItem = undefined;
+}
+
 /**
  * Shared race-free `vscode.Task` lifecycle runner for Code_Aster, FEniCSx, Salome, Z-set, and Smart Scripts.
- * Attaches `onDidEndTaskProcess` and `onDidEndTask` (1s grace window) BEFORE `executeTask` so fast-exiting
+ * Always reveals the live solver terminal by default, tracks active jobs in a live Status Bar spinner,
+ * attaches `onDidEndTaskProcess` and `onDidEndTask` (1s grace window) BEFORE `executeTask` so fast-exiting
  * tasks never miss completion events or leak timers/subscriptions, and falls back to `TaskScope.Global`
  * when running standalone files without an open workspace.
  */
@@ -31,10 +125,15 @@ export async function executeTrackedFemTask(opts: TrackedFemTaskOptions): Promis
     (vscode.workspace.workspaceFolders?.length ? vscode.TaskScope.Workspace : vscode.TaskScope.Global);
 
   const task = new vscode.Task(opts.definition, taskScope, opts.name, 'FEM Workbench', shellExec);
-  if (opts.presentationOptions) {
-    task.presentationOptions = opts.presentationOptions;
-  }
+  task.presentationOptions = {
+    reveal: vscode.TaskRevealKind.Always,
+    panel: vscode.TaskPanelKind.Shared,
+    clear: false,
+    ...opts.presentationOptions,
+  };
 
+  const taskId = nextTaskId++;
+  const taskEntry: RunningFemTaskEntry = { id: taskId, name: opts.name, startedAt: Date.now() };
   let execution: vscode.TaskExecution | undefined;
   let settled = false;
   let endGraceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -45,6 +144,8 @@ export async function executeTrackedFemTask(opts: TrackedFemTaskOptions): Promis
   const cleanup = () => {
     if (settled) return;
     settled = true;
+    runningFemTasks.delete(taskId);
+    updateSolverStatusBar();
     if (endGraceTimer) {
       clearTimeout(endGraceTimer);
       endGraceTimer = undefined;
@@ -70,7 +171,11 @@ export async function executeTrackedFemTask(opts: TrackedFemTaskOptions): Promis
   });
 
   try {
+    taskEntry.cleanup = cleanup;
+    runningFemTasks.set(taskId, taskEntry);
+    updateSolverStatusBar();
     execution = await vscode.tasks.executeTask(task);
+    taskEntry.execution = execution;
     if (!settled) {
       opts.onDidStart?.();
     }
