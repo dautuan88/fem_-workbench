@@ -3575,12 +3575,12 @@ test('v0.18.0 Chief Engineer Hardening: safe template quoting, .rst/.rth not def
   assert.equal(pats.includes('*.rst'), false);
   assert.equal(pats.includes('*.rth'), false);
 
-  // Dynamic AWP_ROOTxxx env detection (e.g. ANSYS 2025 R1 AWP_ROOT251)
+  // ANSYS .rst never invokes the dead-end Python bridge even if AWP_ROOT251 is present
   const prev251 = process.env.AWP_ROOT251;
   try {
     process.env.AWP_ROOT251 = '/opt/ansys_inc/v251';
     const diag = await buildProprietaryOfflineError('/tmp/fake_model.rst', '');
-    assert.equal(diag.canInvokePythonBridge, true);
+    assert.equal(diag.canInvokePythonBridge, false);
   } finally {
     if (prev251 === undefined) delete process.env.AWP_ROOT251;
     else process.env.AWP_ROOT251 = prev251;
@@ -3785,4 +3785,24 @@ test('v0.21.0 FEniCSx Run & PETSc Studio: PETSC_OPTIONS builder & SNES/KSP monit
   assert.equal(parsed.ksp.length, 2);
   assert.ok(Math.abs(parsed.snes[2].norm - 3.1e-12) < 1e-16);
   assert.equal(parsePetscMonitorOutput('Linear solve did not converge due to DIVERGED_ITS').status, 'failed');
+});
+
+test('v0.21.1 P0: ANSYS .rst never invokes dead-end Python bridge even with AWP_ROOT env set', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fwb-rst-p0-'));
+  const prev = process.env.AWP_ROOT252;
+  try {
+    process.env.AWP_ROOT252 = tmpDir;
+    const rstPath = path.join(tmpDir, 'model.rst');
+    const vtuPath = path.join(tmpDir, 'model.vtu');
+    fs.writeFileSync(rstPath, Buffer.from('FAKE_RST'));
+    fs.writeFileSync(vtuPath, '<VTKFile type="UnstructuredGrid"></VTKFile>');
+    const res = await buildProprietaryOfflineError(rstPath, '');
+    assert.equal(res.canInvokePythonBridge, false);
+    assert.equal(res.companionAutoOpen?.path, vtuPath);
+    assert.match(res.errorMessage, /ANSYS \.rst.*PyDPF/i);
+  } finally {
+    if (prev === undefined) delete process.env.AWP_ROOT252;
+    else process.env.AWP_ROOT252 = prev;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

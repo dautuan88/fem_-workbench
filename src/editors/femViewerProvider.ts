@@ -272,7 +272,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       } else if (msg.type === 'requestReload') {
         await this.loadAndStream(uri, webviewPanel, newOperationToken());
       } else if (msg.type === 'requestTimestep') {
-        await this.streamLazyPvdTimestep(uri, webviewPanel, msg.timestepIndex, token);
+        await this.streamLazyPvdTimestep(uri, webviewPanel, msg.timestepIndex, newOperationToken());
       } else if (msg.type === 'cancelOperation') {
         panelState.inflightCts?.cancel();
         await this.postMsg(webviewPanel, { type: 'status', message: 'Operation cancelled.' });
@@ -348,7 +348,9 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       }
     });
 
-    const watcher = vscode.workspace.createFileSystemWatcher(uri.fsPath);
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(vscode.Uri.file(path.dirname(uri.fsPath)), path.basename(uri.fsPath))
+    );
     let fsChangeTimer: ReturnType<typeof setTimeout> | undefined;
     const onFsChange = watcher.onDidChange(() => {
       if (fsChangeTimer) clearTimeout(fsChangeTimer);
@@ -845,6 +847,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         stepIdx,
         warnings
       );
+      if (token?.isCancellationRequested) return;
       if (!loaded) {
         await this.postMsg(panel, {
           type: 'error',
@@ -875,7 +878,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       }
     }
 
-    if (!cached) return;
+    if (!cached || token?.isCancellationRequested) return;
     await this.streamPayloadBytes(
       panel,
       cached,
@@ -895,6 +898,15 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     normal: [number, number, number],
     token?: vscode.CancellationToken
   ): Promise<void> {
+    const ext = path.extname(uri.fsPath).toLowerCase();
+    if (ext === '.geof' || ext === '.ut' || ext === '.utp') {
+      await this.postMsg(panel, {
+        type: 'sliceError',
+        requestId,
+        message: `Solid Volume Slice is not supported for Zero-Python Z-set (${ext}) datasets; use interactive Surface Clip/Slice or export to .vtu/.med.`,
+      });
+      return;
+    }
     try {
       const res = await this.pythonBridge.sliceFwbPayload(
         uri.fsPath,

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.21.1] - 2027-01-01
+
+### Fixed (First-Principles P0 Hardening)
+- **ANSYS `.rst`/`.rth`/`.rmg`/`.rfl` Honest Offline Handling (`src/parsers/proprietaryHandler.ts`)**: Removed the dead-end `canInvokePythonBridge: true` branch that unconditionally spawned Python into `ProprietaryFormatError`; companion `.vtu`/`.vtk`/`.cdb` files now auto-open directly with clear PyDPF export guidance.
+- **Z-set Solid Volume Slice Guard (`src/editors/femViewerProvider.ts`)**: Guarded `streamVolumeSlice` for Zero-Python Z-set (`.geof`/`.ut`/`.utp`) datasets so clicking Volume Slice returns a clean diagnostic instead of crashing the Python worker with `Unsupported FEM file format`.
+- **Windows-Safe Auto-Reload & Timestep Scrub Cancellation (`src/editors/femViewerProvider.ts`)**: Switched `createFileSystemWatcher` to `vscode.RelativePattern` (safe with Windows backslashes and `[`/`]` path characters) and cancelled superseded `requestTimestep` transfers via `newOperationToken()`.
+- **Debounced Python Context Detection (`src/extension.ts`)**: Debounced `onDidChangeTextDocument` `syncActivePyContext` by 250 ms with proper disposal to avoid running regex scans and CodeLens refreshes on every keystroke.
+- **Extension Host Test Parity (`test/suite/extensionHost.test.js`)**: Updated `codeAster.dockerImage` default assertion to `simvia/code_aster:stable`.
+
 ## [0.21.0] - 2027-01-01
 
 ### Added (FEniCSx Run & PETSc Studio — Inline Runtime/MPI/PETSC_OPTIONS Panel & Live SNES/KSP Convergence Monitor)

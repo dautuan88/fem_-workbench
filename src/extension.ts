@@ -123,7 +123,16 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   syncActivePyContext(vscode.window.activeTextEditor);
 
+  let syncPyDebounceTimer: ReturnType<typeof setTimeout> | undefined;
   context.subscriptions.push(
+    {
+      dispose: () => {
+        if (syncPyDebounceTimer) {
+          clearTimeout(syncPyDebounceTimer);
+          syncPyDebounceTimer = undefined;
+        }
+      },
+    },
     pythonBridge,
     onboarding,
     scriptCodeLensProvider,
@@ -154,13 +163,21 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerTreeDataProvider('femWorkbench.explorer', explorer),
 
     vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (syncPyDebounceTimer) {
+        clearTimeout(syncPyDebounceTimer);
+        syncPyDebounceTimer = undefined;
+      }
       syncActivePyContext(editor);
     }),
 
     vscode.workspace.onDidChangeTextDocument((e) => {
       const active = vscode.window.activeTextEditor;
       if (active && e.document.uri.toString() === active.document.uri.toString()) {
-        syncActivePyContext(active);
+        if (syncPyDebounceTimer) clearTimeout(syncPyDebounceTimer);
+        syncPyDebounceTimer = setTimeout(() => {
+          syncPyDebounceTimer = undefined;
+          syncActivePyContext(vscode.window.activeTextEditor);
+        }, 250);
       }
     }),
 

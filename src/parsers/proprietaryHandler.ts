@@ -125,19 +125,14 @@ export async function buildProprietaryOfflineError(
     };
   }
 
-  // ANSYS .rst / .rth / .rmg / .rfl: only invoke Python if ANSYS license or any AWP_ROOTxxx env is configured
-  const hasAnsysEnv = Boolean(
-    process.env.ANSYSLMD_LICENSE_FILE ||
-      Object.keys(process.env).some((k) => /^AWP_ROOT\d{3,}$/i.test(k) && Boolean(process.env[k]?.trim()))
-  );
-  if (hasAnsysEnv) {
-    return { canInvokePythonBridge: true, companions, errorMessage: '' };
-  }
+  // ANSYS .rst / .rth / .rmg / .rfl: binary proprietary formats have no built-in offline reader;
+  // never invoke Python into a guaranteed ProprietaryFormatError dead-end — surface companion files & actionable guidance directly.
   return {
     canInvokePythonBridge: false,
     companionAutoOpen: bestCompanion,
     companions,
     errorMessage:
-      `[ANSYS ${ext}] Proprietary binary result format requires local ANSYS / ansys-dpf-core runtime with an active license.${compStr}`,
+      `[ANSYS ${ext}] Proprietary binary result format cannot be decoded directly offline. ` +
+      `Export open .vtu/.vtk/.cdb files from ANSYS Mechanical / PyDPF (ansys-dpf-core), or open a companion mesh/result file.${compStr}`,
   };
 }

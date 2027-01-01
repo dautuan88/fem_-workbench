@@ -215,7 +215,7 @@ async function run() {
   // 5. Verify extensionKind, Docker settings schema, Walkthrough assets & bundled example string arg, and opening FEM .py script
   assert.deepEqual(ext.packageJSON.extensionKind, ['workspace']);
   const inspectImg = cfg.inspect('codeAster.dockerImage');
-  assert.equal(inspectImg?.defaultValue, 'local/code-aster:latest');
+  assert.equal(inspectImg?.defaultValue, 'simvia/code_aster:stable');
 
   const walkthroughs = ext.packageJSON.contributes?.walkthroughs ?? [];
   assert.ok(walkthroughs.length >= 1, 'Expected contributes.walkthroughs entry');
