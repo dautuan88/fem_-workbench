@@ -1244,6 +1244,80 @@ exports.run = async () => {
   pvdCdp.ws.close();
   summary.stages.timebarPvd = { lbl: pvdRes.lbl, playingLbl: pvdRes.playingLbl, pvdTimeReady };
 
+  const verifySmeshControlsOnViewer = async (cdp, label) => {
+    const res = await cdp.evalJs(`(() => {
+      const inspectCanvas = () => {
+        const c = document.getElementById('id-overlay-canvas');
+        if (!c || c.width === 0 || c.height === 0) return { nz: -1, amber: 0 };
+        const ctx = c.getContext('2d');
+        if (!ctx) return { nz: -2, amber: 0 };
+        const data = ctx.getImageData(0, 0, c.width, c.height).data;
+        let nz = 0;
+        let amber = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] > 0) {
+            nz++;
+            if (data[i] > 180 && data[i + 1] > 120 && data[i + 2] < 100) amber++;
+          }
+        }
+        return { nz, amber };
+      };
+      const infoText = document.getElementById('smesh-info-table')?.textContent || '';
+      const btnN = document.getElementById('btn-num-nodes');
+      const btnE = document.getElementById('btn-num-elems');
+      btnN?.click();
+      const pxNodes = inspectCanvas().nz;
+      btnE?.click();
+      const both = inspectCanvas();
+      btnN?.click();
+      btnE?.click();
+      const pxCleared = inspectCanvas().nz;
+
+      const qualAcc = document.getElementById('acc-smesh-quality');
+      if (qualAcc) {
+        qualAcc.open = true;
+        qualAcc.dispatchEvent(new Event('toggle'));
+      }
+      const qualText = document.getElementById('smesh-quality-table')?.textContent || '';
+      const arBtn = document.querySelector('.smesh-qual-btn[data-qmetric="aspectRatio"]');
+      const offBtn = document.querySelector('.smesh-qual-btn[data-qmetric="off"]');
+      arBtn?.click();
+      const cbTitleAr = document.getElementById('cb-title')?.textContent || '';
+      const cbVisibleAr = !document.getElementById('colorbar')?.classList.contains('hidden');
+      offBtn?.click();
+      const cbTitleOff = document.getElementById('cb-title')?.textContent || '';
+      const worstBtn = document.querySelector('.smesh-worst-btn');
+      worstBtn?.click();
+      const worstCard = document.getElementById('probe-card')?.textContent || '';
+      document.getElementById('btn-elem-info')?.click();
+      if (qualAcc) qualAcc.open = false;
+
+      const projBtn = document.getElementById('btn-proj-mode');
+      projBtn?.click();
+      const proj2d = projBtn?.textContent || '';
+      projBtn?.click();
+
+      return { infoText, pxNodes, pxBoth: both.nz, amberBoth: both.amber, pxCleared, qualText, cbTitleAr, cbVisibleAr, cbTitleOff, worstCard, proj2d };
+    })()`);
+    assert.ok(
+      res.infoText.includes('Nodes') &&
+        res.infoText.includes('Box (Lx×Ly×Lz)') &&
+        res.pxNodes > 10 &&
+        res.amberBoth > 5 &&
+        res.pxCleared === 0 &&
+        res.qualText.includes('Aspect Ratio') &&
+        res.qualText.includes('Skewness') &&
+        res.qualText.includes('Free Borders') &&
+        res.cbVisibleAr &&
+        res.cbTitleAr.includes('SMESH Aspect Ratio') &&
+        res.worstCard.includes('Element #') &&
+        res.proj2d === '2D',
+      `[${label}] SMESH controls verification failed: ${JSON.stringify(res)}`
+    );
+    return label;
+  };
+  const smeshVerifiedFormats = ['vtu'];
+
   // 6. Optional Python Core + Gmsh Studio stages
   if (hasNumpy) {
     prevIds = await listIframeIds();
@@ -1251,6 +1325,7 @@ exports.run = async () => {
       vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(WS_DIR, 'abaqus_bracket.inp')), 'femWorkbench.viewer')
     );
     await waitForViewerReady(inpCdp, 'abaqus_bracket.inp');
+    smeshVerifiedFormats.push(await verifySmeshControlsOnViewer(inpCdp, 'abaqus_inp'));
     const inpMultiGroup = await inpCdp.evalJs(`(() => {
       const chips = Array.from(document.querySelectorAll('#group-chips .fw-chip[data-group-key]'));
       const el1 = chips.find(c => (c.textContent || '').includes('BRACKET_1:WEB_SECTION'));
@@ -1281,6 +1356,7 @@ exports.run = async () => {
       vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(WS_DIR, 'ansys_beam.cdb')), 'femWorkbench.viewer')
     );
     await waitForViewerReady(cdbCdp, 'ansys_beam.cdb');
+    smeshVerifiedFormats.push(await verifySmeshControlsOnViewer(cdbCdp, 'ansys_cdb'));
     const cdbBc = await cdbCdp.evalJs(`document.getElementById('bc-load-badge')?.textContent`);
     assert.equal(cdbBc, 'BC: 4 · Load: 2');
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -1789,6 +1865,10 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         const fields = await cdp.evalJs(`Array.from(document.getElementById('sel-field')?.options || []).map(o => o.value)`);
         assert.ok(fields.includes(expectedField), `Expected field '${expectedField}' for ${path.basename(filePath)}, got: ${JSON.stringify(fields)}`);
       }
+      const extLabel = path.extname(filePath).replace('.', '') || path.basename(filePath);
+      if (!smeshVerifiedFormats.includes(extLabel)) {
+        smeshVerifiedFormats.push(await verifySmeshControlsOnViewer(cdp, extLabel));
+      }
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
       cdp.ws.close();
       return stats;
@@ -1968,6 +2048,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(zFixtureDir, 'multielements3D.geof')), 'femWorkbench.viewer')
       );
       await waitForViewerReady(zGeofCdp, 'multielements3D.geof', 20000);
+      smeshVerifiedFormats.push(await verifySmeshControlsOnViewer(zGeofCdp, 'zset_geof'));
       const zGeofStats = await zGeofCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
       assert.ok(zGeofStats.includes('131 pts') && !zGeofStats.includes('0 vol'), `Expected real Z-set multielements3D.geof (131 pts, >0 vol), got: ${zGeofStats}`);
       await captureDemoShot(wbCdp, '05_zset_geof_mesh.png');
@@ -1979,6 +2060,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
         vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.join(zFixtureDir, 'cube.ut')), 'femWorkbench.viewer')
       );
       await waitForViewerReady(zUtCdp, 'cube.ut', 20000);
+      smeshVerifiedFormats.push(await verifySmeshControlsOnViewer(zUtCdp, 'zset_ut'));
       const zUtRes = await zUtCdp.evalJs(`(async () => {
         const tsInput = document.getElementById('rng-step');
         const tsMax = Number(tsInput?.max || '0');
@@ -2424,6 +2506,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(salomeMedPath), 'femWorkbench.viewer')
     );
     await waitForViewerReady(salCdp, 'salome_live_box.med', 20000);
+    smeshVerifiedFormats.push(await verifySmeshControlsOnViewer(salCdp, 'salome_med'));
     const salStats = await salCdp.evalJs(`document.getElementById('lbl-stats')?.textContent || ''`);
     assert.ok(
       salStats.includes('27 pts') && salStats.includes('8 vol'),
@@ -2438,6 +2521,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but no Salome Docker image was found.');
   }
 
+  summary.stages.smeshVerifiedFormats = smeshVerifiedFormats;
   summary.stepAudit = stepAudit;
   wbCdp.ws.close();
   fs.writeFileSync(path.join(OUT_DIR, 'live_vscode_report.json'), JSON.stringify(summary, null, 2), 'utf8');
