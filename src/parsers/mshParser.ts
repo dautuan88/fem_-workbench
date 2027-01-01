@@ -5,7 +5,13 @@ import {
   ParsedTimestepInput,
 } from '../types/fem.js';
 import { computeElementQualitiesFlat } from './qualityTs.js';
-import { compactSurfaceMesh, extractSurfaceAndWireframeFlat } from './vtkParser.js';
+import {
+  compactSurfaceMesh,
+  extractSurfaceAndWireframeFlat,
+  mapSurfaceCellIds,
+  remapUint32ByUsedSrc,
+  toUint32IdArray,
+} from './vtkParser.js';
 
 const GMSH_TO_VTK: Record<number, [number, number]> = {
   1: [3, 2],
@@ -83,10 +89,12 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
   const physicalNames = new Map<string, string>();
   const entityToPhysical = new Map<string, number[]>();
   const nodeIdToIdx = new Map<number, number>();
+  const nodeTags: number[] = [];
   const coords: number[] = [];
 
   const cellNodesList: number[][] = [];
   const cellTypesList: number[] = [];
+  const elemTags: number[] = [];
   const elemPhysTags: number[] = [];
   const elemEntityTags: number[] = [];
   const elemDims: number[] = [];
@@ -224,6 +232,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             const z = view.getFloat64(pos + 20, true);
             pos += 28;
             nodeIdToIdx.set(nid, coords.length / 3);
+            nodeTags.push(nid);
             coords.push(x, y, z);
           } else {
             const [nStr, pN] = readLine(raw, pos);
@@ -231,6 +240,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             const parts = nStr.split(/\s+/);
             const nid = parseInt(parts[0], 10);
             nodeIdToIdx.set(nid, coords.length / 3);
+            nodeTags.push(nid);
             coords.push(parseFloat(parts[1]), parseFloat(parts[2]), parseFloat(parts[3]));
           }
         }
@@ -255,6 +265,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
               const z = view.getFloat64(pos + 16, true);
               pos += 24;
               nodeIdToIdx.set(blockIds[k], coords.length / 3);
+              nodeTags.push(blockIds[k]);
               coords.push(x, y, z);
             }
           }
@@ -277,6 +288,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
               pos = pN;
               const cp = cLine.split(/\s+/);
               nodeIdToIdx.set(blockIds[k], coords.length / 3);
+              nodeTags.push(blockIds[k]);
               coords.push(parseFloat(cp[0]), parseFloat(cp[1]), parseFloat(cp[2]));
             }
           }
@@ -305,7 +317,8 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             const [vtype, nNodes] = spec;
             ensureBytes(pos, nInGrp * (1 + nTags + nNodes) * 4, '$Elements');
             for (let k = 0; k < nInGrp; k++) {
-              pos += 4; // eid
+              const eid = view.getInt32(pos, true);
+              pos += 4;
               let ptag = 0;
               let etag = 0;
               for (let t = 0; t < nTags; t++) {
@@ -321,6 +334,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
               }
               cellNodesList.push(nodes);
               cellTypesList.push(vtype);
+              elemTags.push(eid);
               elemPhysTags.push(ptag);
               elemEntityTags.push(etag);
               elemDims.push(vtkDim(vtype));
@@ -332,6 +346,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             const [eLine, pN] = readLine(raw, pos);
             pos = pN;
             const vals = eLine.split(/\s+/).map((x) => parseInt(x, 10));
+            const eid = vals[0];
             const etype = vals[1];
             const nTags = vals[2] || 0;
             const ptag = nTags >= 1 ? vals[3] : 0;
@@ -345,6 +360,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             const nodes = vals.slice(3 + nTags).map((nid) => nodeIdx(nid));
             cellNodesList.push(nodes);
             cellTypesList.push(vtype);
+            elemTags.push(eid);
             elemPhysTags.push(ptag);
             elemEntityTags.push(etag);
             elemDims.push(vtkDim(vtype));
@@ -368,7 +384,8 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
             ensureBytes(pos, nInBlock * (1 + nNodes) * 8, '$Elements');
             const ptag = entityToPhysical.get(`${edim}:${etag}`)?.[0] ?? 0;
             for (let k = 0; k < nInBlock; k++) {
-              pos += 8; // eid
+              const eid = Number(view.getBigUint64(pos, true));
+              pos += 8;
               const nodes: number[] = [];
               for (let ni = 0; ni < nNodes; ni++) {
                 nodes.push(nodeIdx(Number(view.getBigUint64(pos, true))));
@@ -376,6 +393,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
               }
               cellNodesList.push(nodes);
               cellTypesList.push(vtype);
+              elemTags.push(eid);
               elemPhysTags.push(ptag);
               elemEntityTags.push(etag);
               elemDims.push(edim);
@@ -401,9 +419,11 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
                 continue;
               }
               const vals = eLine.split(/\s+/).map((x) => parseInt(x, 10));
+              const eid = vals[0];
               const nodes = vals.slice(1).map((nid) => nodeIdx(nid));
               cellNodesList.push(nodes);
               cellTypesList.push(vtype);
+              elemTags.push(eid);
               elemPhysTags.push(ptag);
               elemEntityTags.push(etag);
               elemDims.push(edim);
@@ -632,6 +652,11 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
   let polysOut = surf.polys;
   let outGroups = groups;
   let uncompacted: number | null = null;
+  let originalNodeIds = toUint32IdArray(nodeTags);
+  const originalCellIds = mapSurfaceCellIds(surf.numSurfaceCells, surf.surfaceToCell, (cid) => {
+    const srcIdx = activeIndices[cid] ?? cid;
+    return elemTags[srcIdx] ?? cid + 1;
+  });
   const compacted = compactSurfaceMesh(pts, polysOut, linesOut, fields, outGroups);
   if (compacted.uncompactedNumPoints !== null) {
     pts = compacted.points;
@@ -639,6 +664,7 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
     linesOut = compacted.lines;
     outGroups = compacted.groups ?? outGroups;
     uncompacted = compacted.uncompactedNumPoints;
+    originalNodeIds = remapUint32ByUsedSrc(originalNodeIds, compacted.usedSrc);
   }
 
   const ts: ParsedTimestepInput = {
@@ -648,6 +674,8 @@ export function parseGmshMshBuffer(raw: Uint8Array, sourcePath: string): ParsedD
     points: pts,
     polys: polysOut,
     lines: linesOut,
+    originalNodeIds,
+    originalCellIds,
     numVolumeCells: surf.numVolumeCells,
     numSurfaceCells: surf.numSurfaceCells,
     cellTypesSummary: surf.summary,

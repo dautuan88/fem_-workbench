@@ -52,6 +52,8 @@ export interface FwbTimestepMeta {
   pointsBuffer: FwbBufferRef;
   polysBuffer: FwbBufferRef;
   linesBuffer: FwbBufferRef;
+  originalNodeIdsBuffer?: FwbBufferRef;
+  originalCellIdsBuffer?: FwbBufferRef;
   fields: FwbFieldMeta[];
   metadata?: Record<string, unknown>;
 }
@@ -101,6 +103,8 @@ export interface ParsedTimestepInput {
   points: Float32Array;
   polys: Uint32Array;
   lines: Uint32Array;
+  originalNodeIds?: Uint32Array;
+  originalCellIds?: Uint32Array;
   numVolumeCells: number;
   numSurfaceCells: number;
   cellTypesSummary: Record<string, number>;

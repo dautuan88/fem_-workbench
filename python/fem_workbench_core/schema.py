@@ -99,6 +99,8 @@ class FemTimeStep:
     volume_offsets: np.ndarray | None = None
     raw_volume_cell_fields: dict[str, np.ndarray] = field(default_factory=dict)
     surface_to_volume_cell: np.ndarray | None = None
+    original_node_ids: np.ndarray | None = None
+    original_cell_ids: np.ndarray | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -270,29 +272,34 @@ def _remap_groups(
 def _compact_timestep_surface(
     ts: FemTimeStep,
     extra_point_indices: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, FemField], int | None, np.ndarray | None]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, FemField], int | None, np.ndarray | None, np.ndarray | None]:
     """Prune unreferenced interior nodes when surface+group points cover < 85% of total mesh points."""
     n_pts = ts.num_points
     if n_pts == 0 or (ts.polys.size == 0 and ts.lines.size == 0):
-        return ts.points, ts.polys, ts.lines, ts.fields, None, None
+        return ts.points, ts.polys, ts.lines, ts.fields, None, None, ts.original_node_ids
 
     p_verts, p_width = _extract_cell_vertex_indices(ts.polys)
     l_verts, l_width = _extract_cell_vertex_indices(ts.lines)
     chunks = [arr for arr in (p_verts, l_verts, extra_point_indices) if arr is not None and arr.size > 0]
     if not chunks:
-        return ts.points, ts.polys, ts.lines, ts.fields, None, None
+        return ts.points, ts.polys, ts.lines, ts.fields, None, None, ts.original_node_ids
     all_verts = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
 
     valid_verts = all_verts[all_verts < n_pts]
     used = np.unique(valid_verts)
     if used.size == 0 or used.size >= int(0.85 * n_pts):
-        return ts.points, ts.polys, ts.lines, ts.fields, None, None
+        return ts.points, ts.polys, ts.lines, ts.fields, None, None, ts.original_node_ids
 
     remap = np.zeros(n_pts, dtype=np.uint32)
     remap[used] = np.arange(used.size, dtype=np.uint32)
     comp_pts = ts.points[used]
     comp_polys = _remap_vtk_cell_array(ts.polys, remap, p_width)
     comp_lines = _remap_vtk_cell_array(ts.lines, remap, l_width)
+    comp_orig_node_ids = (
+        np.asarray(ts.original_node_ids, dtype=np.uint32)[used]
+        if ts.original_node_ids is not None and len(ts.original_node_ids) == n_pts
+        else None
+    )
 
     comp_fields: dict[str, FemField] = {}
     for fname, f in ts.fields.items():
@@ -309,7 +316,7 @@ def _compact_timestep_surface(
             )
         else:
             comp_fields[fname] = f
-    return comp_pts, comp_polys, comp_lines, comp_fields, n_pts, remap
+    return comp_pts, comp_polys, comp_lines, comp_fields, n_pts, remap, comp_orig_node_ids
 
 
 def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
@@ -344,13 +351,25 @@ def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
     first_orig_n_pts: int | None = None
     timesteps_meta: list[dict[str, Any]] = []
     for ts_i, ts in enumerate(dataset.timesteps):
-        pts_arr, polys_arr, lines_arr, fields_map, orig_n_pts, remap = _compact_timestep_surface(ts, extra_group_pts)
+        pts_arr, polys_arr, lines_arr, fields_map, orig_n_pts, remap, orig_node_ids = _compact_timestep_surface(
+            ts, extra_group_pts
+        )
         if ts_i == 0 and remap is not None and orig_n_pts is not None:
             first_remap = remap
             first_orig_n_pts = orig_n_pts
         pts_ref = append_array(pts_arr.astype("<f4", copy=False), np.dtype("<f4"))
         polys_ref = append_array(polys_arr.astype("<u4", copy=False), np.dtype("<u4"))
         lines_ref = append_array(lines_arr.astype("<u4", copy=False), np.dtype("<u4"))
+        orig_node_ref = (
+            append_array(np.asarray(orig_node_ids, dtype="<u4"), np.dtype("<u4"))
+            if orig_node_ids is not None and len(orig_node_ids) == int(pts_arr.shape[0]) and len(orig_node_ids) > 0
+            else None
+        )
+        orig_cell_ref = (
+            append_array(np.asarray(ts.original_cell_ids, dtype="<u4"), np.dtype("<u4"))
+            if ts.original_cell_ids is not None and len(ts.original_cell_ids) == ts.num_surface_cells and len(ts.original_cell_ids) > 0
+            else None
+        )
 
         fields_meta: list[dict[str, Any]] = []
         for f in fields_map.values():
@@ -417,6 +436,8 @@ def encode_fwb1(dataset: FemDataset, compress: bool = False) -> bytes:
                 "pointsBuffer": pts_ref,
                 "polysBuffer": polys_ref,
                 "linesBuffer": lines_ref,
+                **({"originalNodeIdsBuffer": orig_node_ref} if orig_node_ref is not None else {}),
+                **({"originalCellIdsBuffer": orig_cell_ref} if orig_cell_ref is not None else {}),
                 "fields": fields_meta,
                 "metadata": ts_meta,
             }

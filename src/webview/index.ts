@@ -259,6 +259,10 @@ class FemWebviewApp {
   private cachedSmeshQualityKey: string | null = null;
   private preShrinkRenderPoints: Float32Array = new Float32Array(0);
   private preShrinkRenderPolys: Uint32Array = new Uint32Array(0);
+  private activeOriginalNodeIds: Uint32Array | null = null;
+  private activeOriginalCellIds: Uint32Array | null = null;
+  private origNodeIdToIdx = new Map<number, number>();
+  private origCellIdToSrcCell = new Map<number, number>();
   private minMaxPinsEnabled = false;
   private minMaxWorldPts: {
     minPos: [number, number, number];
@@ -2158,7 +2162,7 @@ class FemWebviewApp {
           this.measureNodeBActor.setVisibility(false);
           this.measureActor.setVisibility(false);
           this.elMeasureCard.classList.remove('hidden');
-          const lblA = measureHasExactNodeId ? `Node A #${ptId + 1} (0-idx ${ptId})` : 'Point A (cut surface)';
+          const lblA = measureHasExactNodeId ? `Node A #${this.displayNodeId(ptId)} (0-idx ${ptId})` : 'Point A (cut surface)';
           this.elMeasureCard.innerHTML =
             `<strong>${lblA}</strong><br/>` +
             `(${snapped.map((v) => formatNum(v)).join(', ')})<br/>` +
@@ -2184,8 +2188,8 @@ class FemWebviewApp {
           this.measureLineSource.update();
           this.measureActor.setVisibility(true);
           this.elMeasureCard.classList.remove('hidden');
-          const tagA = ptA.id >= 0 ? `A #${ptA.id + 1}` : 'A (cut)';
-          const tagB = ptB.id >= 0 ? `B #${ptB.id + 1}` : 'B (cut)';
+          const tagA = ptA.id >= 0 ? `A #${this.displayNodeId(ptA.id)}` : 'A (cut)';
+          const tagB = ptB.id >= 0 ? `B #${this.displayNodeId(ptB.id)}` : 'B (cut)';
           this.elMeasureCard.innerHTML =
             `<strong>d = ${formatNum(dist)}</strong><br/>` +
             `ΔX=${formatNum(dx)} · ΔY=${formatNum(dy)} · ΔZ=${formatNum(dz)}<br/>` +
@@ -3209,6 +3213,17 @@ class FemWebviewApp {
     const ts = stepCtx.ts;
     const stepIdx = this.activeStep;
     const isVolumeSlice = activePayload === this.slicePayload;
+
+    this.activeOriginalNodeIds =
+      ts.originalNodeIdsBuffer && ts.originalNodeIdsBuffer.byteLength > 0
+        ? activePayload.sliceUint32(ts.originalNodeIdsBuffer)
+        : null;
+    this.activeOriginalCellIds =
+      ts.originalCellIdsBuffer && ts.originalCellIdsBuffer.byteLength > 0
+        ? activePayload.sliceUint32(ts.originalCellIdsBuffer)
+        : null;
+    this.origNodeIdToIdx.clear();
+    this.origCellIdToSrcCell.clear();
 
     this.elStats.textContent = `${ts.numPoints.toLocaleString()} pts · ${ts.numSurfaceCells.toLocaleString()} surf · ${baseTs.numVolumeCells.toLocaleString()} vol`;
     this.elTimeSlider.value = String(this.activeStep);
@@ -4565,9 +4580,10 @@ class FemWebviewApp {
             ? (this.activeCellToSourceCell[r.worstId] ?? r.worstId)
             : r.worstId;
         const badCls = r.bad > 0 ? 'fw-qual-bad' : 'fw-qual-ok';
+        const worstDispId = srcWorst >= 0 ? this.displayCellId(srcWorst) : -1;
         const worstBtn =
           srcWorst >= 0
-            ? `<button type="button" class="fw-btn smesh-worst-btn" data-worst-cell="${srcWorst}" data-render-cell="${r.worstId}" style="padding:1px 5px;font-size:9px" title="Inspect & focus worst Element #${srcWorst + 1}">#${srcWorst + 1}</button>`
+            ? `<button type="button" class="fw-btn smesh-worst-btn" data-worst-cell="${srcWorst}" data-render-cell="${r.worstId}" style="padding:1px 5px;font-size:9px" title="Inspect & focus worst Element #${worstDispId}">#${worstDispId}</button>`
             : '—';
         return `<tr><td>${this.escapeHtml(r.name)}</td><td title="Min / Mean / Max">${r.min} / ${r.mean} / ${r.max}</td><td class="${badCls}">${r.bad}</td><td>${worstBtn}</td></tr>`;
       })
@@ -4769,7 +4785,7 @@ class FemWebviewApp {
       const stride = Math.max(1, Math.floor(nPts / 4000));
       let drawnNodes = 0;
       for (let i = 0; i < nPts && drawnNodes < nodeBudget; i += stride) {
-        if (tryDraw(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2], String(i + 1), '#22d3ee', 'rgba(15, 23, 42, 0.72)')) {
+        if (tryDraw(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2], String(this.displayNodeId(i)), '#22d3ee', 'rgba(15, 23, 42, 0.72)')) {
           drawnNodes++;
         }
       }
@@ -4794,7 +4810,7 @@ class FemWebviewApp {
           cz += pts[vid + 2] ?? 0;
         }
         const srcId = this.activeCellToSourceCell ? (this.activeCellToSourceCell[ci] ?? ci) : ci;
-        if (tryDraw(cx / n, cy / n, cz / n, `E${srcId + 1}`, '#fbbf24', 'rgba(30, 20, 5, 0.76)')) {
+        if (tryDraw(cx / n, cy / n, cz / n, `E${this.displayCellId(srcId)}`, '#fbbf24', 'rgba(30, 20, 5, 0.76)')) {
           drawnElems++;
         }
         ptr += 1 + n;
@@ -4833,16 +4849,72 @@ class FemWebviewApp {
       .join('')}</table>`;
   }
 
+  private displayNodeId(nodeIdx0: number): number {
+    const arr = this.activeOriginalNodeIds;
+    if (arr && nodeIdx0 >= 0 && nodeIdx0 < arr.length && arr[nodeIdx0] > 0) {
+      return arr[nodeIdx0];
+    }
+    return nodeIdx0 + 1;
+  }
+
+  private displayCellId(srcCellIdx0: number): number {
+    const arr = this.activeOriginalCellIds;
+    if (arr && srcCellIdx0 >= 0 && srcCellIdx0 < arr.length && arr[srcCellIdx0] > 0) {
+      return arr[srcCellIdx0];
+    }
+    return srcCellIdx0 + 1;
+  }
+
+  private resolveNodeIndexByDisplayId(displayId: number): number {
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return -1;
+    const arr = this.activeOriginalNodeIds;
+    if (arr && arr.length === stepCtx.ts.numPoints) {
+      if (this.origNodeIdToIdx.size === 0) {
+        for (let i = 0; i < arr.length; i++) {
+          const id = arr[i];
+          if (id > 0 && !this.origNodeIdToIdx.has(id)) this.origNodeIdToIdx.set(id, i);
+        }
+      }
+      return this.origNodeIdToIdx.get(displayId) ?? -1;
+    }
+    return displayId >= 1 && displayId <= stepCtx.ts.numPoints ? displayId - 1 : -1;
+  }
+
+  private resolveCellIndexByDisplayId(displayId: number): number {
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return -1;
+    const arr = this.activeOriginalCellIds;
+    if (arr && arr.length === stepCtx.ts.numSurfaceCells) {
+      if (this.activeCellToSourceCell) {
+        for (let rc = 0; rc < this.activeCellToSourceCell.length; rc++) {
+          const sc = this.activeCellToSourceCell[rc];
+          if (arr[sc] === displayId) return sc;
+        }
+      }
+      if (this.origCellIdToSrcCell.size === 0) {
+        for (let i = 0; i < arr.length; i++) {
+          const id = arr[i];
+          if (id > 0 && !this.origCellIdToSrcCell.has(id)) this.origCellIdToSrcCell.set(id, i);
+        }
+      }
+      return this.origCellIdToSrcCell.get(displayId) ?? -1;
+    }
+    return displayId >= 1 && displayId <= stepCtx.ts.numSurfaceCells ? displayId - 1 : -1;
+  }
+
   private renderGotoBarHtml(mode: 'node' | 'element', currentId1Based?: number, hasFocus = false): string {
     const label = mode === 'node' ? 'Node' : 'Elem';
     const valAttr = currentId1Based && currentId1Based > 0 ? ` value="${currentId1Based}"` : '';
+    const hasOrig = mode === 'node' ? Boolean(this.activeOriginalNodeIds) : Boolean(this.activeOriginalCellIds);
+    const placeholder = hasOrig ? 'Solver ID' : '1-based';
     const focusBtn = hasFocus
       ? `<button id="btn-focus-picked" class="fw-btn" style="padding:1px 6px;font-size:10px" title="Center camera on selected ${label}">Focus</button>`
       : '';
     return `
       <div class="fw-goto-bar">
         <span style="font-size:10px;opacity:0.8">${label} ID:</span>
-        <input id="inp-goto-id" class="fw-input" type="number" min="1" step="1" placeholder="1-based"${valAttr} />
+        <input id="inp-goto-id" class="fw-input" type="number" min="1" step="1" placeholder="${placeholder}"${valAttr} />
         <button id="btn-goto-id" class="fw-btn" style="padding:1px 6px;font-size:10px">Go</button>
         ${focusBtn}
       </div>
@@ -4856,8 +4928,13 @@ class FemWebviewApp {
     const runGoto = () => {
       const raw = parseInt(inp?.value ?? '', 10);
       if (!Number.isFinite(raw) || raw < 1) return;
-      if (mode === 'node') this.inspectNodeById(raw - 1);
-      else this.inspectElementById(raw - 1);
+      if (mode === 'node') {
+        const idx0 = this.resolveNodeIndexByDisplayId(raw);
+        this.inspectNodeById(idx0, raw);
+      } else {
+        const cid0 = this.resolveCellIndexByDisplayId(raw);
+        this.inspectElementById(cid0, raw);
+      }
     };
     inp?.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     inp?.addEventListener('keydown', (ev) => {
@@ -4905,22 +4982,28 @@ class FemWebviewApp {
   private showGotoInfoCard(mode: 'node' | 'element'): void {
     const stepCtx = this.getCurrentStepTs();
     const maxCount = stepCtx ? (mode === 'node' ? stepCtx.ts.numPoints : stepCtx.ts.numSurfaceCells) : 0;
+    const hasOrig = mode === 'node' ? Boolean(this.activeOriginalNodeIds) : Boolean(this.activeOriginalCellIds);
     const hint =
       mode === 'node'
-        ? `Click a Node on mesh or enter Node ID (1..${maxCount})`
-        : `Click an Element on mesh or enter Elem ID (1..${maxCount})`;
+        ? hasOrig
+          ? 'Click a Node on mesh or enter Solver Node ID'
+          : `Click a Node on mesh or enter Node ID (1..${maxCount})`
+        : hasOrig
+          ? 'Click an Element on mesh or enter Solver Elem ID'
+          : `Click an Element on mesh or enter Elem ID (1..${maxCount})`;
     this.elProbeCard.classList.remove('hidden');
     this.elProbeCard.innerHTML = `${this.renderGotoBarHtml(mode)}<div style="font-size:10px;opacity:0.8">${hint}</div>`;
     this.bindGotoBar(mode);
   }
 
-  private inspectNodeById(nodeId0: number): void {
+  private inspectNodeById(nodeId0: number, requestedDisplayId?: number): void {
     const stepCtx = this.getCurrentStepTs();
     if (!stepCtx) return;
     const nPts = stepCtx.ts.numPoints;
+    const dispId = requestedDisplayId ?? (nodeId0 >= 0 ? this.displayNodeId(nodeId0) : 0);
     if (nodeId0 < 0 || nodeId0 >= nPts) {
       this.elProbeCard.classList.remove('hidden');
-      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('node', nodeId0 + 1)}<div style="color:#f87171;font-size:10px">Node #${nodeId0 + 1} out of range (1..${nPts})</div>`;
+      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('node', dispId > 0 ? dispId : undefined)}<div style="color:#f87171;font-size:10px">Node #${dispId} not found in mesh</div>`;
       this.bindGotoBar('node');
       return;
     }
@@ -4930,12 +5013,13 @@ class FemWebviewApp {
     this.showProbeResult(nodeId0, pos, -1);
   }
 
-  private inspectElementById(cellId0: number): boolean {
+  private inspectElementById(cellId0: number, requestedDisplayId?: number): boolean {
+    const dispId = requestedDisplayId ?? (cellId0 >= 0 ? this.displayCellId(cellId0) : 0);
     const isTransformedMesh =
       this.sliceMode === 'clip' || this.sliceMode === 'slice' || this.shrinkFactor < 0.9999;
     if (isTransformedMesh) {
       this.elProbeCard.classList.remove('hidden');
-      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('element', cellId0 + 1)}<div style="color:#f59e0b;font-size:10px">Disable Clip/Slice/Shrink to look up original Element #${cellId0 + 1}.</div>`;
+      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('element', dispId > 0 ? dispId : undefined)}<div style="color:#f59e0b;font-size:10px">Disable Clip/Slice/Shrink to look up original Element #${dispId}.</div>`;
       this.bindGotoBar('element');
       return false;
     }
@@ -4952,10 +5036,8 @@ class FemWebviewApp {
     }
     const verts = renderCellId >= 0 ? this.getCellVertices(mappedPolys, renderCellId) : [];
     if (verts.length < 3) {
-      const stepCtx = this.getCurrentStepTs();
-      const maxCells = stepCtx?.ts.numSurfaceCells ?? 0;
       this.elProbeCard.classList.remove('hidden');
-      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('element', cellId0 + 1)}<div style="color:#f87171;font-size:10px">Element #${cellId0 + 1} not visible or out of range (1..${maxCells})</div>`;
+      this.elProbeCard.innerHTML = `${this.renderGotoBarHtml('element', dispId > 0 ? dispId : undefined)}<div style="color:#f87171;font-size:10px">Element #${dispId} not visible or not found in mesh</div>`;
       this.bindGotoBar('element');
       return false;
     }
@@ -5145,13 +5227,15 @@ class FemWebviewApp {
     }
 
     const cellId = sourceCellId >= 0 ? sourceCellId : renderCellId;
-    const conn1Based = verts.map((v) => v + 1).join(', ');
+    const elemDispId = this.displayCellId(cellId);
+    const connDisp = verts.map((v) => this.displayNodeId(v)).join(', ');
     const groups = this.findGroupsContainingId(activePayload, ts, 'cell', cellId);
+    const faceTag = this.activeOriginalCellIds ? `face #${cellId + 1}` : `0-idx ${cellId}`;
 
     const rows: string[] = [];
     const plainLines: string[] = [
-      `Element #${cellId + 1} (0-idx: ${cellId}) · ${topoLabel}`,
-      `Nodes (1-based): [${conn1Based}]`,
+      `Element #${elemDispId} (${faceTag}) · ${topoLabel}`,
+      `Nodes: [${connDisp}]`,
       `Centroid: (${formatNum(cx)}, ${formatNum(cy)}, ${formatNum(cz)}) | Area: ${formatNum(area)}`,
     ];
     if (groups.length > 0) {
@@ -5202,12 +5286,12 @@ class FemWebviewApp {
 
     this.elProbeCard.classList.remove('hidden');
     this.elProbeCard.innerHTML = `
-      ${this.renderGotoBarHtml('element', cellId + 1, true)}
+      ${this.renderGotoBarHtml('element', elemDispId, true)}
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-        <span><strong>Element #${cellId + 1}</strong> (0-idx ${cellId}) · <span>${topoLabel}</span></span>
+        <span><strong>Element #${elemDispId}</strong> (${faceTag}) · <span>${topoLabel}</span></span>
         <button id="btn-probe-copy" class="fw-btn" style="padding:1px 6px;font-size:10px">Copy</button>
       </div>
-      <div style="font-size:10px;opacity:0.88">Nodes: [${conn1Based}]</div>
+      <div style="font-size:10px;opacity:0.88">Nodes: [${connDisp}]</div>
       <div style="font-size:10px;opacity:0.85">Center: (${formatNum(cx)}, ${formatNum(cy)}, ${formatNum(cz)}) · Area: ${formatNum(area)}</div>
       ${groupsHtml}
       <table>${rows.join('') || '<tr><td colspan="2">No cell/ELGA fields on this element</td></tr>'}</table>
@@ -5246,9 +5330,11 @@ class FemWebviewApp {
       : null;
     const nodeGroups = this.findGroupsContainingId(activePayload, ts, 'node', pointId);
 
+    const nodeDispId = this.displayNodeId(pointId);
+    const cellDispId = cellId >= 0 ? this.displayCellId(cellId) : -1;
     const rows: string[] = [];
     const plainLines: string[] = [
-      `Node #${pointId} (1-based: ${pointId + 1})${cellId >= 0 ? ` | Cell #${cellId} (1-based: ${cellId + 1})` : ''}`,
+      `Node #${nodeDispId} (0-idx: ${pointId})${cellId >= 0 ? ` | Elem #${cellDispId} (face #${cellId + 1})` : ''}`,
       `XYZ: (${pos.map((v) => formatNum(v)).join(', ')})`,
     ];
     if (this.deformEnabled && baseXyz) {
@@ -5295,7 +5381,7 @@ class FemWebviewApp {
       }
     }
 
-    const cellBadge = cellId >= 0 ? ` · <strong>Elem #${cellId + 1}</strong>` : '';
+    const cellBadge = cellId >= 0 ? ` · <strong>Elem #${cellDispId}</strong>` : '';
     const undefHtml =
       this.deformEnabled && baseXyz
         ? `<div style="font-size:10px;opacity:0.75">Undef: (${baseXyz.map((v) => formatNum(v)).join(', ')})</div>`
@@ -5307,9 +5393,9 @@ class FemWebviewApp {
 
     this.elProbeCard.classList.remove('hidden');
     this.elProbeCard.innerHTML = `
-      ${this.renderGotoBarHtml('node', pointId + 1, pos.length >= 3)}
+      ${this.renderGotoBarHtml('node', nodeDispId, pos.length >= 3)}
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-        <span><strong>Node #${pointId + 1}</strong> (0-idx ${pointId})${cellBadge}</span>
+        <span><strong>Node #${nodeDispId}</strong> (0-idx ${pointId})${cellBadge}</span>
         <button id="btn-probe-copy" class="fw-btn" style="padding:1px 6px;font-size:10px">Copy</button>
       </div>
       <div style="font-size:10px;opacity:0.85">XYZ: (${pos.map((v) => formatNum(v)).join(', ')})</div>

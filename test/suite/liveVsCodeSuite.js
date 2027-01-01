@@ -2309,6 +2309,57 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     }
     console.log('[kaizen-stage] 8b8. subdivideQuadraticElements ok:', { tet10LinearStats, tet10SubTsStats, tet10SubPyStats });
 
+    // 7b) v0.12.0 Live Electron VS Code E2E: Original Sparse Solver Node/Element IDs (.inp: Nodes 101/205/309/412, Elem 5001)
+    {
+      const sparseInpPath = path.join(fDir, 'live_sparse_ids.inp');
+      fs.writeFileSync(
+        sparseInpPath,
+        [
+          '*NODE',
+          '101, 0.0, 0.0, 0.0',
+          '205, 2.0, 0.0, 0.0',
+          '309, 2.0, 1.0, 0.0',
+          '412, 0.0, 1.0, 0.0',
+          '*ELEMENT, TYPE=S4',
+          '5001, 101, 205, 309, 412',
+        ].join('\n'),
+        'utf8'
+      );
+      const pSparse = await listIframeIds();
+      const sparseCdp = await openNewWebviewTarget(pSparse, () =>
+        vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(sparseInpPath), 'femWorkbench.viewer')
+      );
+      await waitForViewerReady(sparseCdp, 'live_sparse_ids.inp', 20000);
+      const sparseRes = await sparseCdp.evalJs(`(() => {
+        document.getElementById('btn-probe')?.click();
+        const inpN = document.getElementById('inp-goto-id');
+        const goN = document.getElementById('btn-goto-id');
+        if (inpN && goN) { inpN.value = '309'; goN.click(); }
+        const nodeCard = document.getElementById('probe-card')?.textContent || '';
+
+        document.getElementById('btn-elem-info')?.click();
+        const inpE = document.getElementById('inp-goto-id');
+        const goE = document.getElementById('btn-goto-id');
+        if (inpE && goE) { inpE.value = '5001'; goE.click(); }
+        const elemCard = document.getElementById('probe-card')?.textContent || '';
+
+        const qualAcc = document.getElementById('acc-smesh-quality');
+        if (qualAcc) { qualAcc.open = true; qualAcc.dispatchEvent(new Event('toggle')); }
+        const worstTxt = document.querySelector('.smesh-worst-btn')?.textContent || '';
+        return { nodeCard, elemCard, worstTxt };
+      })()`);
+      assert.ok(
+        sparseRes.nodeCard.includes('Node #309') &&
+          sparseRes.elemCard.includes('Element #5001') &&
+          sparseRes.elemCard.includes('101, 205, 309, 412') &&
+          sparseRes.worstTxt === '#5001',
+        `Expected v0.12.0 sparse solver IDs (Node #309, Element #5001, Nodes 101..412, Worst #5001), got: ${JSON.stringify(sparseRes)}`
+      );
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      sparseCdp.ws.close();
+      console.log('[kaizen-stage] 8b9. v0.12.0 sparse solver IDs verified:', sparseRes.worstTxt);
+    }
+
     summary.stages.v026AllFormatsLive = {
       filStats,
       frdStats,

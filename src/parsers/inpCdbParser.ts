@@ -11,6 +11,9 @@ import {
   compactSurfaceMesh,
   extractCellGroupExtrasFlat,
   extractSurfaceAndWireframeFlat,
+  mapSurfaceCellIds,
+  remapUint32ByUsedSrc,
+  toUint32IdArray,
 } from './vtkParser.js';
 
 const ABAQUS_EXACT_TO_VTK: Record<string, [number, number]> = {
@@ -1015,6 +1018,8 @@ export async function parseAbaqusInpText(
   let linesOut = surf.lines;
   let outGroups = groups;
   let uncompacted: number | null = null;
+  let originalNodeIds = toUint32IdArray(nodeLabels);
+  const originalCellIds = mapSurfaceCellIds(surf.numSurfaceCells, surf.surfaceToCell, (cid) => elemLabels[cid] ?? cid + 1);
   const compacted = compactSurfaceMesh(pts, polysOut, linesOut, fields, outGroups);
   if (compacted.uncompactedNumPoints !== null) {
     pts = compacted.points;
@@ -1022,6 +1027,7 @@ export async function parseAbaqusInpText(
     linesOut = compacted.lines;
     outGroups = compacted.groups ?? outGroups;
     uncompacted = compacted.uncompactedNumPoints;
+    originalNodeIds = remapUint32ByUsedSrc(originalNodeIds, compacted.usedSrc);
   }
 
   const ts: ParsedTimestepInput = {
@@ -1031,6 +1037,8 @@ export async function parseAbaqusInpText(
     points: pts,
     polys: polysOut,
     lines: linesOut,
+    originalNodeIds,
+    originalCellIds,
     numVolumeCells: surf.numVolumeCells,
     numSurfaceCells: surf.numSurfaceCells,
     cellTypesSummary: surf.summary,
@@ -1441,6 +1449,8 @@ export function parseAnsysCdbText(text: string, sourcePath: string): ParsedDatas
   let linesOut = surf.lines;
   let outGroups = components;
   let uncompacted: number | null = null;
+  let originalNodeIds = toUint32IdArray(sortedNids);
+  const originalCellIds = mapSurfaceCellIds(surf.numSurfaceCells, surf.surfaceToCell, (cid) => validElems[cid]?.[0] ?? cid + 1);
   const compacted = compactSurfaceMesh(pts, polysOut, linesOut, fields, outGroups);
   if (compacted.uncompactedNumPoints !== null) {
     pts = compacted.points;
@@ -1448,6 +1458,7 @@ export function parseAnsysCdbText(text: string, sourcePath: string): ParsedDatas
     linesOut = compacted.lines;
     outGroups = compacted.groups ?? outGroups;
     uncompacted = compacted.uncompactedNumPoints;
+    originalNodeIds = remapUint32ByUsedSrc(originalNodeIds, compacted.usedSrc);
   }
 
   const ts: ParsedTimestepInput = {
@@ -1457,6 +1468,8 @@ export function parseAnsysCdbText(text: string, sourcePath: string): ParsedDatas
     points: pts,
     polys: polysOut,
     lines: linesOut,
+    originalNodeIds,
+    originalCellIds,
     numVolumeCells: surf.numVolumeCells,
     numSurfaceCells: surf.numSurfaceCells,
     cellTypesSummary: surf.summary,

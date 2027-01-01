@@ -645,3 +645,71 @@ np.savez(
     assert by_cat_name[("SURFACE", "LOAD_SURF")]["kind"] == "element"
     assert len(by_cat_name[("SURFACE", "LOAD_SURF")]["surfaceCellIndices"]) == 1
     assert _json is not None
+
+
+def test_python_sparse_ids_and_compaction_fwb1_roundtrip(tmp_path: Path) -> None:
+    import json
+    import struct
+    import numpy as np
+    from fem_workbench_core.schema import encode_fwb1
+
+    def decode_ids(raw: bytes) -> tuple[list[int], list[int]]:
+        assert raw[:4] == b"FWB1"
+        hdr_len = struct.unpack("<I", raw[4:8])[0]
+        hdr = json.loads(raw[8 : 8 + hdr_len].decode("utf-8"))
+        base = 8 + hdr_len
+        ts0 = hdr["timesteps"][0]
+        nref = ts0["originalNodeIdsBuffer"]
+        cref = ts0["originalCellIdsBuffer"]
+        nids = np.frombuffer(raw, dtype="<u4", count=nref["byteLength"] // 4, offset=base + nref["byteOffset"]).tolist()
+        cids = np.frombuffer(raw, dtype="<u4", count=cref["byteLength"] // 4, offset=base + cref["byteOffset"]).tolist()
+        return nids, cids
+
+    # 1. Abaqus .inp with 3D hex + 10 unused interior nodes (< 85% -> triggers compaction) + sparse IDs
+    inp_lines = [
+        "*NODE",
+        "1001, 0, 0, 0",
+        "1002, 1, 0, 0",
+        "1003, 1, 1, 0",
+        "1004, 0, 1, 0",
+        "1005, 0, 0, 1",
+        "1006, 1, 0, 1",
+        "1007, 1, 1, 1",
+        "1008, 0, 1, 1",
+    ]
+    for u in range(10):
+        inp_lines.append(f"{9000 + u}, 0.5, 0.5, 0.5")
+    inp_lines.extend(["*ELEMENT, TYPE=C3D8", "7777, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008"])
+    inp_path = tmp_path / "sparse_compact.inp"
+    inp_path.write_text("\n".join(inp_lines) + "\n", encoding="utf-8")
+    ds_inp = load_fem_dataset(inp_path)
+    nids_inp, cids_inp = decode_ids(encode_fwb1(ds_inp))
+    assert nids_inp == [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008]
+    assert cids_inp == [7777] * 6
+
+    # 2. ANSYS .cdb with sparse node IDs (1010..1040) and element ID 7001
+    cdb_path = tmp_path / "sparse_ids.cdb"
+    cdb_path.write_text(
+        "\n".join(
+            [
+                "NBLOCK,6,SOLID",
+                "(3i8,6e20.13)",
+                "    1010       0       0 0.0000000000000E+00 0.0000000000000E+00 0.0000000000000E+00",
+                "    1020       0       0 1.0000000000000E+00 0.0000000000000E+00 0.0000000000000E+00",
+                "    1030       0       0 1.0000000000000E+00 1.0000000000000E+00 0.0000000000000E+00",
+                "    1040       0       0 0.0000000000000E+00 1.0000000000000E+00 0.0000000000000E+00",
+                "N,R5.3,LOC,       -1,",
+                "ET,1,181",
+                "EBLOCK,19,SOLID",
+                "(19i8)",
+                "       1       1       1       1       0       0       0       0       4       0    7001    1010    1020    1030    1040",
+                "      -1",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ds_cdb = load_fem_dataset(cdb_path)
+    nids_cdb, cids_cdb = decode_ids(encode_fwb1(ds_cdb))
+    assert nids_cdb == [1010, 1020, 1030, 1040]
+    assert cids_cdb == [7001]

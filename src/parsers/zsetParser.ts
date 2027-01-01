@@ -11,6 +11,9 @@ import {
   compactSurfaceMesh,
   computeVonMisesFromBuffer,
   extractSurfaceAndWireframeFlat,
+  mapSurfaceCellIds,
+  remapUint32ByUsedSrc,
+  toUint32IdArray,
 } from './vtkParser.js';
 
 interface ZsetElementSpec {
@@ -149,10 +152,12 @@ export function parseZsetGeofInternal(text: string, sourcePath: string): ZsetGeo
   let nbNodes = 0;
   let dim = 3;
   const nodeIdToIdx = new Map<number, number>();
+  const nodeLabels: number[] = [];
   let points = new Float32Array(0);
 
   let nbElements = 0;
   const elemIdToIdx = new Map<number, number>();
+  const elemLabels: number[] = [];
   const connList: number[] = [];
   const offsetsList: number[] = [];
   const typesList: number[] = [];
@@ -200,6 +205,7 @@ export function parseZsetGeofInternal(text: string, sourcePath: string): ZsetGeo
         const y = Number.parseFloat(tok[2]);
         const z = dim >= 3 && tok.length >= 4 ? Number.parseFloat(tok[3]) : 0;
         nodeIdToIdx.set(nid, readCount);
+        nodeLabels.push(nid);
         points[readCount * 3] = Number.isFinite(x) ? x : 0;
         points[readCount * 3 + 1] = Number.isFinite(y) ? y : 0;
         points[readCount * 3 + 2] = Number.isFinite(z) ? z : 0;
@@ -264,6 +270,7 @@ export function parseZsetGeofInternal(text: string, sourcePath: string): ZsetGeo
         }
         const elemIdx = typesList.length;
         elemIdToIdx.set(eid, elemIdx);
+        elemLabels.push(eid);
         if (spec.perm) {
           for (let k = 0; k < spec.numNodes; k++) {
             connList.push(mapped[spec.perm[k]]);
@@ -474,6 +481,8 @@ export function parseZsetGeofInternal(text: string, sourcePath: string): ZsetGeo
     fields,
     groups.length > 0 ? groups : undefined
   );
+  const originalNodeIds = remapUint32ByUsedSrc(toUint32IdArray(nodeLabels), compacted.usedSrc);
+  const originalCellIds = mapSurfaceCellIds(extracted.numSurfaceCells, extracted.surfaceToCell, (cid) => elemLabels[cid] ?? cid + 1);
 
   const timestep: ParsedTimestepInput = {
     index: 0,
@@ -482,6 +491,8 @@ export function parseZsetGeofInternal(text: string, sourcePath: string): ZsetGeo
     points: compacted.points,
     polys: compacted.polys,
     lines: compacted.lines,
+    originalNodeIds,
+    originalCellIds,
     numSurfaceCells: extracted.numSurfaceCells,
     numVolumeCells: extracted.numVolumeCells,
     cellTypesSummary: extracted.summary,
@@ -861,6 +872,8 @@ export async function parseZsetUtDataset(
       points: geof.basePoints,
       polys: geof.basePolys,
       lines: geof.baseLines,
+      originalNodeIds: geof.dataset.timesteps[0]?.originalNodeIds,
+      originalCellIds: geof.dataset.timesteps[0]?.originalCellIds,
       numSurfaceCells: geof.numSurfaceCells,
       numVolumeCells: geof.numVolumeCells,
       cellTypesSummary: geof.baseSummary,

@@ -375,6 +375,7 @@ def read_ansys_cdb(path: str | Path, include_volume: bool = True) -> FemDataset:
             comp["count"] = len(comp["nodeIndices"])
 
     all_cells: list[tuple[int, np.ndarray]] = []
+    elem_labels: list[int] = []
     mat_ids: list[int] = []
     et_ids: list[int] = []
     comp_ids: list[int] = []
@@ -384,6 +385,7 @@ def read_ansys_cdb(path: str | Path, include_volume: bool = True) -> FemDataset:
             continue
         cell_idx = len(all_cells)
         all_cells.append((vtype, np.array([nid_to_idx[nid] for nid in nids], dtype=np.int64)))
+        elem_labels.append(eid)
         mat_ids.append(mat_id)
         et_ids.append(et_id)
         cids = elem_comp_map.get(eid, ())
@@ -480,6 +482,19 @@ def read_ansys_cdb(path: str | Path, include_volume: bool = True) -> FemDataset:
         volume_offsets=vol_offsets,
         raw_volume_cell_fields=raw_vol_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
+        original_node_ids=(
+            np.asarray([int(v) if 0 < int(v) <= 0xFFFFFFFF else 0 for v in sorted_nids], dtype=np.uint32)
+            if sorted_nids
+            else None
+        ),
+        original_cell_ids=(
+            np.asarray(
+                [int(elem_labels[int(c)]) if 0 < int(elem_labels[int(c)]) <= 0xFFFFFFFF else 0 for c in surf_to_cell],
+                dtype=np.uint32,
+            )
+            if len(surf_to_cell) > 0 and len(elem_labels) > 0
+            else None
+        ),
     )
     return FemDataset(
         source_path=str(p),

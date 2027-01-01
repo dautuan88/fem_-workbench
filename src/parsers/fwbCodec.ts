@@ -118,9 +118,18 @@ export function encodeFwb1(dataset: ParsedDatasetInput): Uint8Array {
   };
 
   const timestepsMeta: FwbTimestepMeta[] = dataset.timesteps.map((ts) => {
+    const numPoints = Math.floor(ts.points.length / 3);
     const pointsBuffer = appendTyped(ts.points, 'float32');
     const polysBuffer = appendTyped(ts.polys, 'uint32');
     const linesBuffer = appendTyped(ts.lines, 'uint32');
+    const originalNodeIdsBuffer =
+      ts.originalNodeIds && ts.originalNodeIds.length === numPoints && numPoints > 0
+        ? appendTyped(ts.originalNodeIds, 'uint32')
+        : undefined;
+    const originalCellIdsBuffer =
+      ts.originalCellIds && ts.originalCellIds.length === ts.numSurfaceCells && ts.numSurfaceCells > 0
+        ? appendTyped(ts.originalCellIds, 'uint32')
+        : undefined;
 
     const fieldsMeta: FwbFieldMeta[] = ts.fields.map((f) => {
       const buffer = appendTyped(f.data, 'float32');
@@ -203,6 +212,8 @@ export function encodeFwb1(dataset: ParsedDatasetInput): Uint8Array {
       pointsBuffer,
       polysBuffer,
       linesBuffer,
+      ...(originalNodeIdsBuffer ? { originalNodeIdsBuffer } : {}),
+      ...(originalCellIdsBuffer ? { originalCellIdsBuffer } : {}),
       fields: fieldsMeta,
       metadata: encodedMeta,
     };

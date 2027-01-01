@@ -2048,6 +2048,43 @@ export function compactPointFieldsWithSource(
   });
 }
 
+export function toSafeUint32Id(v: number): number {
+  return Number.isFinite(v) && v > 0 && v <= 0xffffffff ? Math.trunc(v) : 0;
+}
+
+export function toUint32IdArray(labels: ArrayLike<number>): Uint32Array<ArrayBuffer> {
+  const out = new Uint32Array(labels.length);
+  for (let i = 0; i < labels.length; i++) {
+    out[i] = toSafeUint32Id(labels[i]);
+  }
+  return out;
+}
+
+export function mapSurfaceCellIds(
+  numSurfaceCells: number,
+  surfaceToCell: ArrayLike<number>,
+  getElemId: (cellIdx: number) => number
+): Uint32Array<ArrayBuffer> {
+  const out = new Uint32Array(numSurfaceCells);
+  for (let k = 0; k < numSurfaceCells; k++) {
+    const cid = surfaceToCell[k] ?? k;
+    out[k] = toSafeUint32Id(getElemId(cid));
+  }
+  return out;
+}
+
+export function remapUint32ByUsedSrc(
+  ids: Uint32Array<ArrayBuffer>,
+  usedSrc?: Uint32Array
+): Uint32Array<ArrayBuffer> {
+  if (!usedSrc || ids.length === 0) return ids;
+  const out = new Uint32Array(usedSrc.length);
+  for (let i = 0; i < usedSrc.length; i++) {
+    out[i] = ids[usedSrc[i]] ?? 0;
+  }
+  return out;
+}
+
 export function compactSurfaceMesh(
   points: Float32Array,
   polys: Uint32Array,

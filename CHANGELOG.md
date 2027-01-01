@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.0] - 2027-01-01
+
+### Added & Improved (Original Sparse Solver Node & Element IDs Across Formats)
+- **FWB1 Binary ID Preservation (`src/types/fem.ts`, `src/parsers/fwbCodec.ts`, `python/fem_workbench_core/schema.py`)**:
+  - Added optional `originalNodeIdsBuffer` and `originalCellIdsBuffer` (`uint32`) to `FWB1` timesteps (automatically remapped under surface compaction when interior nodes are pruned, with zero overhead on formats without sparse IDs).
+- **Multi-Solver Sparse ID Extraction (Zero-Python TS + Python `.inp`/`.cdb`)**:
+  - Preserves exact original solver Node & Element IDs across **Abaqus (`.inp`, `.fil`)**, **ANSYS (`.cdb`)**, **Gmsh (`.msh` v2/v4 ASCII & binary)**, **Z-set (`.geof`, `.ut`)**, and **CalculiX (`.frd`)** in Zero-Python TS, plus full parity in the Python backend for **Abaqus `.inp`** and **ANSYS `.cdb`** — including mapping 3D solid exterior faces back to their exact parent solid Element ID.
+- **Unified Webview Display & Lookup (`src/webview/index.ts`)**:
+  - **`#N` / `#E` Numbering Overlay**, **`Node Info`**, **`Elem Info`** (including connectivity `Nodes: [...]`), **`Measure`**, **`Go to Node ID` / `Go to Elem ID`**, and **`Mesh Quality / Controls` `Worst #ID`** now all display and search by the exact original solver Node/Element IDs matching `.inp`/`.cdb`/`.msh`/`.geof`/`.dat`/`.mess` files.
+
 ## [0.11.0] - 2027-01-01
 
 ### Added & Improved (SALOME SMESH Numbering Overlay & Mesh Quality / Controls)

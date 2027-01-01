@@ -935,6 +935,19 @@ def read_abaqus_inp(path: str | Path, include_volume: bool = True) -> FemDataset
         volume_offsets=vol_offsets,
         raw_volume_cell_fields=raw_vol_fields if include_volume else {},
         surface_to_volume_cell=surf_to_cell,
+        original_node_ids=(
+            np.asarray([int(v) if 0 < int(v) <= 0xFFFFFFFF else 0 for v in node_labels], dtype=np.uint32)
+            if node_labels
+            else None
+        ),
+        original_cell_ids=(
+            np.asarray(
+                [int(elem_labels[int(c)]) if 0 < int(elem_labels[int(c)]) <= 0xFFFFFFFF else 0 for c in surf_to_cell],
+                dtype=np.uint32,
+            )
+            if len(surf_to_cell) > 0 and len(elem_labels) > 0
+            else None
+        ),
     )
     ds = FemDataset(
         source_path=str(p),

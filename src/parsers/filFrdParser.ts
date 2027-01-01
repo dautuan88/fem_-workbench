@@ -11,6 +11,9 @@ import {
   compactSurfaceMesh,
   computeVonMisesFromBuffer,
   extractSurfaceAndWireframeFlat,
+  mapSurfaceCellIds,
+  remapUint32ByUsedSrc,
+  toUint32IdArray,
 } from './vtkParser.js';
 
 // CalculiX .frd element type code -> [vtkType, numNodes]
@@ -457,6 +460,8 @@ function buildFemDatasetFromParsedResults(
   }
 
   const surf = extractSurfaceAndWireframeFlat(flatConn, flatOffsets, flatTypes, validElems.length);
+  const baseOriginalNodeIds = toUint32IdArray(sortedNids);
+  const originalCellIds = mapSurfaceCellIds(surf.numSurfaceCells, surf.surfaceToCell, (cid) => validElems[cid]?.eid ?? cid + 1);
   const effectiveSteps =
     steps.length > 0 ? steps : [{ timeValue: 0, label: 't = 0', fields: new Map(), cellFields: new Map() }];
 
@@ -542,12 +547,14 @@ function buildFemDatasetFromParsedResults(
     let polysOut = surf.polys;
     let linesOut = surf.lines;
     let uncompacted: number | null = null;
+    let originalNodeIds = baseOriginalNodeIds;
     const compacted = compactSurfaceMesh(ptsOut, polysOut, linesOut, fields);
     if (compacted.uncompactedNumPoints !== null) {
       ptsOut = compacted.points;
       polysOut = compacted.polys;
       linesOut = compacted.lines;
       uncompacted = compacted.uncompactedNumPoints;
+      originalNodeIds = remapUint32ByUsedSrc(baseOriginalNodeIds, compacted.usedSrc);
     }
 
     timesteps.push({
@@ -557,6 +564,8 @@ function buildFemDatasetFromParsedResults(
       points: ptsOut,
       polys: polysOut,
       lines: linesOut,
+      originalNodeIds,
+      originalCellIds,
       numVolumeCells: surf.numVolumeCells,
       numSurfaceCells: surf.numSurfaceCells,
       cellTypesSummary: surf.summary,
