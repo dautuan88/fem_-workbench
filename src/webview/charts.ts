@@ -25,8 +25,9 @@ export function buildWebviewShellHtml(): string {
             <span id="lbl-stats" class="fw-stats"></span>
           </div>
           <div class="fw-actions">
-            <button id="btn-probe" class="fw-btn" title="Probe point values [P]">Probe</button>
-            <button id="btn-measure" class="fw-btn" title="Measure 2-point distance [M]">Measure</button>
+            <button id="btn-probe" class="fw-btn" title="Salome Node Info — highlight & inspect Mesh Node [P]">Node Info</button>
+            <button id="btn-elem-info" class="fw-btn" title="Salome Element Info — highlight & inspect Mesh Element [E]">Elem Info</button>
+            <button id="btn-measure" class="fw-btn" title="Measure Node-to-Node distance with 3D glowing markers [M]">Measure</button>
             <button id="btn-minmax" class="fw-btn" title="Show 3D Min/Max pins">Min/Max</button>
             <button id="btn-plot-line" class="fw-btn" title="Plot Over Line or Over Time profile">Plot</button>
             <button id="btn-table" class="fw-btn" title="Top-25 Extreme Nodes/Cells SpreadSheet">Table</button>
@@ -410,6 +411,7 @@ export function buildWebviewShellHtml(): string {
               <button type="button" class="fw-btn cam-preset" data-view="-y">-Y</button>
               <button type="button" class="fw-btn cam-preset" data-view="z">+Z</button>
               <button type="button" class="fw-btn cam-preset" data-view="-z">-Z</button>
+              <button type="button" id="btn-proj-mode" class="fw-btn" title="Toggle 2D Orthographic (Parallel) / 3D Perspective Projection [O]">3D</button>
               <button type="button" id="btn-axes" class="fw-btn active" title="Toggle 3D Axes Triad">Axes</button>
             </div>
 

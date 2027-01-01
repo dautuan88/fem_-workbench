@@ -732,11 +732,39 @@ exports.run = async () => {
   assert.equal(probeCursor, true);
   await cdpClickPoint(wbCdp, vtuBox.cx, vtuBox.cy);
   const probeCard = await vtuCdp.evalJs(`({ hidden: document.getElementById('probe-card').classList.contains('hidden'), text: document.getElementById('probe-card').textContent, hasCopy: Boolean(document.getElementById('btn-probe-copy')) })`);
-  assert.equal(probeCard.hidden, false, 'Real Probe canvas click must display value card');
+  assert.equal(probeCard.hidden, false, 'Real Node Info canvas click must display value card');
   assert.ok(
-    probeCard.text.includes('Point #') && probeCard.text.includes('VM=') && probeCard.hasCopy,
-    `Expected upgraded FEA Probe card with VM= and Copy button, got: ${JSON.stringify(probeCard)}`
+    probeCard.text.includes('Node #') && probeCard.text.includes('XYZ:') && probeCard.text.includes('VM=') && probeCard.hasCopy,
+    `Expected Salome Node Info card with Node #, XYZ:, VM= and Copy button, got: ${JSON.stringify(probeCard)}`
   );
+
+  // v0.9.0 Salome Element Info + 3D highlight
+  await vtuCdp.evalJs(`document.getElementById('btn-elem-info')?.click()`);
+  await cdpClickPoint(wbCdp, vtuBox.cx, vtuBox.cy);
+  const elemCard = await vtuCdp.evalJs(`({ hidden: document.getElementById('probe-card').classList.contains('hidden'), text: document.getElementById('probe-card').textContent, hasCopy: Boolean(document.getElementById('btn-probe-copy')) })`);
+  assert.equal(elemCard.hidden, false, 'Real Elem Info canvas click must display Element card');
+  assert.ok(
+    elemCard.text.includes('Element #') && elemCard.text.includes('Nodes: [') && elemCard.text.includes('Center:') && elemCard.text.includes('Area:'),
+    `Expected Salome Element Info card with Element #, Nodes, Center, Area, got: ${JSON.stringify(elemCard)}`
+  );
+  await vtuCdp.evalJs(`document.getElementById('btn-elem-info')?.click()`);
+
+  // v0.9.0 Salome 2D Orthographic vs 3D Perspective projection toggle on +Z axis view
+  await vtuCdp.evalJs(`document.querySelector('.cam-preset[data-view="z"]')?.click()`);
+  await new Promise((r) => setTimeout(r, 150));
+  const shot3dZ = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
+  const proj2dLabel = await vtuCdp.evalJs(`(() => {
+    const b = document.getElementById('btn-proj-mode');
+    b?.click();
+    return { text: b?.textContent, active: b?.classList.contains('active') };
+  })()`);
+  assert.equal(proj2dLabel.text, '2D', `Expected #btn-proj-mode label '2D', got: ${JSON.stringify(proj2dLabel)}`);
+  assert.equal(proj2dLabel.active, true, 'Expected #btn-proj-mode active in 2D Orthographic mode');
+  await new Promise((r) => setTimeout(r, 150));
+  const shot2dZ = await wbCdp.call('Page.captureScreenshot', { format: 'png' });
+  assert.notEqual(shot3dZ.data, shot2dZ.data, 'Switching 3D Perspective -> 2D Orthographic on +Z must update WebGL projection pixels');
+  await vtuCdp.evalJs(`document.getElementById('btn-proj-mode')?.click()`);
+  await cdpClickPoint(wbCdp, isoBtn.x, isoBtn.y);
 
   // v0.6.0 Package A live checks: P98/±Sym colorbar buttons, Undeformed Ghost + Warp Presets, Slice sub-controls visibility
   const pkgARes = await vtuCdp.evalJs(`(() => {
@@ -772,9 +800,14 @@ exports.run = async () => {
 
   await vtuCdp.evalJs(`document.getElementById('btn-measure')?.click()`);
   await cdpClickPoint(wbCdp, vtuBox.cx - 35, vtuBox.cy);
+  const measureCardA = await vtuCdp.evalJs(`document.getElementById('measure-card')?.textContent || ''`);
+  assert.ok(measureCardA.includes('Node A #'), `Expected Node A # highlight & card on 1st Measure click, got: ${measureCardA}`);
   await cdpClickPoint(wbCdp, vtuBox.cx + 35, vtuBox.cy);
   const measureCard = await vtuCdp.evalJs(`document.getElementById('measure-card')?.textContent || ''`);
-  assert.ok(measureCard.includes('d = '), `Expected real 2-point Measure distance, got: ${measureCard}`);
+  assert.ok(
+    measureCard.includes('d = ') && measureCard.includes('A #') && measureCard.includes('B #'),
+    `Expected real Node-to-Node Measure distance with Node A & B IDs, got: ${measureCard}`
+  );
   await vtuCdp.evalJs(`document.getElementById('btn-measure')?.click()`);
 
   await vtuCdp.evalJs(`(() => {
@@ -802,7 +835,16 @@ exports.run = async () => {
   await cdpClickPoint(wbCdp, vtuBox.cx - 45, vtuBox.cy);
   const clipProbe = await vtuCdp.evalJs(`({ hidden: document.getElementById('probe-card').classList.contains('hidden'), text: document.getElementById('probe-card').textContent || '' })`);
   assert.equal(clipProbe.hidden, false, 'Probe click on clipped mesh must produce valid result');
-  assert.ok(clipProbe.text.includes('Point #') && !clipProbe.text.includes('No nodal fields'), `Clipped probe must read original nodal fields, got: ${clipProbe.text}`);
+  assert.ok(clipProbe.text.includes('Node #') && !clipProbe.text.includes('No fields at picked node'), `Clipped probe must read original nodal fields, got: ${clipProbe.text}`);
+  // Chief Engineer REX: Elem Info on Clipped mesh must NOT fabricate Element ID / ELGA fields
+  await vtuCdp.evalJs(`document.getElementById('btn-elem-info')?.click()`);
+  await cdpClickPoint(wbCdp, vtuBox.cx, vtuBox.cy);
+  const clipElemText = await vtuCdp.evalJs(`document.getElementById('probe-card')?.textContent || ''`);
+  assert.ok(
+    clipElemText.includes('Clipped/Sliced Face') && !clipElemText.includes('Element #'),
+    `Clipped Elem Info must show Clipped/Sliced Face (geometry only) without fabricating Element ID, got: ${clipElemText}`
+  );
+  await vtuCdp.evalJs(`document.getElementById('btn-elem-info')?.click()`);
   await vtuCdp.evalJs(`(() => {
     const s = document.getElementById('sel-slice-mode');
     s.value = 'off';

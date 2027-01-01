@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.0] - 2027-01-01
+
+### Added & Improved (Salome-Style 3D Glowing Node/Element Info, Node-to-Node Measure & 2D Orthographic Projection)
+- **Salome-Style `Node Info` & `Elem Info` with Glowing 3D Highlights (`src/webview/charts.ts`, `src/webview/index.ts`)**:
+  - Split inspection into two dedicated modes matching Salome/ParaView engineering workflows: **`Node Info` (`[P]`)** and **`Elem Info` (`[E]`)**.
+  - **`Node Info`**: Snaps to the exact nearest mesh node, illuminates it with a glowing 3D sphere marker scaled to mesh bounds, and displays Node ID (`1-based` & `0-based`), deformed/undeformed `XYZ`, containing Node Groups (`NSET`/`GROUP_NO`), and all nodal fields + 6-component stress/strain tensors (`VM / σ1 / σ3`) with 1-click Copy.
+  - **`Elem Info`**: Highlights the selected element in 3D with a glowing polygon face + bright outline (`resolveCoincidentTopology`), and displays Element ID (`1-based` & `0-based`), topology (`TRI3`/`QUAD4`), connectivity Node IDs, Centroid `XYZ`, exact Face Area, Element Groups (`ELSET`/`GROUP_MA`), and all Cell/ELGA fields.
+- **Upgraded Node-to-Node `Measure` Tool (`[M]`)**:
+  - Snaps both Node A and Node B strictly to exact mesh vertices, immediately illuminating **Node A** with a glowing gold 3D sphere on click 1 and **Node B** with a glowing cyan 3D sphere + bright connecting line on click 2, displaying exact `d`, `ΔX / ΔY / ΔZ`, and `Node A #id` / `Node B #id` coordinates.
+- **Independent `2D` Orthographic (Parallel) / `3D` Perspective Toggle (`[O]`)**:
+  - Added a **`3D` / `2D`** projection toggle right inside the ViewCube (`#btn-proj-mode`), preserving zoom scale seamlessly when switching between 3D Perspective and true flat 2D Orthographic projection along `±X`, `±Y`, `±Z` (also synchronized across Split Compare viewports).
+
 ## [0.8.2] - 2027-01-01
 
 ### Fixed (Cross-Platform Windows Hardening & CI Chrome Timeout Resilience)

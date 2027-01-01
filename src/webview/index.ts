@@ -12,6 +12,7 @@ import vtkOutlineFilter from '@kitware/vtk.js/Filters/General/OutlineFilter.js';
 import vtkArrowSource from '@kitware/vtk.js/Filters/Sources/ArrowSource.js';
 import vtkLineSource from '@kitware/vtk.js/Filters/Sources/LineSource.js';
 import vtkPlaneSource from '@kitware/vtk.js/Filters/Sources/PlaneSource.js';
+import vtkSphereSource from '@kitware/vtk.js/Filters/Sources/SphereSource.js';
 import vtkGestureCameraManipulator from '@kitware/vtk.js/Interaction/Manipulators/GestureCameraManipulator.js';
 import vtkMouseCameraTrackballPanManipulator from '@kitware/vtk.js/Interaction/Manipulators/MouseCameraTrackballPanManipulator.js';
 import vtkMouseCameraTrackballRotateManipulator from '@kitware/vtk.js/Interaction/Manipulators/MouseCameraTrackballRotateManipulator.js';
@@ -243,8 +244,10 @@ class FemWebviewApp {
   private pickedLinePts: Array<[number, number, number]> = [];
   private lastLineSamples: LineSample[] = [];
   private probeEnabled = false;
+  private elemInfoEnabled = false;
   private measureEnabled = false;
-  private measurePts: Array<[number, number, number]> = [];
+  private measurePts: Array<{ id: number; pos: [number, number, number] }> = [];
+  private parallelProjection = false;
   private minMaxPinsEnabled = false;
   private minMaxWorldPts: {
     minPos: [number, number, number];
@@ -316,6 +319,18 @@ class FemWebviewApp {
   private measureLineSource = vtkLineSource.newInstance();
   private measureMapper = vtkMapper.newInstance();
   private measureActor = vtkActor.newInstance();
+  private measureNodeASource = vtkSphereSource.newInstance({ thetaResolution: 18, phiResolution: 18 });
+  private measureNodeAMapper = vtkMapper.newInstance();
+  private measureNodeAActor = vtkActor.newInstance();
+  private measureNodeBSource = vtkSphereSource.newInstance({ thetaResolution: 18, phiResolution: 18 });
+  private measureNodeBMapper = vtkMapper.newInstance();
+  private measureNodeBActor = vtkActor.newInstance();
+  private probeNodeSource = vtkSphereSource.newInstance({ thetaResolution: 18, phiResolution: 18 });
+  private probeNodeMapper = vtkMapper.newInstance();
+  private probeNodeActor = vtkActor.newInstance();
+  private probeElemPolyData = vtkPolyData.newInstance();
+  private probeElemMapper = vtkMapper.newInstance();
+  private probeElemActor = vtkActor.newInstance();
   private pickLineSource = vtkLineSource.newInstance();
   private pickLineMapper = vtkMapper.newInstance();
   private pickLineActor = vtkActor.newInstance();
@@ -791,14 +806,52 @@ class FemWebviewApp {
     this.slicePreviewActor.setVisibility(false);
     renderer.addActor(this.slicePreviewActor);
 
-    // 2-point Distance measurement line overlay
+    // 2-point Distance measurement line + glowing 3D Node A / Node B markers
     this.measureMapper.setInputConnection(this.measureLineSource.getOutputPort());
     this.measureActor.setMapper(this.measureMapper);
-    this.measureActor.getProperty().setColor(0.98, 0.75, 0.14);
-    this.measureActor.getProperty().setLineWidth(3);
+    this.measureActor.getProperty().setColor(0.98, 0.8, 0.14);
+    this.measureActor.getProperty().setAmbient(1.0);
+    this.measureActor.getProperty().setDiffuse(0.0);
+    this.measureActor.getProperty().setLineWidth(3.5);
     this.measureActor.setUseBounds(false);
     this.measureActor.setVisibility(false);
     renderer.addActor(this.measureActor);
+
+    const setupGlowSphere = (
+      src: ReturnType<typeof vtkSphereSource.newInstance>,
+      map: ReturnType<typeof vtkMapper.newInstance>,
+      act: ReturnType<typeof vtkActor.newInstance>,
+      rgb: [number, number, number]
+    ) => {
+      map.setInputConnection(src.getOutputPort());
+      act.setMapper(map);
+      act.getProperty().setColor(rgb[0], rgb[1], rgb[2]);
+      act.getProperty().setAmbient(1.0);
+      act.getProperty().setDiffuse(0.0);
+      act.getProperty().setSpecular(0.0);
+      act.setUseBounds(false);
+      act.setVisibility(false);
+      renderer.addActor(act);
+    };
+    setupGlowSphere(this.measureNodeASource, this.measureNodeAMapper, this.measureNodeAActor, [1.0, 0.84, 0.04]);
+    setupGlowSphere(this.measureNodeBSource, this.measureNodeBMapper, this.measureNodeBActor, [0.18, 0.88, 1.0]);
+    setupGlowSphere(this.probeNodeSource, this.probeNodeMapper, this.probeNodeActor, [0.0, 0.96, 0.63]);
+
+    // Highlighted Element (Salome Elem Info) glowing 3D face + bright outline
+    this.probeElemMapper.setInputData(this.probeElemPolyData);
+    this.probeElemMapper.setResolveCoincidentTopologyToPolygonOffset();
+    this.probeElemMapper.setResolveCoincidentTopologyPolygonOffsetParameters(-2, -2);
+    this.probeElemActor.setMapper(this.probeElemMapper);
+    this.probeElemActor.getProperty().setColor(1.0, 0.24, 0.44);
+    this.probeElemActor.getProperty().setOpacity(0.55);
+    this.probeElemActor.getProperty().setAmbient(1.0);
+    this.probeElemActor.getProperty().setDiffuse(0.0);
+    this.probeElemActor.getProperty().setEdgeVisibility(true);
+    this.probeElemActor.getProperty().setEdgeColor(1.0, 0.93, 0.25);
+    this.probeElemActor.getProperty().setLineWidth(4);
+    this.probeElemActor.setUseBounds(false);
+    this.probeElemActor.setVisibility(false);
+    renderer.addActor(this.probeElemActor);
 
     // Picked A->B PlotOverLine indicator
     this.pickLineMapper.setInputConnection(this.pickLineSource.getOutputPort());
@@ -995,9 +1048,15 @@ class FemWebviewApp {
       } else if (k === 'p') {
         ev.preventDefault();
         document.getElementById('btn-probe')?.click();
+      } else if (k === 'e') {
+        ev.preventDefault();
+        document.getElementById('btn-elem-info')?.click();
       } else if (k === 'm') {
         ev.preventDefault();
         document.getElementById('btn-measure')?.click();
+      } else if (k === 'o') {
+        ev.preventDefault();
+        document.getElementById('btn-proj-mode')?.click();
       } else if (k === 'h') {
         ev.preventDefault();
         this.toggleFocusHud();
@@ -1020,6 +1079,7 @@ class FemWebviewApp {
         this.setCameraPreset('-z');
       } else if (ev.key === 'Escape') {
         if (this.probeEnabled) document.getElementById('btn-probe')?.click();
+        if (this.elemInfoEnabled) document.getElementById('btn-elem-info')?.click();
         if (this.measureEnabled) document.getElementById('btn-measure')?.click();
       }
     });
@@ -1078,6 +1138,7 @@ class FemWebviewApp {
     const syncPickCursor = () => {
       const picking =
         this.probeEnabled ||
+        this.elemInfoEnabled ||
         this.measureEnabled ||
         this.pickCadEnabled ||
         (this.plotLineEnabled && (this.plotAxis === 'picked' || this.plotAxis === 'overTime'));
@@ -1085,20 +1146,46 @@ class FemWebviewApp {
     };
 
     const btnProbe = document.getElementById('btn-probe')!;
+    const btnElemInfo = document.getElementById('btn-elem-info')!;
     const btnMeasure = document.getElementById('btn-measure')!;
     const btnMinMax = document.getElementById('btn-minmax')!;
+
     btnProbe.addEventListener('click', () => {
       this.probeEnabled = !this.probeEnabled;
       if (this.probeEnabled) {
+        this.elemInfoEnabled = false;
         this.measureEnabled = false;
         this.pickCadEnabled = false;
         this.elGmshBtnPickCad.classList.remove('active');
+        btnElemInfo.classList.remove('active');
         btnMeasure.classList.remove('active');
-        this.measureActor.setVisibility(false);
-        this.elMeasureCard.classList.add('hidden');
+        this.probeElemActor.setVisibility(false);
+        this.clearMeasureVisuals();
+      } else {
+        this.elProbeCard.classList.add('hidden');
+        this.clearInfoHighlights();
       }
       btnProbe.classList.toggle('active', this.probeEnabled);
-      if (!this.probeEnabled) this.elProbeCard.classList.add('hidden');
+      this.renderViewport();
+      syncPickCursor();
+    });
+    btnElemInfo.addEventListener('click', () => {
+      this.elemInfoEnabled = !this.elemInfoEnabled;
+      if (this.elemInfoEnabled) {
+        this.probeEnabled = false;
+        this.measureEnabled = false;
+        this.pickCadEnabled = false;
+        this.elGmshBtnPickCad.classList.remove('active');
+        btnProbe.classList.remove('active');
+        btnMeasure.classList.remove('active');
+        this.probeNodeActor.setVisibility(false);
+        this.clearMeasureVisuals();
+      } else {
+        this.elProbeCard.classList.add('hidden');
+        this.clearInfoHighlights();
+      }
+      btnElemInfo.classList.toggle('active', this.elemInfoEnabled);
+      this.renderViewport();
       syncPickCursor();
     });
     btnMeasure.addEventListener('click', () => {
@@ -1106,19 +1193,20 @@ class FemWebviewApp {
       btnMeasure.classList.toggle('active', this.measureEnabled);
       if (this.measureEnabled) {
         this.probeEnabled = false;
+        this.elemInfoEnabled = false;
         this.pickCadEnabled = false;
         this.elGmshBtnPickCad.classList.remove('active');
         btnProbe.classList.remove('active');
+        btnElemInfo.classList.remove('active');
         this.elProbeCard.classList.add('hidden');
-        this.measurePts = [];
+        this.clearInfoHighlights();
+        this.clearMeasureVisuals();
         this.elMeasureCard.classList.remove('hidden');
-        this.elMeasureCard.textContent = 'Measure: Click Point A on mesh...';
+        this.elMeasureCard.textContent = 'Measure: Click Node A on mesh...';
       } else {
-        this.measurePts = [];
-        this.measureActor.setVisibility(false);
-        this.elMeasureCard.classList.add('hidden');
-        this.renderViewport();
+        this.clearMeasureVisuals();
       }
+      this.renderViewport();
       syncPickCursor();
     });
     btnMinMax.addEventListener('click', () => {
@@ -1334,6 +1422,12 @@ class FemWebviewApp {
         const view = (btn as HTMLElement).dataset.view ?? 'iso';
         this.setCameraPreset(view);
       });
+    });
+
+    const btnProjMode = document.getElementById('btn-proj-mode')!;
+    btnProjMode.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.toggleParallelProjection();
     });
 
     const btnAxes = document.getElementById('btn-axes')!;
@@ -1680,11 +1774,15 @@ class FemWebviewApp {
       this.elGmshBtnPickCad.classList.toggle('active', this.pickCadEnabled);
       if (this.pickCadEnabled) {
         this.probeEnabled = false;
+        this.elemInfoEnabled = false;
         this.measureEnabled = false;
         btnProbe.classList.remove('active');
+        btnElemInfo.classList.remove('active');
         btnMeasure.classList.remove('active');
         this.elProbeCard.classList.add('hidden');
-        this.elMeasureCard.classList.add('hidden');
+        this.clearInfoHighlights();
+        this.clearMeasureVisuals();
+        this.renderViewport();
       }
       syncPickCursor();
     });
@@ -1787,8 +1885,9 @@ class FemWebviewApp {
       const wantPickLine = !wantMeasure && this.plotLineEnabled && this.plotAxis === 'picked';
       const wantPickTime = !wantMeasure && !wantPickLine && this.plotLineEnabled && this.plotAxis === 'overTime';
       const wantPickCad = !wantMeasure && !wantPickLine && !wantPickTime && this.pickCadEnabled;
-      const wantProbe = !wantMeasure && !wantPickLine && !wantPickTime && !wantPickCad && this.probeEnabled;
-      if (!wantMeasure && !wantPickLine && !wantPickTime && !wantPickCad && !wantProbe) return;
+      const wantElemInfo = !wantMeasure && !wantPickLine && !wantPickTime && !wantPickCad && this.elemInfoEnabled;
+      const wantProbe = !wantMeasure && !wantPickLine && !wantPickTime && !wantPickCad && !wantElemInfo && this.probeEnabled;
+      if (!wantMeasure && !wantPickLine && !wantPickTime && !wantPickCad && !wantElemInfo && !wantProbe) return;
       if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
 
       const rect = this.elViewport.getBoundingClientRect();
@@ -1885,8 +1984,9 @@ class FemWebviewApp {
           : this.activeRenderPolys;
 
       let pickedCellId = -1;
+      let pickedRenderCellId = -1;
       // Reliable fallback when clicking inside a face or on clipped/sliced geometry: pick cell & find closest vertex/hit
-      if (ptId < 0 || wantProbe) {
+      if (ptId < 0 || wantProbe || wantElemInfo || wantMeasure) {
         this.cellPicker.setPickFromList(true);
         this.cellPicker.initializePickList();
         this.cellPicker.addPickList(this.actor);
@@ -1898,14 +1998,16 @@ class FemWebviewApp {
           mappedPd?.getNumberOfLines() ?? 0
         );
         if (cId >= 0) {
+          pickedRenderCellId = cId;
           pickedCellId = this.activeCellToSourceCell ? (this.activeCellToSourceCell[cId] ?? cId) : cId;
         }
-        if (ptId < 0) {
-          const cPos = this.cellPicker.getPickPosition() as [number, number, number];
-          if (cId >= 0 && mappedPts.length > 0) {
-            pos = [cPos[0], cPos[1], cPos[2]];
-            const cellVertIds = this.getCellVertices(mappedPolys, cId);
+        const cPos = this.cellPicker.getPickPosition() as [number, number, number];
+        if (cId >= 0 && mappedPts.length > 0) {
+          if (ptId < 0) pos = [cPos[0], cPos[1], cPos[2]];
+          const cellVertIds = this.getCellVertices(mappedPolys, cId);
+          if (ptId < 0 || wantMeasure || wantProbe) {
             let bestDistSq = Infinity;
+            let bestVid = ptId;
             for (const vid of cellVertIds) {
               const vx = mappedPts[vid * 3] ?? 0;
               const vy = mappedPts[vid * 3 + 1] ?? 0;
@@ -1913,63 +2015,102 @@ class FemWebviewApp {
               const d2 = (vx - cPos[0]) ** 2 + (vy - cPos[1]) ** 2 + (vz - cPos[2]) ** 2;
               if (d2 < bestDistSq) {
                 bestDistSq = d2;
-                ptId = vid;
-                if (!wantMeasure && !wantPickLine) {
-                  pos = [vx, vy, vz];
-                }
+                bestVid = vid;
               }
             }
-            if (ptId < 0) ptId = 0; // Valid surface/line cell hit even when polys array is empty (e.g. slice contour)
-          }
-        }
-      }
-      if (ptId < 0) return;
-
-      // In clip/slice/shrink modes, mapped PolyData point/cell indices differ from unshrunk step tuples -> snap nodal tuple ID and suppress stale cell lookup
-      if (isTransformedMesh && (wantProbe || wantPickTime)) {
-        pickedCellId = -1;
-        const stepNow = this.getCurrentStepTs();
-        if (stepNow) {
-          const origPts = stepNow.payload.sliceFloat32(stepNow.ts.pointsBuffer);
-          const nOrig = stepNow.ts.numPoints;
-          let bestOrig = 0;
-          let bestD2 = Infinity;
-          for (let i = 0; i < nOrig; i++) {
-            const dx = origPts[i * 3] - pos[0];
-            const dy = origPts[i * 3 + 1] - pos[1];
-            const dz = origPts[i * 3 + 2] - pos[2];
-            const d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < bestD2) {
-              bestD2 = d2;
-              bestOrig = i;
+            if (bestVid >= 0 && bestVid * 3 + 2 < mappedPts.length) {
+              ptId = bestVid;
+              if (!wantPickLine) {
+                pos = [mappedPts[ptId * 3], mappedPts[ptId * 3 + 1], mappedPts[ptId * 3 + 2]];
+              }
             }
           }
-          ptId = bestOrig;
+          if (ptId < 0) ptId = 0; // Valid surface/line cell hit even when polys array is empty (e.g. slice contour)
+        }
+      }
+      if (ptId < 0 && pickedRenderCellId < 0) return;
+
+      // Always snap exact nodal vertex coordinates when ptId is valid for Node Info & Measure
+      if ((wantMeasure || wantProbe) && ptId >= 0 && ptId * 3 + 2 < mappedPts.length) {
+        pos = [mappedPts[ptId * 3], mappedPts[ptId * 3 + 1], mappedPts[ptId * 3 + 2]];
+      }
+
+      // In clip/slice/shrink modes, mapped PolyData point/cell indices differ from unshrunk step tuples -> snap nodal tuple ID and suppress stale cell lookup
+      let measureHasExactNodeId = true;
+      if (isTransformedMesh && (wantProbe || wantPickTime || wantMeasure || wantElemInfo)) {
+        pickedCellId = -1;
+        if (wantProbe || wantPickTime || wantMeasure) {
+          const stepNow = this.getCurrentStepTs();
+          if (stepNow) {
+            const origPts = stepNow.payload.sliceFloat32(stepNow.ts.pointsBuffer);
+            const nOrig = stepNow.ts.numPoints;
+            let bestOrig = 0;
+            let bestD2 = Infinity;
+            for (let i = 0; i < nOrig; i++) {
+              const dx = origPts[i * 3] - pos[0];
+              const dy = origPts[i * 3 + 1] - pos[1];
+              const dz = origPts[i * 3 + 2] - pos[2];
+              const d2 = dx * dx + dy * dy + dz * dz;
+              if (d2 < bestD2) {
+                bestD2 = d2;
+                bestOrig = i;
+              }
+            }
+            if (wantMeasure) {
+              const tol = this.getMarkerSphereRadius() * 0.25;
+              measureHasExactNodeId = bestD2 <= tol * tol;
+            }
+            ptId = bestOrig;
+          }
         }
       }
 
       if (wantMeasure) {
+        const radius = this.getMarkerSphereRadius();
         if (this.measurePts.length >= 2) this.measurePts = [];
-        this.measurePts.push([pos[0], pos[1], pos[2]]);
+        const snapped: [number, number, number] = [pos[0], pos[1], pos[2]];
+        this.measurePts.push({ id: measureHasExactNodeId ? ptId : -1, pos: snapped });
         if (this.measurePts.length === 1) {
+          this.measureNodeASource.setCenter(snapped[0], snapped[1], snapped[2]);
+          this.measureNodeASource.setRadius(radius);
+          this.measureNodeASource.update();
+          this.measureNodeAActor.setVisibility(true);
+          this.measureNodeBActor.setVisibility(false);
           this.measureActor.setVisibility(false);
           this.elMeasureCard.classList.remove('hidden');
-          this.elMeasureCard.textContent = `A = (${pos.map((v) => formatNum(v)).join(', ')}) — Click Point B...`;
+          const lblA = measureHasExactNodeId ? `Node A #${ptId + 1} (0-idx ${ptId})` : 'Point A (cut surface)';
+          this.elMeasureCard.innerHTML =
+            `<strong>${lblA}</strong><br/>` +
+            `(${snapped.map((v) => formatNum(v)).join(', ')})<br/>` +
+            `<span style="opacity:0.8">Click Node B on mesh...</span>`;
           this.renderViewport();
         } else {
-          const [a, b] = this.measurePts;
+          const [ptA, ptB] = this.measurePts;
+          const [a, b] = [ptA.pos, ptB.pos];
           const dx = b[0] - a[0];
           const dy = b[1] - a[1];
           const dz = b[2] - a[2];
           const dist = Math.hypot(dx, dy, dz);
+          this.measureNodeASource.setCenter(a[0], a[1], a[2]);
+          this.measureNodeASource.setRadius(radius);
+          this.measureNodeASource.update();
+          this.measureNodeAActor.setVisibility(true);
+          this.measureNodeBSource.setCenter(b[0], b[1], b[2]);
+          this.measureNodeBSource.setRadius(radius);
+          this.measureNodeBSource.update();
+          this.measureNodeBActor.setVisibility(true);
           this.measureLineSource.setPoint1(a[0], a[1], a[2]);
           this.measureLineSource.setPoint2(b[0], b[1], b[2]);
           this.measureLineSource.update();
           this.measureActor.setVisibility(true);
           this.elMeasureCard.classList.remove('hidden');
+          const tagA = ptA.id >= 0 ? `A #${ptA.id + 1}` : 'A (cut)';
+          const tagB = ptB.id >= 0 ? `B #${ptB.id + 1}` : 'B (cut)';
           this.elMeasureCard.innerHTML =
             `<strong>d = ${formatNum(dist)}</strong><br/>` +
-            `dx=${formatNum(dx)} dy=${formatNum(dy)} dz=${formatNum(dz)}`;
+            `ΔX=${formatNum(dx)} · ΔY=${formatNum(dy)} · ΔZ=${formatNum(dz)}<br/>` +
+            `<span style="font-size:10px;opacity:0.85">${tagA}: (${a.map((v) => formatNum(v)).join(', ')})</span><br/>` +
+            `<span style="font-size:10px;opacity:0.85">${tagB}: (${b.map((v) => formatNum(v)).join(', ')})</span>`;
           this.renderViewport();
         }
         return;
@@ -1997,6 +2138,13 @@ class FemWebviewApp {
       if (wantPickTime) {
         this.lastPickedPointId = ptId;
         this.renderPlotOverTime();
+        return;
+      }
+
+      if (wantElemInfo) {
+        if (pickedRenderCellId >= 0) {
+          this.showElementInfoResult(pickedCellId, pickedRenderCellId, mappedPts, mappedPolys, isTransformedMesh);
+        }
         return;
       }
 
@@ -2191,6 +2339,11 @@ class FemWebviewApp {
     const h = this.payload.header;
     this.ghostGeomKey = null;
     const isSameFileReload = this.loadedSourcePath !== null && this.loadedSourcePath === h.sourcePath;
+    if (!isSameFileReload) {
+      this.clearMeasureVisuals();
+      this.clearInfoHighlights();
+      this.elProbeCard.classList.add('hidden');
+    }
     vscode.postMessage({
       type: 'syncMeshGroups',
       groups: (h.groups ?? []).map((g) => ({
@@ -4188,17 +4341,286 @@ class FemWebviewApp {
     }
   }
 
+  private clearMeasureVisuals(): void {
+    this.measurePts = [];
+    this.measureActor.setVisibility(false);
+    this.measureNodeAActor.setVisibility(false);
+    this.measureNodeBActor.setVisibility(false);
+    this.elMeasureCard.classList.add('hidden');
+  }
+
+  private clearInfoHighlights(): void {
+    this.probeNodeActor.setVisibility(false);
+    this.probeElemActor.setVisibility(false);
+  }
+
+  private getMarkerSphereRadius(): number {
+    const b = this.polyData.getBounds();
+    if (Array.isArray(b) && b.length === 6 && b.every((v) => Number.isFinite(v))) {
+      const diag = Math.hypot(b[1] - b[0], b[3] - b[2], b[5] - b[4]);
+      if (diag > 1e-12) return diag * 0.015;
+    }
+    return 0.05;
+  }
+
+  private toggleParallelProjection(forceState?: boolean): void {
+    this.parallelProjection = typeof forceState === 'boolean' ? forceState : !this.parallelProjection;
+    const btn = document.getElementById('btn-proj-mode');
+    if (btn) {
+      btn.textContent = this.parallelProjection ? '2D' : '3D';
+      btn.classList.toggle('active', this.parallelProjection);
+    }
+    if (!this.grw || this.webglFailed) return;
+    const renderer = this.grw.getRenderer();
+    const cam = renderer.getActiveCamera();
+    const pos = cam.getPosition();
+    const fp = cam.getFocalPoint();
+    const vx = pos[0] - fp[0];
+    const vy = pos[1] - fp[1];
+    const vz = pos[2] - fp[2];
+    const dist = Math.hypot(vx, vy, vz);
+    const halfAngleRad = ((cam.getViewAngle() || 30) * Math.PI) / 360;
+    const tanHalf = Math.max(1e-6, Math.tan(halfAngleRad));
+    if (this.parallelProjection && !cam.getParallelProjection()) {
+      cam.setParallelScale(Math.max(1e-9, dist * tanHalf));
+    } else if (!this.parallelProjection && cam.getParallelProjection() && dist > 1e-12) {
+      // Restore perspective camera distance matching current 2D orthographic zoom
+      const newDist = Math.max(1e-9, cam.getParallelScale() / tanHalf);
+      const inv = newDist / dist;
+      cam.setPosition(fp[0] + vx * inv, fp[1] + vy * inv, fp[2] + vz * inv);
+    }
+    cam.setParallelProjection(this.parallelProjection);
+    renderer.resetCameraClippingRange();
+    this.syncCompareCameraFromPrimary();
+    this.renderViewport();
+  }
+
+  private findGroupsContainingId(
+    activePayload: DecodedFwbPayload,
+    ts: FwbTimestepMeta,
+    entity: 'node' | 'cell',
+    id: number
+  ): string[] {
+    if (id < 0 || this.groupMetaByKey.size === 0) return [];
+    const matched: string[] = [];
+    for (const g of this.groupMetaByKey.values()) {
+      const isNodeGroup = g.kind === 'node';
+      if (entity === 'node' ? !isNodeGroup : isNodeGroup || g.kind === 'line') continue;
+      let hit = false;
+      if (entity === 'node' && Array.isArray(g.nodeIndices)) {
+        hit = g.nodeIndices.includes(id);
+      } else if (entity === 'cell' && Array.isArray(g.surfaceCellIndices)) {
+        hit = g.surfaceCellIndices.includes(id);
+      } else if (g.fieldName && (g.familyId !== undefined || (g.familyIds && g.familyIds.length > 0))) {
+        const fld = ts.fields.find((f) => f.name === g.fieldName);
+        if (fld && id < fld.numTuples) {
+          const arr = this.getFieldData(activePayload, fld);
+          const v = Math.round(arr[id] ?? 0);
+          if (g.familyId !== undefined && v === g.familyId) hit = true;
+          else if (g.familyIds && g.familyIds.includes(v)) hit = true;
+        }
+      }
+      if (hit) {
+        matched.push(g.name);
+        if (matched.length >= 8) break;
+      }
+    }
+    return matched;
+  }
+
+  private showElementInfoResult(
+    sourceCellId: number,
+    renderCellId: number,
+    mappedPts: Float32Array,
+    mappedPolys: Uint32Array,
+    isTransformedMesh = false
+  ): void {
+    const stepCtx = this.getCurrentStepTs();
+    if (!stepCtx) return;
+    const { payload: activePayload, ts } = stepCtx;
+
+    const verts = this.getCellVertices(mappedPolys, renderCellId);
+    if (verts.length < 3) return;
+
+    // Build glowing 3D polygon highlight for the selected Element
+    const nV = verts.length;
+    const elemCoords = new Float32Array(nV * 3);
+    const elemPoly = new Uint32Array(nV + 1);
+    elemPoly[0] = nV;
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (let i = 0; i < nV; i++) {
+      const vid = verts[i];
+      const vx = mappedPts[vid * 3] ?? 0;
+      const vy = mappedPts[vid * 3 + 1] ?? 0;
+      const vz = mappedPts[vid * 3 + 2] ?? 0;
+      elemCoords[i * 3] = vx;
+      elemCoords[i * 3 + 1] = vy;
+      elemCoords[i * 3 + 2] = vz;
+      elemPoly[i + 1] = i;
+      cx += vx;
+      cy += vy;
+      cz += vz;
+    }
+    cx /= nV;
+    cy /= nV;
+    cz /= nV;
+
+    // Exact signed vector cross-product area (valid for both convex & concave planar polygons)
+    let nxSum = 0;
+    let nySum = 0;
+    let nzSum = 0;
+    for (let i = 1; i + 1 < nV; i++) {
+      const ax = elemCoords[i * 3] - elemCoords[0];
+      const ay = elemCoords[i * 3 + 1] - elemCoords[1];
+      const az = elemCoords[i * 3 + 2] - elemCoords[2];
+      const bx = elemCoords[(i + 1) * 3] - elemCoords[0];
+      const by = elemCoords[(i + 1) * 3 + 1] - elemCoords[1];
+      const bz = elemCoords[(i + 1) * 3 + 2] - elemCoords[2];
+      nxSum += ay * bz - az * by;
+      nySum += az * bx - ax * bz;
+      nzSum += ax * by - ay * bx;
+    }
+    const area = 0.5 * Math.hypot(nxSum, nySum, nzSum);
+
+    const ptsObj = vtkPoints.newInstance();
+    ptsObj.setData(elemCoords, 3);
+    const polyObj = vtkCellArray.newInstance();
+    polyObj.setData(elemPoly);
+    this.probeElemPolyData.setPoints(ptsObj);
+    this.probeElemPolyData.setPolys(polyObj);
+    this.probeElemPolyData.modified();
+    this.probeNodeActor.setVisibility(false);
+    this.probeElemActor.setVisibility(true);
+    this.renderViewport();
+
+    const topoLabel = nV === 3 ? 'TRI3' : nV === 4 ? 'QUAD4' : `POLY-${nV}`;
+
+    // In Clip/Slice/Shrink modes, post-filter polygon indices do not correspond to original source cell IDs
+    if (isTransformedMesh) {
+      const plain = [
+        `Clipped/Sliced Face (${topoLabel}, geometry only)`,
+        `Center: (${formatNum(cx)}, ${formatNum(cy)}, ${formatNum(cz)}) | Area: ${formatNum(area)}`,
+      ].join('\n');
+      this.elProbeCard.classList.remove('hidden');
+      this.elProbeCard.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <span><strong>Clipped/Sliced Face</strong> · <span>${topoLabel}</span></span>
+          <button id="btn-probe-copy" class="fw-btn" style="padding:1px 6px;font-size:10px">Copy</button>
+        </div>
+        <div style="font-size:10px;opacity:0.85">Center: (${formatNum(cx)}, ${formatNum(cy)}, ${formatNum(cz)}) · Area: ${formatNum(area)}</div>
+        <div style="font-size:10px;opacity:0.75">Turn Clip/Slice/Shrink off to inspect original Element ID & ELGA fields.</div>
+      `;
+      document.getElementById('btn-probe-copy')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        void navigator.clipboard?.writeText(plain).catch(() => {});
+        const btn = ev.currentTarget as HTMLButtonElement;
+        btn.textContent = 'Copied!';
+        setTimeout(() => (btn.textContent = 'Copy'), 1200);
+      });
+      return;
+    }
+
+    const cellId = sourceCellId >= 0 ? sourceCellId : renderCellId;
+    const conn1Based = verts.map((v) => v + 1).join(', ');
+    const groups = this.findGroupsContainingId(activePayload, ts, 'cell', cellId);
+
+    const rows: string[] = [];
+    const plainLines: string[] = [
+      `Element #${cellId + 1} (0-idx: ${cellId}) · ${topoLabel}`,
+      `Nodes (1-based): [${conn1Based}]`,
+      `Centroid: (${formatNum(cx)}, ${formatNum(cy)}, ${formatNum(cz)}) | Area: ${formatNum(area)}`,
+    ];
+    if (groups.length > 0) {
+      plainLines.push(`Groups: ${groups.join(', ')}`);
+    }
+
+    for (const f of this.getCombinedFields(ts)) {
+      if (f.association === 'point') continue;
+      if (cellId < 0 || cellId >= f.numTuples) continue;
+      const arr = this.getFieldData(activePayload, f);
+      if (f.numComponents === 1) {
+        if (cellId >= arr.length) continue;
+        const valStr = formatNum(arr[cellId]);
+        rows.push(`<tr><td>${this.escapeHtml(f.name)}</td><td>${valStr}</td></tr>`);
+        plainLines.push(`${f.name}: ${valStr}`);
+      } else {
+        const b = cellId * f.numComponents;
+        if (b + f.numComponents > arr.length) continue;
+        let mag = 0;
+        const compsHtml: string[] = [];
+        const compsPlain: string[] = [];
+        for (let c = 0; c < f.numComponents; c++) {
+          const val = arr[b + c];
+          mag += val * val;
+          const rawCname = f.componentNames[c] ? `${f.componentNames[c]}=` : '';
+          compsHtml.push(`${this.escapeHtml(rawCname)}${formatNum(val)}`);
+          compsPlain.push(`${rawCname}${formatNum(val)}`);
+        }
+        let summary = `|${formatNum(Math.sqrt(mag))}|`;
+        if (f.numComponents === 4 || f.numComponents === 6 || f.numComponents === 9) {
+          const slice = arr.subarray(b, b + f.numComponents);
+          const vm = computeStressInvariantFromBuffer(slice, f.numComponents, '__von_mises__', f.componentNames)[0];
+          const s1 = computeStressInvariantFromBuffer(slice, f.numComponents, '__principal_1__', f.componentNames)[0];
+          const s3 = computeStressInvariantFromBuffer(slice, f.numComponents, '__principal_3__', f.componentNames)[0];
+          summary = `VM=${formatNum(vm)} · σ1=${formatNum(s1)} · σ3=${formatNum(s3)}`;
+        }
+        rows.push(
+          `<tr><td>${this.escapeHtml(f.name)}</td><td><div>${summary}</div><div style="font-size:10px;opacity:0.85">[${compsHtml.join(', ')}]</div></td></tr>`
+        );
+        plainLines.push(`${f.name}: ${summary} [${compsPlain.join(', ')}]`);
+      }
+    }
+
+    const groupsHtml =
+      groups.length > 0
+        ? `<div style="font-size:10px;opacity:0.85">Groups: ${this.escapeHtml(groups.join(', '))}</div>`
+        : '';
+
+    this.elProbeCard.classList.remove('hidden');
+    this.elProbeCard.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span><strong>Element #${cellId + 1}</strong> (0-idx ${cellId}) · <span>${topoLabel}</span></span>
+        <button id="btn-probe-copy" class="fw-btn" style="padding:1px 6px;font-size:10px">Copy</button>
+      </div>
+      <div style="font-size:10px;opacity:0.88">Nodes: [${conn1Based}]</div>
+      <div style="font-size:10px;opacity:0.85">Center: (${formatNum(cx)}, ${formatNum(cy)}, ${formatNum(cz)}) · Area: ${formatNum(area)}</div>
+      ${groupsHtml}
+      <table>${rows.join('') || '<tr><td colspan="2">No cell/ELGA fields on this element</td></tr>'}</table>
+    `;
+    const copyText = plainLines.join('\n');
+    document.getElementById('btn-probe-copy')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void navigator.clipboard?.writeText(copyText).catch(() => {});
+      const btn = ev.currentTarget as HTMLButtonElement;
+      btn.textContent = 'Copied!';
+      setTimeout(() => (btn.textContent = 'Copy'), 1200);
+    });
+  }
+
   private showProbeResult(pointId: number, pos: number[], cellId = -1): void {
     this.lastPickedPointId = pointId;
     const stepCtx = this.getCurrentStepTs();
     if (!stepCtx) return;
     const { payload: activePayload, ts } = stepCtx;
 
+    // Highlight selected Node with a glowing 3D sphere marker
+    if (pos.length >= 3 && pos.every((v) => Number.isFinite(v))) {
+      this.probeNodeSource.setCenter(pos[0], pos[1], pos[2]);
+      this.probeNodeSource.setRadius(this.getMarkerSphereRadius());
+      this.probeNodeSource.update();
+      this.probeElemActor.setVisibility(false);
+      this.probeNodeActor.setVisibility(true);
+      this.renderViewport();
+    }
+
     const basePts = activePayload.sliceFloat32(ts.pointsBuffer);
     const hasBaseCoord = pointId >= 0 && pointId * 3 + 2 < basePts.length;
     const baseXyz = hasBaseCoord
       ? [basePts[pointId * 3], basePts[pointId * 3 + 1], basePts[pointId * 3 + 2]]
       : null;
+    const nodeGroups = this.findGroupsContainingId(activePayload, ts, 'node', pointId);
 
     const rows: string[] = [];
     const plainLines: string[] = [
@@ -4249,21 +4671,26 @@ class FemWebviewApp {
       }
     }
 
-    const cellBadge = cellId >= 0 ? ` · <strong>Cell #${cellId}</strong>` : '';
+    const cellBadge = cellId >= 0 ? ` · <strong>Elem #${cellId + 1}</strong>` : '';
     const undefHtml =
       this.deformEnabled && baseXyz
         ? `<div style="font-size:10px;opacity:0.75">Undef: (${baseXyz.map((v) => formatNum(v)).join(', ')})</div>`
+        : '';
+    const nodeGroupsHtml =
+      nodeGroups.length > 0
+        ? `<div style="font-size:10px;opacity:0.85">Groups: ${this.escapeHtml(nodeGroups.join(', '))}</div>`
         : '';
 
     this.elProbeCard.classList.remove('hidden');
     this.elProbeCard.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-        <span><strong>Point #${pointId}</strong> (ID ${pointId + 1})${cellBadge}</span>
+        <span><strong>Node #${pointId + 1}</strong> (0-idx ${pointId})${cellBadge}</span>
         <button id="btn-probe-copy" class="fw-btn" style="padding:1px 6px;font-size:10px">Copy</button>
       </div>
-      <div style="font-size:10px;opacity:0.85">(${pos.map((v) => formatNum(v)).join(', ')})</div>
+      <div style="font-size:10px;opacity:0.85">XYZ: (${pos.map((v) => formatNum(v)).join(', ')})</div>
       ${undefHtml}
-      <table>${rows.join('') || '<tr><td colspan="2">No fields at picked location</td></tr>'}</table>
+      ${nodeGroupsHtml}
+      <table>${rows.join('') || '<tr><td colspan="2">No fields at picked node</td></tr>'}</table>
     `;
     const copyText = plainLines.join('\n');
     document.getElementById('btn-probe-copy')?.addEventListener('click', (ev) => {
@@ -4754,6 +5181,10 @@ class FemWebviewApp {
       camB.setPosition(...camA.getPosition());
       camB.setFocalPoint(...camA.getFocalPoint());
       camB.setViewUp(...camA.getViewUp());
+      camB.setParallelProjection(camA.getParallelProjection());
+      if (camA.getParallelProjection()) {
+        camB.setParallelScale(camA.getParallelScale());
+      }
       this.compareGrw.getRenderer().resetCameraClippingRange();
       this.compareGrw.getRenderWindow().render();
     } finally {
