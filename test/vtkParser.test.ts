@@ -3189,10 +3189,6 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
   );
   assert.ok(linuxAsterExec, 'Expected Linux Code_Aster Docker resolution');
   assert.equal(linuxAsterExec.runtimeKind, 'docker');
-  assert.ok(linuxAsterExec.args.includes('HOME=/tmp'));
-  assert.ok(linuxAsterExec.args.includes('TMPDIR=/tmp'));
-  assert.ok(linuxAsterExec.args.includes('USER=fem'));
-  assert.ok(linuxAsterExec.args.includes('LOGNAME=fem'));
   const expectedInner = buildCodeAsterContainerArgs('beam case.export');
   assert.deepEqual(linuxAsterExec.args.slice(-expectedInner.length), expectedInner);
   assert.ok(
@@ -3200,6 +3196,20 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
       expectedInner[2].includes('/opt/activate.sh') &&
       expectedInner[2].includes('exec run_aster "$_f"')
   );
+  // Explicit uid/gid so this Linux Docker env assertion is deterministic on Windows CI too
+  const linuxAsterWithUid = buildContainerCommand(
+    'docker',
+    'simvia/code_aster:stable',
+    undefined,
+    '/home/eng/study',
+    expectedInner,
+    { platform: 'linux', uid: 1001, gid: 1001 }
+  );
+  assert.ok(linuxAsterWithUid.args.includes('1001:1001'));
+  assert.ok(linuxAsterWithUid.args.includes('HOME=/tmp'));
+  assert.ok(linuxAsterWithUid.args.includes('TMPDIR=/tmp'));
+  assert.ok(linuxAsterWithUid.args.includes('USER=fem'));
+  assert.ok(linuxAsterWithUid.args.includes('LOGNAME=fem'));
 
   // Priority ranking: official simvia/code_aster > code-aster/salome_meca > generic aster-* dev images
   const rankedAster = rankContainerImagesForSolver(
