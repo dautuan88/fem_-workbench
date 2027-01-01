@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0] - 2027-01-01
+
+### Refactored & Optimized (Package 2 P1 — Shared Studio/Monitor Foundations & ODB Performance)
+- **Unified Solver Monitor & Export Form Foundations (`src/solvers/jobMonitorBase.ts`, `src/editors/exportFormBase.ts`)**: Consolidated duplicated bounded log reading (`readBoundedLogText`), serialized document edit queues (`createDocumentEditQueue`), disk-check helpers, nonces, and shared CSS across `abaqusRunner.ts`, `ansysRunner.ts`, `zsetRunner.ts`, and all 3 commercial `*ExportFormEditor.ts` providers.
+- **Abaqus `.odb` Extraction Optimization (`python/fem_workbench_core/readers/odb_reader.py`)**: Switched local `.npz` IPC archive from slow zlib `np.savez_compressed` to uncompressed `np.savez` and added safe configurable `FEM_ABAQUS_SSH_TMPDIR` (preventing `/tmp` tmpfs overflow on HPC login nodes).
+- **Viewer Cancellation Cleanup (`src/editors/femViewerProvider.ts`)**: Properly cancels in-flight operations before disposing `inflightCts` on panel close and disposes `token.onCancellationRequested` subscriptions on every new operation.
+
 ## [0.21.1] - 2027-01-01
 
 ### Fixed (First-Principles P0 Hardening)

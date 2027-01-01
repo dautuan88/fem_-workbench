@@ -212,6 +212,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       remeshTimer: undefined as ReturnType<typeof setTimeout> | undefined,
       lastAutoRemeshAt: 0,
       inflightCts: undefined as vscode.CancellationTokenSource | undefined,
+      inflightTokenSub: undefined as vscode.Disposable | undefined,
       suppressSaveReloadUntil: 0,
       runRemesh: undefined as (() => Promise<void>) | undefined,
       reload: undefined as (() => Promise<void>) | undefined,
@@ -223,11 +224,13 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     FemViewerProvider.allPanels.set(webviewPanel, panelState);
 
     const newOperationToken = (): vscode.CancellationToken => {
+      panelState.inflightTokenSub?.dispose();
+      panelState.inflightTokenSub = undefined;
       panelState.inflightCts?.cancel();
       panelState.inflightCts?.dispose();
       const cts = new vscode.CancellationTokenSource();
       panelState.inflightCts = cts;
-      token?.onCancellationRequested(() => cts.cancel());
+      panelState.inflightTokenSub = token?.onCancellationRequested(() => cts.cancel());
       return cts.token;
     };
 
@@ -363,6 +366,8 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     webviewPanel.onDidDispose(() => {
       if (fsChangeTimer) clearTimeout(fsChangeTimer);
       if (panelState.remeshTimer) clearTimeout(panelState.remeshTimer);
+      panelState.inflightTokenSub?.dispose();
+      panelState.inflightCts?.cancel();
       panelState.inflightCts?.dispose();
       FemViewerProvider.allPanels.delete(webviewPanel);
       msgSub.dispose();

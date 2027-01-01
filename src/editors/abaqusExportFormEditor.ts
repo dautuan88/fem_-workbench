@@ -1,5 +1,3 @@
-import * as crypto from 'node:crypto';
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -10,6 +8,12 @@ import {
   validateAbaqusExport,
 } from '../parsers/abaqusExportParser.js';
 import { isAutoAbaqusSetting, resolveAbaqusExecutable } from '../solvers/solverRuntimeAdapter.js';
+import {
+  createDocumentEditQueue,
+  createExportFormNonce,
+  EXPORT_FORM_SHARED_CSS,
+  fileExistsOnDisk,
+} from './exportFormBase.js';
 
 interface AbaqusExportWebviewMessage {
   type: 'ready' | 'updateManifest' | 'runJob' | 'dataCheck' | 'openRawText' | 'browseInput' | 'browseUser' | 'browseScratch';
@@ -35,8 +39,6 @@ export class AbaqusExportFormEditorProvider implements vscode.CustomTextEditorPr
     webviewPanel.webview.options = { enableScripts: true };
     webviewPanel.webview.html = this.getHtml(webviewPanel.webview);
 
-    let applyingEdit = false;
-    let editChain: Promise<void> = Promise.resolve();
     let cachedAutoBin: string | null | undefined = undefined;
 
     const pushState = async () => {
@@ -44,29 +46,22 @@ export class AbaqusExportFormEditorProvider implements vscode.CustomTextEditorPr
       const issues = validateAbaqusExport(manifest);
       const baseDir = path.dirname(document.uri.fsPath);
 
-      if (manifest.input.trim()) {
-        const fullInp = path.resolve(baseDir, manifest.input.trim());
-        try {
-          await fs.access(fullInp);
-        } catch {
-          issues.push({
-            severity: 'warning',
-            field: 'input',
-            message: `Input file not found on disk: ${manifest.input.trim()}`,
-          });
-        }
+      if (manifest.input.trim() && !(await fileExistsOnDisk(path.resolve(baseDir, manifest.input.trim())))) {
+        issues.push({
+          severity: 'warning',
+          field: 'input',
+          message: `Input file not found on disk: ${manifest.input.trim()}`,
+        });
       }
-      if (manifest.userSubroutine.trim()) {
-        const fullUser = path.resolve(baseDir, manifest.userSubroutine.trim());
-        try {
-          await fs.access(fullUser);
-        } catch {
-          issues.push({
-            severity: 'warning',
-            field: 'userSubroutine',
-            message: `User subroutine file not found on disk: ${manifest.userSubroutine.trim()}`,
-          });
-        }
+      if (
+        manifest.userSubroutine.trim() &&
+        !(await fileExistsOnDisk(path.resolve(baseDir, manifest.userSubroutine.trim())))
+      ) {
+        issues.push({
+          severity: 'warning',
+          field: 'userSubroutine',
+          message: `User subroutine file not found on disk: ${manifest.userSubroutine.trim()}`,
+        });
       }
 
       const configuredBin = vscode.workspace
@@ -94,8 +89,10 @@ export class AbaqusExportFormEditorProvider implements vscode.CustomTextEditorPr
       });
     };
 
+    const editQueue = createDocumentEditQueue(document, pushState);
+
     const docSub = vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.uri.toString() === document.uri.toString() && !applyingEdit) {
+      if (e.document.uri.toString() === document.uri.toString() && !editQueue.isApplying()) {
         void pushState();
       }
     });
@@ -104,33 +101,18 @@ export class AbaqusExportFormEditorProvider implements vscode.CustomTextEditorPr
       if (msg.type === 'ready') {
         await pushState();
       } else if (msg.type === 'updateManifest' && msg.manifest) {
-        const nextManifest = msg.manifest;
-        const run = editChain.then(async () => {
-          const curText = document.getText();
-          const nextText = serializeAbaqusExport(nextManifest);
-          if (nextText === curText) return;
-          applyingEdit = true;
-          try {
-            const edit = new vscode.WorkspaceEdit();
-            const fullRange = new vscode.Range(document.positionAt(0), document.positionAt(curText.length));
-            edit.replace(document.uri, fullRange, nextText);
-            await vscode.workspace.applyEdit(edit);
-          } finally {
-            applyingEdit = false;
-          }
-          await pushState();
-        });
-        editChain = run.catch((err: unknown) => {
+        try {
+          await editQueue.enqueueReplace(serializeAbaqusExport(msg.manifest));
+        } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           void vscode.window.showErrorMessage(`Failed to update .export_abaqus file: ${message}`);
-        });
-        await editChain;
+        }
       } else if (msg.type === 'runJob') {
-        await editChain;
+        await editQueue.flush();
         await document.save();
         await vscode.commands.executeCommand('femWorkbench.runAbaqusJob', document.uri);
       } else if (msg.type === 'dataCheck') {
-        await editChain;
+        await editQueue.flush();
         await document.save();
         await vscode.commands.executeCommand('femWorkbench.runAbaqusJob', document.uri, 'datacheck');
       } else if (msg.type === 'openRawText') {
@@ -177,34 +159,13 @@ export class AbaqusExportFormEditorProvider implements vscode.CustomTextEditorPr
   }
 
   private getHtml(webview: vscode.Webview): string {
-    const nonce = crypto.randomBytes(16).toString('base64');
+    const nonce = createExportFormNonce();
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
-  <style>
-    body { margin: 0; padding: 16px; font-family: var(--vscode-font-family, sans-serif); font-size: 12px; color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); }
-    .topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--vscode-panel-border, #334155); margin-bottom: 14px; }
-    .btn { background: var(--vscode-button-secondaryBackground, #334155); color: var(--vscode-button-secondaryForeground, #fff); border: none; border-radius: 4px; padding: 5px 11px; cursor: pointer; font-size: 12px; }
-    .btn.primary { background: var(--vscode-button-background, #0ea5e9); color: var(--vscode-button-foreground, #fff); font-weight: 600; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
-    .card { background: var(--vscode-sideBar-background, rgba(128,128,128,0.08)); border: 1px solid var(--vscode-panel-border, #334155); border-radius: 6px; padding: 12px; }
-    .card h3 { margin: 0 0 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.78; }
-    .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; }
-    .field label { font-size: 11px; opacity: 0.85; }
-    .row { display: flex; gap: 6px; align-items: center; }
-    input[type="text"], input[type="number"], select { flex: 1; background: var(--vscode-input-background, #1e293b); color: var(--vscode-input-foreground, #f8fafc); border: 1px solid var(--vscode-input-border, #475569); border-radius: 4px; padding: 5px 7px; font-size: 12px; }
-    .preview { margin-top: 14px; padding: 10px 12px; border-radius: 6px; background: rgba(15,23,42,0.55); border: 1px solid var(--vscode-panel-border, #334155); font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; word-break: break-all; }
-    .outputs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-    .chip { padding: 2px 8px; border-radius: 99px; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.3); }
-    .issues { margin-bottom: 12px; display: flex; flex-direction: column; gap: 5px; }
-    .issue { padding: 6px 9px; border-radius: 4px; font-size: 11px; }
-    .issue.error { background: rgba(239,68,68,0.16); border-left: 3px solid #ef4444; }
-    .issue.warning { background: rgba(245,158,11,0.16); border-left: 3px solid #f59e0b; }
-    .chk-row { display: flex; gap: 14px; align-items: center; margin-top: 4px; }
-    .chk-row label { display: flex; gap: 5px; align-items: center; cursor: pointer; }
-  </style>
+  <style>${EXPORT_FORM_SHARED_CSS}</style>
 </head>
 <body>
   <div class="topbar">

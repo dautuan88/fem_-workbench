@@ -1,5 +1,3 @@
-import * as crypto from 'node:crypto';
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -10,6 +8,12 @@ import {
   validateAnsysExport,
 } from '../parsers/ansysExportParser.js';
 import { isAutoAnsysSetting, resolveAnsysExecutable } from '../solvers/solverRuntimeAdapter.js';
+import {
+  createDocumentEditQueue,
+  createExportFormNonce,
+  EXPORT_FORM_SHARED_CSS,
+  fileExistsOnDisk,
+} from './exportFormBase.js';
 
 interface AnsysExportWebviewMessage {
   type: 'ready' | 'updateManifest' | 'runJob' | 'openRawText' | 'browseInput';
@@ -39,8 +43,6 @@ export class AnsysExportFormEditorProvider implements vscode.CustomTextEditorPro
     };
     webviewPanel.webview.html = this.getHtml(webviewPanel.webview);
 
-    let applyingEdit = false;
-    let editChain: Promise<void> = Promise.resolve();
     let cachedAutoBin: string | null | undefined = undefined;
 
     const pushState = async () => {
@@ -52,9 +54,7 @@ export class AnsysExportFormEditorProvider implements vscode.CustomTextEditorPro
         const fullInp = path.isAbsolute(manifest.input.trim())
           ? manifest.input.trim()
           : path.join(baseDir, manifest.input.trim());
-        try {
-          await fs.access(fullInp);
-        } catch {
+        if (!(await fileExistsOnDisk(fullInp))) {
           issues.push({
             severity: 'warning',
             field: 'input',
@@ -87,8 +87,10 @@ export class AnsysExportFormEditorProvider implements vscode.CustomTextEditorPro
       });
     };
 
+    const editQueue = createDocumentEditQueue(document, pushState);
+
     const docSub = vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.uri.toString() === document.uri.toString() && !applyingEdit) {
+      if (e.document.uri.toString() === document.uri.toString() && !editQueue.isApplying()) {
         void pushState();
       }
     });
@@ -104,29 +106,14 @@ export class AnsysExportFormEditorProvider implements vscode.CustomTextEditorPro
       if (msg.type === 'ready') {
         await pushState();
       } else if (msg.type === 'updateManifest' && msg.manifest) {
-        const nextManifest = msg.manifest;
-        const run = editChain.then(async () => {
-          const curText = document.getText();
-          const nextText = serializeAnsysExport(nextManifest);
-          if (nextText === curText) return;
-          applyingEdit = true;
-          try {
-            const edit = new vscode.WorkspaceEdit();
-            const fullRange = new vscode.Range(document.positionAt(0), document.positionAt(curText.length));
-            edit.replace(document.uri, fullRange, nextText);
-            await vscode.workspace.applyEdit(edit);
-          } finally {
-            applyingEdit = false;
-          }
-          await pushState();
-        });
-        editChain = run.catch((err: unknown) => {
+        try {
+          await editQueue.enqueueReplace(serializeAnsysExport(msg.manifest));
+        } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           void vscode.window.showErrorMessage(`Failed to update .export_ansys file: ${message}`);
-        });
-        await editChain;
+        }
       } else if (msg.type === 'runJob') {
-        await editChain;
+        await editQueue.flush();
         await document.save();
         await vscode.commands.executeCommand('femWorkbench.runAnsysJob', document.uri);
       } else if (msg.type === 'openRawText') {
@@ -154,35 +141,13 @@ export class AnsysExportFormEditorProvider implements vscode.CustomTextEditorPro
   }
 
   private getHtml(webview: vscode.Webview): string {
-    const nonce = crypto.randomBytes(16).toString('base64');
+    const nonce = createExportFormNonce();
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
-  <style>
-    body { margin: 0; padding: 16px; font-family: var(--vscode-font-family, sans-serif); font-size: 12px; color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); }
-    .topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--vscode-panel-border, #334155); margin-bottom: 14px; }
-    .btn { background: var(--vscode-button-secondaryBackground, #334155); color: var(--vscode-button-secondaryForeground, #fff); border: none; border-radius: 4px; padding: 5px 11px; cursor: pointer; font-size: 12px; }
-    .btn.primary { background: var(--vscode-button-background, #0ea5e9); color: var(--vscode-button-foreground, #fff); font-weight: 600; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
-    .card { background: var(--vscode-sideBar-background, rgba(128,128,128,0.08)); border: 1px solid var(--vscode-panel-border, #334155); border-radius: 6px; padding: 12px; }
-    .card h3 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.85; }
-    .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; }
-    .field label { font-size: 11px; opacity: 0.8; }
-    .row { display: flex; gap: 6px; align-items: center; }
-    input[type="text"], input[type="number"], select {
-      background: var(--vscode-input-background); color: var(--vscode-input-foreground);
-      border: 1px solid var(--vscode-input-border, #475569); border-radius: 4px; padding: 5px 7px; font-size: 12px; width: 100%; box-sizing: border-box;
-    }
-    .preview { margin-top: 14px; background: rgba(15,23,42,0.55); border: 1px solid var(--vscode-panel-border, #334155); border-radius: 6px; padding: 10px; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; word-break: break-all; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-    .chip { background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); color: #7dd3fc; border-radius: 99px; padding: 2px 8px; font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); }
-    .issues { margin-top: 10px; display: flex; flex-direction: column; gap: 5px; }
-    .issue { padding: 6px 9px; border-radius: 4px; font-size: 11px; }
-    .issue.error { background: rgba(239,68,68,0.16); border-left: 3px solid #ef4444; }
-    .issue.warning { background: rgba(245,158,11,0.16); border-left: 3px solid #f59e0b; }
-  </style>
+  <style>${EXPORT_FORM_SHARED_CSS}</style>
 </head>
 <body>
   <div class="topbar">

@@ -397,7 +397,8 @@ def main():
             "steps": steps_meta,
         }
         save_dict["__meta_json__"] = np.asarray([json.dumps(meta)])
-        np.savez_compressed(out_npz, **save_dict)
+        # Uncompressed .npz avoids slow zlib deflation on large float32 field arrays during local/IPC transfer
+        np.savez(out_npz, **save_dict)
     finally:
         odb.close()
 
@@ -407,7 +408,18 @@ if __name__ == "__main__":
 
 
 _SSH_HOST_RE = re.compile(r"^[A-Za-z0-9._@:+\-]+$")
-_REMOTE_TMP_RE = re.compile(r"^/tmp/fwb_odb_[A-Za-z0-9]{6,}$")
+_REMOTE_BASE_DIR_RE = re.compile(r"^/[A-Za-z0-9._/\-]+$")
+
+
+def _resolve_remote_tmp_base() -> str:
+    raw = os.environ.get("FEM_ABAQUS_SSH_TMPDIR", "").strip().rstrip("/")
+    if not raw:
+        return "/tmp"
+    if not _REMOTE_BASE_DIR_RE.fullmatch(raw) or ".." in raw.split("/"):
+        raise ValueError(
+            f"Invalid FEM_ABAQUS_SSH_TMPDIR '{raw}'. Expected an absolute POSIX path without spaces or '..'."
+        )
+    return raw
 
 
 def _validate_ssh_host(ssh_host: str) -> str:
@@ -428,10 +440,12 @@ def _extract_odb_via_ssh(
 ) -> None:
     """Stream an Abaqus .odb to a configured SSH host with Abaqus installed, extract to .npz, and clean up."""
     host = _validate_ssh_host(ssh_host)
+    remote_base = _resolve_remote_tmp_base()
+    remote_tmp_re = re.compile(rf"^{re.escape(remote_base)}/fwb_odb_[A-Za-z0-9]{{6,}}$")
     local_odb = str(odb_path.resolve())
     local_script = str(script_path.resolve())
     mk = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", host, "mktemp -d /tmp/fwb_odb_XXXXXX"],
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", host, f"mktemp -d {remote_base}/fwb_odb_XXXXXX"],
         capture_output=True,
         text=True,
         timeout=30,
@@ -441,7 +455,7 @@ def _extract_odb_via_ssh(
             f"Remote SSH Abaqus connection to '{host}' failed (exit {mk.returncode}): {(mk.stderr or mk.stdout).strip()}"
         )
     remote_dir = mk.stdout.strip().splitlines()[-1].strip()
-    if not _REMOTE_TMP_RE.fullmatch(remote_dir):
+    if not remote_tmp_re.fullmatch(remote_dir):
         raise RuntimeError(
             f"Unexpected remote temp directory from '{host}': '{remote_dir}'. Aborting for safety."
         )
@@ -565,12 +579,14 @@ def read_abaqus_odb(path: str | Path, include_volume: bool = True) -> FemDataset
             meta_raw = archive["__meta_json__"].tolist()
             meta = json.loads(meta_raw[0] if isinstance(meta_raw, list) else str(meta_raw))
 
-            all_cells: list[tuple[int, np.ndarray]] = []
-            start = 0
-            for ci in range(len(offsets)):
-                end = int(offsets[ci])
-                all_cells.append((int(types[ci]), conn[start:end]))
-                start = end
+            starts = np.empty(len(offsets), dtype=np.int64)
+            if len(offsets) > 0:
+                starts[0] = 0
+                starts[1:] = offsets[:-1]
+            all_cells: list[tuple[int, np.ndarray]] = [
+                (int(types[ci]), conn[int(starts[ci]) : int(offsets[ci])])
+                for ci in range(len(offsets))
+            ]
 
             polys, lines, surf_to_cell, summary, num_vol, num_surf, surf_vol_partners = (
                 extract_surface_and_wireframe_with_partners(all_cells)

@@ -423,3 +423,22 @@ assert s.getKSP().getPC().lu_solver == "mumps"
     # 4 KSP solves * 2 iters = 8 + 2 SNES solves * 2 KSP-inner calls * 1 iter = 12 (NOT O(N^2) inflated!)
     assert len(ksp_lines) == 12
     assert len(snes_lines) == 4
+
+
+def test_odb_remote_tmp_base_validation(monkeypatch):
+    import pytest
+    from fem_workbench_core.readers.odb_reader import _resolve_remote_tmp_base
+
+    monkeypatch.delenv("FEM_ABAQUS_SSH_TMPDIR", raising=False)
+    assert _resolve_remote_tmp_base() == "/tmp"
+
+    monkeypatch.setenv("FEM_ABAQUS_SSH_TMPDIR", "/scratch/fem_user/")
+    assert _resolve_remote_tmp_base() == "/scratch/fem_user"
+
+    monkeypatch.setenv("FEM_ABAQUS_SSH_TMPDIR", "/tmp/../etc")
+    with pytest.raises(ValueError, match="FEM_ABAQUS_SSH_TMPDIR"):
+        _resolve_remote_tmp_base()
+
+    monkeypatch.setenv("FEM_ABAQUS_SSH_TMPDIR", "/tmp/bad;rm -rf /")
+    with pytest.raises(ValueError, match="FEM_ABAQUS_SSH_TMPDIR"):
+        _resolve_remote_tmp_base()
