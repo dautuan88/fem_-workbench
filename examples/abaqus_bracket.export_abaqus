@@ -1,0 +1,16 @@
+# Abaqus Job Export Manifest (FEM Workbench)
+job = abaqus_bracket
+input = abaqus_bracket.inp
+job_type = analysis
+cpus = 4
+mp_mode = default
+gpus = 0
+memory = 90%
+double = off
+output_precision = single
+user =
+oldjob =
+scratch =
+ask_delete = OFF
+interactive = ON
+extra_args =

@@ -77,7 +77,7 @@ export class FemTreeItem extends vscode.TreeItem {
           arguments: [resourceUri],
         };
         this.iconPath = new vscode.ThemeIcon('symbol-method');
-      } else if (ext === '.export' || ext === '.comm') {
+      } else if (ext === '.export' || ext === '.export_abaqus' || ext === '.comm') {
         this.command = {
           command: 'vscode.open',
           title: 'Open Study File',
@@ -231,9 +231,9 @@ export class FemProjectExplorer implements vscode.TreeDataProvider<FemTreeItem> 
 
     const patternMap: Record<string, string> = {
       meshes: '**/*.{med,msh,geof,vtp,vtk,inp,cdb,step,stp,brep,iges,igs}',
-      studies: '**/*.{comm,export,geo,py}',
+      studies: '**/*.{comm,export,export_abaqus,geo,py}',
       results: '**/*.{rmed,vtu,pvd,xdmf,xmf,ut,utp,npz,odb,fil,frd,rst,rth}',
-      logs: '**/*.{mess,resu,log,dat}',
+      logs: '**/*.{mess,resu,log,dat,sta,msg}',
     };
     const pattern = patternMap[key];
     if (!pattern) return [];

@@ -5,6 +5,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import test from 'node:test';
 import * as zlib from 'node:zlib';
+import {
+  buildAbaqusCliArgs,
+  buildAbaqusTerminateInvocation,
+  createDefaultAbaqusExport,
+  formatAbaqusCliPreview,
+  parseAbaqusExport,
+  parseAbaqusMsgDatDiagnostics,
+  parseAbaqusStaProgress,
+  serializeAbaqusExport,
+  validateAbaqusExport,
+} from '../src/parsers/abaqusExportParser.js';
 import { validateCommText } from '../src/parsers/commValidator.js';
 import {
   parseCodeAsterExport,
@@ -3271,4 +3282,132 @@ test('v0.8.0 solver discovery: extra GUI PATH dirs, Docker image/tag parsing, ra
     },
   ]);
   assert.equal(mergedPvtuTs.metadata?.uncompactedNumPoints, 54);
+});
+
+test('v0.17.0 Abaqus Job Studio (.export_abaqus): parser, serializer, validator, CLI builder, .sta & .msg/.dat', () => {
+  const def = createDefaultAbaqusExport('bracket_run', 'abaqus_bracket.inp');
+  def.userSubroutine = 'umat_steel.for';
+  def.cpus = 8;
+  def.mpMode = 'threads';
+  def.gpus = 1;
+  def.memory = '16 gb';
+  def.doublePrecision = 'explicit';
+  def.outputPrecision = 'full';
+  def.scratch = '/scratch/abq';
+  def.extraArgs = 'domains=4 "standard_parallel=all"';
+
+  const serialized = serializeAbaqusExport(def);
+  const parsed = parseAbaqusExport(serialized);
+  assert.deepEqual(parsed, def);
+  assert.equal(validateAbaqusExport(parsed).filter((i) => i.severity === 'error').length, 0);
+
+  const cliArgs = buildAbaqusCliArgs(parsed);
+  assert.deepEqual(cliArgs, [
+    'job=bracket_run',
+    'input=abaqus_bracket.inp',
+    'user=umat_steel.for',
+    'scratch=/scratch/abq',
+    'cpus=8',
+    'mp_mode=threads',
+    'gpus=1',
+    'memory=16 gb',
+    'double=explicit',
+    'output_precision=full',
+    'interactive',
+    'ask_delete=OFF',
+    'domains=4',
+    'standard_parallel=all',
+  ]);
+  const datacheckArgs = buildAbaqusCliArgs(parsed, 'datacheck');
+  assert.ok(datacheckArgs.includes('datacheck'));
+  const preview = formatAbaqusCliPreview('abaqus', parsed);
+  assert.ok(preview.includes('job=bracket_run') && preview.includes('"memory=16 gb"') && preview.includes('ask_delete=OFF'));
+
+  // Validation catches invalid job name, missing input, and background/ask_delete warnings
+  const bad = parseAbaqusExport('job = bad name\ninput =\ncpus = 0\ninteractive = OFF\nask_delete = ON\n');
+  const badIssues = validateAbaqusExport(bad);
+  assert.ok(badIssues.some((i) => i.severity === 'error' && i.field === 'job'));
+  assert.ok(badIssues.some((i) => i.severity === 'error' && i.field === 'input'));
+  assert.ok(badIssues.some((i) => i.severity === 'error' && i.field === 'cpus'));
+  assert.ok(badIssues.some((i) => i.severity === 'warning' && i.field === 'interactive'));
+  assert.ok(badIssues.some((i) => i.severity === 'warning' && i.field === 'askDelete'));
+
+  // Parse realistic Abaqus/Standard .sta status output (including failed attempt 1U + completion)
+  const staSample = [
+    'Abaqus/Standard 2024',
+    'SUMMARY OF JOB INFORMATION:',
+    ' STEP  INC ATT SEVERE EQUIL TOTAL  TOTAL      STEP       INC OF',
+    '               DISCON ITERS ITERS  TIME/FREQ  TIME/LPF   TIME/LPF',
+    '   1     1   1U    0     5     5  0.00       0.00       0.2500',
+    '   1     1   2     0     3     3  0.0625     0.0625     0.0625',
+    '   1     2   1     0     2     2  0.1563     0.1563     0.09375',
+    '   1     3   1     0     2     2  1.00       1.00       0.8438',
+    ' THE ANALYSIS HAS COMPLETED SUCCESSFULLY',
+  ].join('\n');
+  const sta = parseAbaqusStaProgress(staSample);
+  assert.equal(sta.status, 'completed');
+  assert.equal(sta.increments.length, 4);
+  assert.equal(sta.increments[0].attempts, 1);
+  assert.equal(sta.increments[3].totalTime, 1.0);
+  assert.ok(Math.abs(sta.increments[3].incTime - 0.8438) < 1e-6);
+
+  const failedSta = parseAbaqusStaProgress('   1     1   5U    0     5     5  0.00       0.00       1e-5\n THE ANALYSIS HAS NOT BEEN COMPLETED\n');
+  assert.equal(failedSta.status, 'failed');
+
+  // Parse .msg / .dat ***ERROR & ***WARNING blocks
+  const msgSample = [
+    ' ***WARNING: THE SYSTEM MATRIX HAS 2 NEGATIVE EIGENVALUES.',
+    '             CHECK BOUNDARY CONDITIONS.',
+    '',
+    ' ***ERROR: TOO MANY ATTEMPTS MADE FOR THIS INCREMENT',
+  ].join('\n');
+  const diags = parseAbaqusMsgDatDiagnostics(msgSample);
+  assert.equal(diags.length, 2);
+  assert.equal(diags[0].severity, 'warning');
+  assert.equal(diags[0].line, 1);
+  assert.ok(diags[0].message.includes('NEGATIVE EIGENVALUES') && diags[0].message.includes('BOUNDARY CONDITIONS'));
+  assert.equal(diags[1].severity, 'error');
+  assert.equal(diags[1].line, 4);
+
+  // REX regression: quoted extra_args ("a=1" "b=2" and "foo bar"), unknown keys round-trip, CRLF, spaces in paths
+  const crlfText = [
+    'job = my_job',
+    'input = "my models/plate 1.inp"',
+    'user = "sub routines/umat v2.for"',
+    'scratch = "/tmp/my scratch"',
+    'extra_args = "a=1" "b=2" "foo bar"',
+    'custom_site_queue = hpc_gpu_01',
+  ].join('\r\n');
+  const parsedEdge = parseAbaqusExport(crlfText);
+  assert.equal(parsedEdge.input, 'my models/plate 1.inp');
+  assert.equal(parsedEdge.userSubroutine, 'sub routines/umat v2.for');
+  assert.equal(parsedEdge.scratch, '/tmp/my scratch');
+  assert.equal(parsedEdge.extraArgs, '"a=1" "b=2" "foo bar"');
+  assert.deepEqual(parsedEdge.unknownFields, { custom_site_queue: 'hpc_gpu_01' });
+
+  const edgeArgs = buildAbaqusCliArgs(parsedEdge);
+  assert.ok(edgeArgs.includes('input=my models/plate 1.inp'));
+  assert.ok(edgeArgs.includes('user=sub routines/umat v2.for'));
+  assert.ok(edgeArgs.includes('scratch=/tmp/my scratch'));
+  assert.ok(edgeArgs.includes('a=1') && edgeArgs.includes('b=2') && edgeArgs.includes('foo bar'));
+
+  const reserializedEdge = serializeAbaqusExport(parsedEdge);
+  assert.ok(reserializedEdge.includes('custom_site_queue = hpc_gpu_01'));
+  assert.equal(parseAbaqusExport(reserializedEdge).extraArgs, '"a=1" "b=2" "foo bar"');
+
+  // CRLF .sta and .msg parsing
+  assert.equal(parseAbaqusStaProgress(staSample.replace(/\n/g, '\r\n')).increments.length, 4);
+  assert.equal(parseAbaqusMsgDatDiagnostics(msgSample.replace(/\n/g, '\r\n')).length, 2);
+
+  // Cross-platform graceful terminate invocation (Windows .bat -> cmd.exe, Linux direct, invalid job rejected)
+  assert.deepEqual(buildAbaqusTerminateInvocation('C:\\SIMULIA\\Commands\\abaqus.bat', 'bracket_1', 'win32'), {
+    file: 'cmd.exe',
+    args: ['/d', '/s', '/c', 'C:\\SIMULIA\\Commands\\abaqus.bat', 'terminate', 'job=bracket_1'],
+  });
+  assert.deepEqual(buildAbaqusTerminateInvocation('/opt/abaqus/Commands/abaqus', 'bracket_1', 'linux'), {
+    file: '/opt/abaqus/Commands/abaqus',
+    args: ['terminate', 'job=bracket_1'],
+  });
+  assert.equal(buildAbaqusTerminateInvocation('/opt/abaqus/Commands/abaqus', 'bad; rm -rf /', 'linux'), null);
+  assert.equal(buildAbaqusTerminateInvocation('', 'bracket_1', 'linux'), null);
 });

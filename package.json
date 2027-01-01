@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome, FEniCSx, Gmsh & Z-set (Docker, Podman, Native).",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -153,6 +153,16 @@
         "priority": "default"
       },
       {
+        "viewType": "femWorkbench.abaqusExportForm",
+        "displayName": "Abaqus Job Studio (.export_abaqus)",
+        "selector": [
+          {
+            "filenamePattern": "*.export_abaqus"
+          }
+        ],
+        "priority": "default"
+      },
+      {
         "viewType": "femWorkbench.npzViewer",
         "displayName": "FEM 3D Viewer (NPZ / CAD)",
         "selector": [
@@ -288,6 +298,18 @@
         "title": "Run Code_Aster Study (.export)",
         "category": "FEM Workbench",
         "icon": "$(beaker)"
+      },
+      {
+        "command": "femWorkbench.runAbaqusJob",
+        "title": "Run Abaqus Job (.export_abaqus)",
+        "category": "FEM Workbench",
+        "icon": "$(play)"
+      },
+      {
+        "command": "femWorkbench.createAbaqusExport",
+        "title": "Create Abaqus Job (.export_abaqus)",
+        "category": "FEM Workbench",
+        "icon": "$(new-file)"
       },
       {
         "command": "femWorkbench.validateCodeAsterStudy",
@@ -443,6 +465,16 @@
           "group": "navigation"
         },
         {
+          "command": "femWorkbench.runAbaqusJob",
+          "when": "resourceExtname == .export_abaqus",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.createAbaqusExport",
+          "when": "resourceExtname == .inp",
+          "group": "navigation"
+        },
+        {
           "command": "femWorkbench.runZset",
           "when": "resourceExtname == .inp",
           "group": "navigation"
@@ -492,6 +524,11 @@
         {
           "command": "femWorkbench.runCodeAster",
           "when": "resourceExtname == .export",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runAbaqusJob",
+          "when": "resourceExtname == .export_abaqus",
           "group": "navigation"
         },
         {

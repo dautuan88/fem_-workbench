@@ -2,10 +2,12 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { PythonBridge } from './backend/pythonBridge.js';
+import { AbaqusExportFormEditorProvider } from './editors/abaqusExportFormEditor.js';
 import { ExportFormEditorProvider } from './editors/exportFormEditor.js';
 import { FemViewerProvider } from './editors/femViewerProvider.js';
 import { decodeFwbAny } from './parsers/fwbCodec.js';
 import { isZsetInpText } from './parsers/zsetParser.js';
+import { AbaqusRunner } from './solvers/abaqusRunner.js';
 import { CodeAsterRunner } from './solvers/codeAsterRunner.js';
 import { CodeAsterLanguageSupport } from './solvers/commLanguageSupport.js';
 import { EnvironmentOnboardingManager } from './solvers/environmentOnboarding.js';
@@ -49,6 +51,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const viewerProvider = new FemViewerProvider(context, pythonBridge, onboarding);
   const fenicsxRunner = new FenicsxRunner(pythonBridge, viewerProvider, onboarding);
+  const abaqusRunner = new AbaqusRunner(viewerProvider);
+  abaqusRunner.setOnboarding(onboarding);
   const smartScriptRunner = new SmartScriptRunner(pythonBridge, fenicsxRunner, viewerProvider, onboarding);
   const scriptCodeLensProvider = new FemScriptCodeLensProvider();
   const commSupport = new CodeAsterLanguageSupport(context);
@@ -126,6 +130,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     ...FemViewerProvider.register(context, pythonBridge, viewerProvider),
     ExportFormEditorProvider.register(context),
+    AbaqusExportFormEditorProvider.register(context),
+    abaqusRunner,
     vscode.languages.registerCodeLensProvider(
       [{ language: 'python' }, { pattern: '**/*.py' }, { pattern: '**/*.inp' }],
       scriptCodeLensProvider
@@ -214,6 +220,8 @@ export function activate(context: vscode.ExtensionContext): void {
         await viewerProvider.openProgrammaticPanel(uri);
       } else if (ext === '.export') {
         await vscode.commands.executeCommand('vscode.openWith', uri, ExportFormEditorProvider.viewType);
+      } else if (ext === '.export_abaqus') {
+        await vscode.commands.executeCommand('vscode.openWith', uri, AbaqusExportFormEditorProvider.viewType);
       } else if (ext === '.npz') {
         await vscode.commands.executeCommand('vscode.openWith', uri, FemViewerProvider.npzViewType);
       } else {
@@ -318,6 +326,31 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await codeAsterRunner.runStudy(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.runAbaqusJob', async (arg?: unknown, overrideJobType?: string) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.export_abaqus')) {
+        vscode.window.showWarningMessage('Open or select an Abaqus .export_abaqus job file first.');
+        return;
+      }
+      const jt =
+        overrideJobType === 'analysis' ||
+        overrideJobType === 'datacheck' ||
+        overrideJobType === 'continue' ||
+        overrideJobType === 'recover'
+          ? overrideJobType
+          : undefined;
+      await abaqusRunner.runJob(uri, jt);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.createAbaqusExport', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.inp')) {
+        vscode.window.showWarningMessage('Select an Abaqus .inp file first to create a .export_abaqus job.');
+        return;
+      }
+      await abaqusRunner.createExportFromInp(uri);
     }),
 
     vscode.commands.registerCommand('femWorkbench.runFemScript', async (arg?: unknown) => {

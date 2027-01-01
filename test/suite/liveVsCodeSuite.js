@@ -2697,6 +2697,149 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
   } else if (REQUIRE_LIVE_SOLVERS) {
     assert.fail('FEM_REQUIRE_LIVE_SOLVERS=1 set, but no Salome Docker image was found.');
   }
+
+  // 10d. v0.17.0 Abaqus Job Studio (.export_abaqus) Form Editor + Live .sta/.msg Monitor + Simulated CLI Run
+  {
+    const abqDir = path.join(WS_DIR, 'abaqus_studio_test');
+    fs.mkdirSync(abqDir, { recursive: true });
+    const abqInp = path.join(abqDir, 'abaqus_bracket.inp');
+    fs.copyFileSync(path.join(WS_DIR, 'abaqus_bracket.inp'), abqInp);
+    const prevAbqPath = cfgStage10.inspect('abaqusPath')?.globalValue;
+    try {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      const prevIds = await listIframeIds();
+      await vscode.commands.executeCommand('femWorkbench.createAbaqusExport', vscode.Uri.file(abqInp));
+      const abqExpPath = path.join(abqDir, 'abaqus_bracket.export_abaqus');
+      assert.equal(await waitUntil(() => fs.existsSync(abqExpPath), 8000), true, 'Expected createAbaqusExport to create .export_abaqus');
+
+      let formCdp = null;
+      const tForm0 = Date.now();
+      while (Date.now() - tForm0 < 12000 && !formCdp) {
+        const targets = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+        const cands = targets.filter((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !prevIds.has(t.id));
+        for (const c of cands) {
+          let tmp;
+          try {
+            tmp = await createCdpClient(c.webSocketDebuggerUrl, 'active-frame');
+            const ok = await tmp.evalJs(`Boolean(document.getElementById('inp-job') && document.getElementById('cli-preview'))`);
+            if (ok) { formCdp = tmp; break; }
+            tmp.ws.close();
+          } catch { try { tmp?.ws.close(); } catch { /* ignore */ } }
+        }
+        if (!formCdp) await new Promise((r) => setTimeout(r, 250));
+      }
+      assert.ok(formCdp, 'Expected Abaqus Job Studio (.export_abaqus) Form Editor webview');
+
+      const formCheck = await formCdp.evalJs(`(async () => {
+        const cpus = document.getElementById('inp-cpus');
+        const mem = document.getElementById('inp-memory');
+        cpus.value = '8';
+        cpus.dispatchEvent(new Event('change'));
+        mem.value = '12 gb';
+        mem.dispatchEvent(new Event('change'));
+        await new Promise((r) => setTimeout(r, 350));
+        return {
+          job: document.getElementById('inp-job')?.value,
+          cli: document.getElementById('cli-preview')?.textContent || '',
+          outputs: document.getElementById('default-outputs')?.textContent || '',
+        };
+      })()`);
+      assert.equal(formCheck.job, 'abaqus_bracket');
+      assert.ok(formCheck.cli.includes('cpus=8') && formCheck.cli.includes('"memory=12 gb"') && formCheck.cli.includes('ask_delete=OFF'), `Unexpected CLI preview: ${formCheck.cli}`);
+      assert.ok(formCheck.outputs.includes('abaqus_bracket.odb') && formCheck.outputs.includes('abaqus_bracket.sta'));
+
+      const isWin = process.platform === 'win32';
+      const simAbqBin = path.join(abqDir, isWin ? 'sim_abaqus.cmd' : 'sim_abaqus.sh');
+      if (isWin) {
+        fs.writeFileSync(
+          simAbqBin,
+          [
+            '@echo off',
+            'setlocal enabledelayedexpansion',
+            'set JOB=abaqus_bracket',
+            'for %%A in (%*) do (',
+            '  set ARG=%%~A',
+            '  if "!ARG:~0,4!"=="job=" set JOB=!ARG:~4!',
+            ')',
+            '(',
+            '  echo Abaqus/Standard 2024',
+            '  echo    1     1   1     0     2     2  0.50       0.50       0.5000',
+            '  echo    1     2   1     0     1     1  1.00       1.00       0.5000',
+            '  echo  THE ANALYSIS HAS COMPLETED SUCCESSFULLY',
+            ') > "%JOB%.sta"',
+            'echo  ***WARNING: SIMULATED ABAQUS CHECK WARNING > "%JOB%.msg"',
+            'echo SIM_ODB_PLACEHOLDER > "%JOB%.odb"',
+            'exit /b 0',
+          ].join('\r\n') + '\r\n'
+        );
+      } else {
+        fs.writeFileSync(
+          simAbqBin,
+          [
+            '#!/bin/sh',
+            'JOB=abaqus_bracket',
+            'for a in "$@"; do case "$a" in job=*) JOB="${a#job=}";; esac; done',
+            'cat > "${JOB}.sta" <<EOF',
+            'Abaqus/Standard 2024',
+            '   1     1   1     0     2     2  0.50       0.50       0.5000',
+            '   1     2   1     0     1     1  1.00       1.00       0.5000',
+            ' THE ANALYSIS HAS COMPLETED SUCCESSFULLY',
+            'EOF',
+            'printf " ***WARNING: SIMULATED ABAQUS CHECK WARNING\\n" > "${JOB}.msg"',
+            'printf "SIM_ODB_PLACEHOLDER" > "${JOB}.odb"',
+            'exit 0',
+          ].join('\n') + '\n',
+          { mode: 0o755 }
+        );
+      }
+      await cfgStage10.update('abaqusPath', simAbqBin, vscode.ConfigurationTarget.Global);
+      const beforeRunIds = await listIframeIds();
+      await formCdp.evalJs(`document.getElementById('btn-run')?.click(); true`);
+
+      const staDone = await waitUntil(
+        () => fs.existsSync(path.join(abqDir, 'abaqus_bracket.sta')) && fs.readFileSync(path.join(abqDir, 'abaqus_bracket.sta'), 'utf8').includes('COMPLETED SUCCESSFULLY'),
+        15000
+      );
+      assert.equal(staDone, true, 'Expected simulated Abaqus CLI to produce completed .sta');
+
+      let monSnap = null;
+      const tMon0 = Date.now();
+      while (Date.now() - tMon0 < 12000 && !monSnap) {
+        const targets = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+        const cands = targets.filter((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !beforeRunIds.has(t.id));
+        for (const c of cands) {
+          let tmp;
+          try {
+            tmp = await createCdpClient(c.webSocketDebuggerUrl, 'active-frame');
+            const st = await tmp.evalJs(`({
+              badge: document.getElementById('status-badge')?.textContent || '',
+              step: document.getElementById('kpi-step')?.textContent || '',
+              poly: Boolean(document.querySelector('#dt-svg polyline')),
+              diags: document.querySelectorAll('#diag-list .diag').length,
+            })`);
+            tmp.ws.close();
+            if (st.badge === 'Completed OK' && st.poly) { monSnap = st; break; }
+          } catch { try { tmp?.ws.close(); } catch { /* ignore */ } }
+        }
+        if (!monSnap) await new Promise((r) => setTimeout(r, 350));
+      }
+      assert.ok(monSnap, 'Expected Live Abaqus Job Monitor to display Completed OK + log10(DT) chart');
+      assert.equal(monSnap.step, '1 / 2');
+      assert.ok(monSnap.diags >= 1, 'Expected .msg warning in Abaqus Job Monitor');
+
+      const msgUri = vscode.Uri.file(path.join(abqDir, 'abaqus_bracket.msg'));
+      const hasMsgDiag = await waitUntil(() => vscode.languages.getDiagnostics(msgUri).length >= 1, 8000);
+      const msgDiags = vscode.languages.getDiagnostics(msgUri);
+      assert.equal(hasMsgDiag, true, 'Expected Abaqus .msg warning published to VS Code Problems');
+
+      formCdp.ws.close();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      summary.stages.abaqusJobStudio = { formCli: formCheck.cli, monSnap, problemsCount: msgDiags.length };
+      recordStep('v0.17.0 Abaqus Job Studio (.export_abaqus) + Live .sta/.msg Monitor', `${monSnap.badge} (${monSnap.step}), diags=${msgDiags.length}`);
+    } finally {
+      await cfgStage10.update('abaqusPath', prevAbqPath, vscode.ConfigurationTarget.Global);
+    }
+  }
   } finally {
     await cfgStage10.update('autoOpenResults', prevAutoOpen10, vscode.ConfigurationTarget.Global);
   }

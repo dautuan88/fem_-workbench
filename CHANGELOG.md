@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.0] - 2027-01-01
+
+### Added (Abaqus Job Studio — `.export_abaqus` Form Editor, Live `.sta`/`.msg`/`.dat` Monitor & Auto-Open `.odb`)
+- **Abaqus Job Manifest & CLI Builder (`src/parsers/abaqusExportParser.ts`)**:
+  - Clean-room `key = value` parser/serializer/validator for `*.export_abaqus` files supporting SIMULIA Abaqus CLI parameters: `job`, `input` (`.inp`), `job_type` (`analysis` / `datacheck` / `continue` / `recover`), `user` (Fortran `.for`/`.f`/`.f90`/`.o`/`.obj`), `cpus`, `mp_mode` (`default`/`threads`/`mpi`), `gpus`, `memory`, `double` (`off`/`explicit`/`both`/`constraint`), `output_precision` (`single`/`full`), `oldjob`, `scratch`, `ask_delete=OFF`, `interactive=ON`, and quoted `extra_args`.
+  - Added `.sta` live progress parser (`STEP`, `INC`, `ATT`, `SEVERE DISC`, `EQUIL`, `TOTAL ITER`, `TOTAL TIME`, `STEP TIME`, `INC OF TIME`, `THE ANALYSIS HAS COMPLETED SUCCESSFULLY`) and `.msg`/`.dat` `***ERROR:` / `***WARNING:` diagnostics parser.
+- **Graphical Abaqus Job Studio (`src/editors/abaqusExportFormEditor.ts`)**:
+  - Custom Text Editor (`femWorkbench.abaqusExportForm`) synced bi-directionally with `*.export_abaqus`, featuring **Browse** pickers for `.inp`, Fortran subroutines, and scratch folder, **Live Terminal Command Preview**, default output chips (`<job>.odb`, `<job>.sta`, `<job>.msg`, `<job>.dat`), **Data Check**, **▶ Run Abaqus Job**, and **Open Raw Text**.
+  - 1-click **Create Abaqus Job (`.export_abaqus`)** from any `.inp` file context menu + bundled `examples/abaqus_bracket.export_abaqus`.
+- **Live Abaqus Runner & `.sta`/`.msg`/`.dat` Monitor (`src/solvers/abaqusRunner.ts`, `src/solvers/femTaskRunner.ts`)**:
+  - Launches Abaqus in a live revealed VS Code terminal (Windows `.bat`, Linux native, or macOS via Remote - SSH) with Status Bar spinner, **graceful stop via `abaqus terminate job=<name>`** (with 4s task-kill fallback), live-polling **Abaqus Job Monitor** (KPIs + `log10(DT)` chart + increment table + `.msg`/`.dat` diagnostics routed to VS Code **Problems**), and automatic side-by-side **`<job>.odb` 3D Viewer opening** on completion.
+
 ## [0.16.0] - 2027-01-01
 
 ### Fixed (REX: True Total Mesh Node Count & Ground-Truth Fidelity Audit)

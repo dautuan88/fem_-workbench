@@ -10,6 +10,8 @@ export interface TrackedFemTaskOptions {
   shellCommandLine?: string;
   presentationOptions?: vscode.TaskPresentationOptions;
   onDidStart?: () => void;
+  onTaskReady?: (requestStop: () => Promise<void>) => void;
+  onRequestStop?: () => void | Promise<void>;
   onCleanup?: () => void;
   onDidEndProcess: (exitCode: number | undefined) => void | Promise<void>;
   onStartError?: (err: unknown) => void;
@@ -20,6 +22,7 @@ interface RunningFemTaskEntry {
   name: string;
   startedAt: number;
   execution?: vscode.TaskExecution;
+  onRequestStop?: () => void | Promise<void>;
   cleanup?: () => void;
 }
 
@@ -91,7 +94,11 @@ export async function manageRunningFemTasks(): Promise<void> {
     await vscode.commands.executeCommand('workbench.action.terminal.focus');
   } else if (picked.action === 'stop' && picked.taskId !== undefined) {
     const entry = runningFemTasks.get(picked.taskId);
-    entry?.execution?.terminate();
+    if (entry?.onRequestStop) {
+      await entry.onRequestStop();
+    } else {
+      entry?.execution?.terminate();
+    }
   }
 }
 
@@ -136,7 +143,28 @@ export async function executeTrackedFemTask(opts: TrackedFemTaskOptions): Promis
   };
 
   const taskId = nextTaskId++;
-  const taskEntry: RunningFemTaskEntry = { id: taskId, name: opts.name, startedAt: Date.now() };
+  const requestStop = async (): Promise<void> => {
+    if (opts.onRequestStop) {
+      try {
+        await opts.onRequestStop();
+      } finally {
+        setTimeout(() => {
+          if (runningFemTasks.has(taskId)) {
+            taskEntry.execution?.terminate();
+          }
+        }, 4000);
+      }
+    } else {
+      taskEntry.execution?.terminate();
+    }
+  };
+  const taskEntry: RunningFemTaskEntry = {
+    id: taskId,
+    name: opts.name,
+    startedAt: Date.now(),
+    onRequestStop: requestStop,
+  };
+  opts.onTaskReady?.(requestStop);
   let execution: vscode.TaskExecution | undefined;
   let settled = false;
   let endGraceTimer: ReturnType<typeof setTimeout> | undefined;
