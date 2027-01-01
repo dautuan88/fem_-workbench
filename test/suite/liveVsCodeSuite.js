@@ -2840,6 +2840,142 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       await cfgStage10.update('abaqusPath', prevAbqPath, vscode.ConfigurationTarget.Global);
     }
   }
+
+  // 10e. v0.19.0 Z-set Job Studio (.export_zset) Form Editor + Live .msg Monitor + Simulated Zrun
+  {
+    const zDir = path.join(WS_DIR, 'zset_studio_test');
+    fs.mkdirSync(zDir, { recursive: true });
+    const zInp = path.join(zDir, 'zset_cube.inp');
+    fs.writeFileSync(zInp, '****calcul\n ***mesh\n  **file zset_cube.geof\n****return\n', 'utf8');
+    const prevZrun = cfgStage10.inspect('zset.runner')?.globalValue;
+    try {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      const prevIds = await listIframeIds();
+      await vscode.commands.executeCommand('femWorkbench.createZsetExport', vscode.Uri.file(zInp));
+      const zExpPath = path.join(zDir, 'zset_cube.export_zset');
+      assert.equal(await waitUntil(() => fs.existsSync(zExpPath), 8000), true, 'Expected createZsetExport to create .export_zset');
+
+      let formCdp = null;
+      const tForm0 = Date.now();
+      while (Date.now() - tForm0 < 12000 && !formCdp) {
+        const targets = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+        const cands = targets.filter((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !prevIds.has(t.id));
+        for (const c of cands) {
+          let tmp;
+          try {
+            tmp = await createCdpClient(c.webSocketDebuggerUrl, 'active-frame');
+            const ok = await tmp.evalJs(`Boolean(document.getElementById('inp-problem') && document.getElementById('cli-preview'))`);
+            if (ok) { formCdp = tmp; break; }
+            tmp.ws.close();
+          } catch { try { tmp?.ws.close(); } catch { /* ignore */ } }
+        }
+        if (!formCdp) await new Promise((r) => setTimeout(r, 250));
+      }
+      assert.ok(formCdp, 'Expected Z-set Job Studio (.export_zset) Form Editor webview');
+
+      const formCheck = await formCdp.evalJs(`(async () => {
+        const cpus = document.getElementById('inp-cpus');
+        const solver = document.getElementById('sel-solver');
+        cpus.value = '6';
+        cpus.dispatchEvent(new Event('change'));
+        solver.value = 'mumps';
+        solver.dispatchEvent(new Event('change'));
+        await new Promise((r) => setTimeout(r, 350));
+        return {
+          problem: document.getElementById('inp-problem')?.value,
+          cli: document.getElementById('cli-preview')?.textContent || '',
+          outputs: document.getElementById('default-outputs')?.textContent || '',
+        };
+      })()`);
+      assert.equal(formCheck.problem, 'zset_cube');
+      assert.ok(formCheck.cli.includes('-p 6') && formCheck.cli.includes('-S mumps') && formCheck.cli.includes('zset_cube'), `Unexpected Zrun CLI preview: ${formCheck.cli}`);
+      assert.ok(formCheck.outputs.includes('zset_cube.ut') && formCheck.outputs.includes('zset_cube.msg'));
+
+      const isWin = process.platform === 'win32';
+      const simZrunBin = path.join(zDir, isWin ? 'sim_zrun.cmd' : 'sim_zrun.sh');
+      if (isWin) {
+        fs.writeFileSync(
+          simZrunBin,
+          [
+            '@echo off',
+            '(',
+            '  echo INCREMENT 1 TIME = 0.5 DTIME = 0.5',
+            '  echo   ITER 1 RESIDUAL = 1.2e-2',
+            '  echo   ITER 2 RESIDUAL = 3.4e-7',
+            '  echo WARNING: SIMULATED ZSET CHECK WARNING',
+            '  echo INCREMENT 2 TIME = 1.0 DTIME = 0.5',
+            '  echo   ITER 1 RESIDUAL = 4.5e-8',
+            '  echo JOB FINISHED',
+            ') > "zset_cube.msg"',
+            'exit /b 0',
+          ].join('\r\n') + '\r\n'
+        );
+      } else {
+        fs.writeFileSync(
+          simZrunBin,
+          [
+            '#!/bin/sh',
+            'cat > "zset_cube.msg" <<EOF',
+            'INCREMENT 1 TIME = 0.5 DTIME = 0.5',
+            '  ITER 1 RESIDUAL = 1.2e-2',
+            '  ITER 2 RESIDUAL = 3.4e-7',
+            'WARNING: SIMULATED ZSET CHECK WARNING',
+            'INCREMENT 2 TIME = 1.0 DTIME = 0.5',
+            '  ITER 1 RESIDUAL = 4.5e-8',
+            'JOB FINISHED',
+            'EOF',
+            'exit 0',
+          ].join('\n') + '\n',
+          { mode: 0o755 }
+        );
+      }
+      await cfgStage10.update('zset.runner', simZrunBin, vscode.ConfigurationTarget.Global);
+      const beforeRunIds = await listIframeIds();
+      await formCdp.evalJs(`document.getElementById('btn-run')?.click(); true`);
+
+      const msgDone = await waitUntil(
+        () => fs.existsSync(path.join(zDir, 'zset_cube.msg')) && fs.readFileSync(path.join(zDir, 'zset_cube.msg'), 'utf8').includes('JOB FINISHED'),
+        15000
+      );
+      assert.equal(msgDone, true, 'Expected simulated Zrun to produce completed .msg');
+
+      let monSnap = null;
+      const tMon0 = Date.now();
+      while (Date.now() - tMon0 < 12000 && !monSnap) {
+        const targets = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+        const cands = targets.filter((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !beforeRunIds.has(t.id));
+        for (const c of cands) {
+          let tmp;
+          try {
+            tmp = await createCdpClient(c.webSocketDebuggerUrl, 'active-frame');
+            const st = await tmp.evalJs(`({
+              badge: document.getElementById('status-badge')?.textContent || '',
+              inc: document.getElementById('kpi-inc')?.textContent || '',
+              poly: Boolean(document.querySelector('#res-svg polyline')),
+              diags: document.querySelectorAll('#diag-list .diag').length,
+            })`);
+            tmp.ws.close();
+            if (st.badge === 'Completed OK' && st.poly) { monSnap = st; break; }
+          } catch { try { tmp?.ws.close(); } catch { /* ignore */ } }
+        }
+        if (!monSnap) await new Promise((r) => setTimeout(r, 350));
+      }
+      assert.ok(monSnap, 'Expected Live Z-set Job Monitor to display Completed OK + log10(Residual) chart');
+      assert.equal(monSnap.inc, '2');
+      assert.ok(monSnap.diags >= 1, 'Expected .msg warning in Z-set Job Monitor');
+
+      const zMsgUri = vscode.Uri.file(path.join(zDir, 'zset_cube.msg'));
+      const hasZMsgDiag = await waitUntil(() => vscode.languages.getDiagnostics(zMsgUri).length >= 1, 8000);
+      assert.equal(hasZMsgDiag, true, 'Expected Z-set .msg warning published to VS Code Problems');
+
+      formCdp.ws.close();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      summary.stages.zsetJobStudio = { formCli: formCheck.cli, monSnap, problemsCount: vscode.languages.getDiagnostics(zMsgUri).length };
+      recordStep('v0.19.0 Z-set Job Studio (.export_zset) + Live .msg Monitor', `${monSnap.badge} (inc=${monSnap.inc}), diags=${monSnap.diags}`);
+    } finally {
+      await cfgStage10.update('zset.runner', prevZrun, vscode.ConfigurationTarget.Global);
+    }
+  }
   } finally {
     await cfgStage10.update('autoOpenResults', prevAutoOpen10, vscode.ConfigurationTarget.Global);
   }

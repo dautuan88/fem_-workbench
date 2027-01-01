@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.19.0] - 2027-01-01
+
+### Added (Z-set Job Studio — `.export_zset` Form Editor, `Z7PATH` Auto-Discovery, Live `.msg` Monitor & Zero-Python `.ut` Auto-Open)
+- **Z-set Job Manifest & CLI Builder (`src/parsers/zsetExportParser.ts`)**:
+  - Clean-room `key = value` parser/serializer/validator for `*.export_zset` files supporting `Zrun` parameters (`problem`, `cpus` (`-p`), `solver` (`-S default/mumps/dd_fetidp/iterative`), `memory` (`-m`), `restart` (`-r`), `verbose` (`-v`), quoted `extra_args`, and `unknownFields` round-trip preservation), plus `.msg` Newton-Raphson progress & `ERROR`/`WARNING` diagnostic parsers.
+- **Graphical Z-set Job Studio & Live `.msg` Monitor (`src/editors/zsetExportFormEditor.ts`, `src/solvers/zsetRunner.ts`)**:
+  - Custom Text Editor (`femWorkbench.zsetExportForm`) synced bi-directionally with `*.export_zset`, featuring Live `Zrun` CLI Preview, default output chips (`<problem>.ut`, `<problem>.msg`, `<problem>.node`), **1-click Create Z-set Job (`.export_zset`)** from any Z-set `.inp`, **Live Z-set Job Monitor** (KPIs + `log10(Residual)` SVG chart + increment table + real-time `.msg` diagnostics in VS Code **Problems**), and automatic side-by-side Zero-Python **`<problem>.ut` 3D Viewer opening** on completion.
+- **O(1) `Z7PATH` Auto-Discovery & Version Picker (`src/solvers/solverRuntimeAdapter.ts`, `src/solvers/environmentOnboarding.ts`, `src/solvers/smartScriptRunner.ts`)**:
+  - Automatically discovers `Zrun` across `PATH`, `$Z7PATH/bin`, and standard Linux/Windows Z-set directories, surfacing detected binaries in **Configure Solver Runner → Z-set**.
+
 ## [0.18.0] - 2027-01-01
 
 ### Fixed & Improved (Chief Engineer Hardening — Large Models, Shell `.odb` Physics & Cross-Platform Safety)

@@ -1,0 +1,8 @@
+# Z-set (ZéBuLoN) Job Export Manifest (FEM Workbench)
+problem = zset_cube
+cpus = 4
+solver = mumps
+memory = 4096
+restart = OFF
+verbose = ON
+extra_args =

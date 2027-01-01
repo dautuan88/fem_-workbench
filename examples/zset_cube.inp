@@ -1,0 +1,18 @@
+****calcul
+ ***mesh
+  **file zset_cube.geof
+ ***resolution newton
+  **sequence
+   *time       1.0
+   *increment  2
+ ***bc
+  **impose_nodal_dof
+   bottom U1 0.0
+   bottom U2 0.0
+   bottom U3 0.0
+ ***material
+  **elset ALL_ELEMENT
+   *file steel.mat
+ ***output
+  **save_parameter
+****return

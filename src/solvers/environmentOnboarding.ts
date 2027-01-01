@@ -23,6 +23,7 @@ import {
   ContainerSolverKind,
   DEFAULT_CODE_ASTER_DOCKER_IMAGE,
   discoverAbaqusExecutables,
+  discoverZsetExecutables,
   isValidContainerImageTag,
   listLocalContainerImages,
   rankContainerImagesForSolver,
@@ -660,6 +661,18 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
           label: `${cand.versionSortKey >= 999999 ? '$(star-full)' : '$(terminal)'} ${cand.label}${isCurrent ? ' (Current)' : ''}`,
           description: cand.path,
           detail: 'Auto-discovered SIMULIA Abaqus CLI (used by .export_abaqus, Abaqus Python meshing & .odb viewer)',
+          choice: 'detected',
+          detectedPath: cand.path,
+        });
+      }
+    } else if (solver === 'zset') {
+      const detected = await discoverZsetExecutables();
+      for (const cand of detected) {
+        const isCurrent = current.trim() && cand.path.toLowerCase() === current.trim().toLowerCase();
+        items.push({
+          label: `$(star-full) ${cand.label}${isCurrent ? ' (Current)' : ''}`,
+          description: cand.path,
+          detail: 'Auto-discovered Z-set Zrun CLI (used by .export_zset Job Studio & Z-set .inp CodeLens)',
           choice: 'detected',
           detectedPath: cand.path,
         });

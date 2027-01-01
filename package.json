@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome, FEniCSx, Gmsh & Z-set (Docker, Podman, Native).",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -157,6 +157,16 @@
         "priority": "default"
       },
       {
+        "viewType": "femWorkbench.zsetExportForm",
+        "displayName": "Z-set Job Studio (.export_zset)",
+        "selector": [
+          {
+            "filenamePattern": "*.export_zset"
+          }
+        ],
+        "priority": "default"
+      },
+      {
         "viewType": "femWorkbench.npzViewer",
         "displayName": "FEM 3D Viewer (NPZ / CAD)",
         "selector": [
@@ -302,6 +312,18 @@
       {
         "command": "femWorkbench.createAbaqusExport",
         "title": "Create Abaqus Job (.export_abaqus)",
+        "category": "FEM Workbench",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "femWorkbench.runZsetJob",
+        "title": "Run Z-set Job (.export_zset)",
+        "category": "FEM Workbench",
+        "icon": "$(play)"
+      },
+      {
+        "command": "femWorkbench.createZsetExport",
+        "title": "Create Z-set Job (.export_zset)",
         "category": "FEM Workbench",
         "icon": "$(new-file)"
       },
@@ -464,12 +486,22 @@
           "group": "navigation"
         },
         {
+          "command": "femWorkbench.runZsetJob",
+          "when": "resourceExtname == .export_zset",
+          "group": "navigation"
+        },
+        {
           "command": "femWorkbench.createAbaqusExport",
           "when": "resourceExtname == .inp",
           "group": "navigation"
         },
         {
           "command": "femWorkbench.runZset",
+          "when": "resourceExtname == .inp",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.createZsetExport",
           "when": "resourceExtname == .inp",
           "group": "navigation"
         },
@@ -523,6 +555,11 @@
         {
           "command": "femWorkbench.runAbaqusJob",
           "when": "resourceExtname == .export_abaqus",
+          "group": "navigation"
+        },
+        {
+          "command": "femWorkbench.runZsetJob",
+          "when": "resourceExtname == .export_zset",
           "group": "navigation"
         },
         {

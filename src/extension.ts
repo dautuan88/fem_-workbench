@@ -5,6 +5,7 @@ import { PythonBridge } from './backend/pythonBridge.js';
 import { AbaqusExportFormEditorProvider } from './editors/abaqusExportFormEditor.js';
 import { ExportFormEditorProvider } from './editors/exportFormEditor.js';
 import { FemViewerProvider } from './editors/femViewerProvider.js';
+import { ZsetExportFormEditorProvider } from './editors/zsetExportFormEditor.js';
 import { decodeFwbAny } from './parsers/fwbCodec.js';
 import { isZsetInpText } from './parsers/zsetParser.js';
 import { AbaqusRunner } from './solvers/abaqusRunner.js';
@@ -23,6 +24,7 @@ import { FenicsxRunner } from './solvers/fenicsxRunner.js';
 import { buildStandaloneOdbToVtuScript } from './solvers/odbToVtuTemplate.js';
 import { FemScriptCodeLensProvider, SmartScriptRunner } from './solvers/smartScriptRunner.js';
 import { generateSimulationStudyInteractive } from './solvers/studyGenerator.js';
+import { ZsetRunner } from './solvers/zsetRunner.js';
 import { FemProjectExplorer } from './views/femProjectExplorer.js';
 
 function resolveTargetUri(arg?: unknown, extensionUri?: vscode.Uri): vscode.Uri | undefined {
@@ -53,6 +55,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const fenicsxRunner = new FenicsxRunner(pythonBridge, viewerProvider, onboarding);
   const abaqusRunner = new AbaqusRunner(viewerProvider);
   abaqusRunner.setOnboarding(onboarding);
+  const zsetRunner = new ZsetRunner(viewerProvider);
+  zsetRunner.setOnboarding(onboarding);
   const smartScriptRunner = new SmartScriptRunner(pythonBridge, fenicsxRunner, viewerProvider, onboarding);
   const scriptCodeLensProvider = new FemScriptCodeLensProvider();
   const commSupport = new CodeAsterLanguageSupport(context);
@@ -132,6 +136,8 @@ export function activate(context: vscode.ExtensionContext): void {
     ExportFormEditorProvider.register(context),
     AbaqusExportFormEditorProvider.register(context),
     abaqusRunner,
+    ZsetExportFormEditorProvider.register(context),
+    zsetRunner,
     vscode.languages.registerCodeLensProvider(
       [{ language: 'python' }, { pattern: '**/*.py' }, { pattern: '**/*.inp' }],
       scriptCodeLensProvider
@@ -222,6 +228,8 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.commands.executeCommand('vscode.openWith', uri, ExportFormEditorProvider.viewType);
       } else if (ext === '.export_abaqus') {
         await vscode.commands.executeCommand('vscode.openWith', uri, AbaqusExportFormEditorProvider.viewType);
+      } else if (ext === '.export_zset') {
+        await vscode.commands.executeCommand('vscode.openWith', uri, ZsetExportFormEditorProvider.viewType);
       } else if (ext === '.npz') {
         await vscode.commands.executeCommand('vscode.openWith', uri, FemViewerProvider.npzViewType);
       } else {
@@ -351,6 +359,24 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await abaqusRunner.createExportFromInp(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.runZsetJob', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.export_zset')) {
+        vscode.window.showWarningMessage('Open or select a Z-set .export_zset job file first.');
+        return;
+      }
+      await zsetRunner.runJob(uri);
+    }),
+
+    vscode.commands.registerCommand('femWorkbench.createZsetExport', async (arg?: unknown) => {
+      const uri = resolveTargetUri(arg, context.extensionUri);
+      if (!uri || !uri.fsPath.toLowerCase().endsWith('.inp')) {
+        vscode.window.showWarningMessage('Select a Z-set .inp file first to create a .export_zset job.');
+        return;
+      }
+      await zsetRunner.createExportFromInp(uri);
     }),
 
     vscode.commands.registerCommand('femWorkbench.runFemScript', async (arg?: unknown) => {

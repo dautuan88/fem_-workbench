@@ -50,10 +50,13 @@ import {
   buildCodeAsterContainerArgs,
   buildContainerCommand,
   discoverAbaqusExecutables,
+  discoverZsetExecutables,
   expandCommandTemplate,
   getExtraExecutableDirs,
   getStandardAbaqusSearchDirs,
+  getStandardZsetSearchDirs,
   isAutoAbaqusSetting,
+  isAutoZsetSetting,
   isImageMatchingSolver,
   isValidContainerImageTag,
   parseDockerImagesOutput,
@@ -62,9 +65,20 @@ import {
   resolveCodeAsterExecution,
   resolveFenicsxExecution,
   resolveSalomeExecution,
+  resolveZsetExecutable,
   RuntimeProbes,
   toWslPath,
 } from '../src/solvers/solverRuntimeAdapter.js';
+import {
+  buildZsetCliArgs,
+  createDefaultZsetExport,
+  formatZsetCliPreview,
+  parseZsetExport,
+  parseZsetMsgDiagnostics,
+  parseZsetMsgProgress,
+  serializeZsetExport,
+  validateZsetExport,
+} from '../src/parsers/zsetExportParser.js';
 import { parsePvdEntries, parsePvtuPieces } from '../src/parsers/pvdParser.js';
 import { parseXdmfBuffer } from '../src/parsers/xdmfParser.js';
 import {
@@ -3551,5 +3565,75 @@ test('v0.18.0 Chief Engineer Hardening: safe template quoting, .rst/.rth not def
   } finally {
     if (prev251 === undefined) delete process.env.AWP_ROOT251;
     else process.env.AWP_ROOT251 = prev251;
+  }
+});
+
+test('v0.19.0 Z-set Job Studio (.export_zset): parser, serializer, CLI builder, .msg monitor & Z7PATH discovery', async () => {
+  const def = createDefaultZsetExport('zset_cube.inp');
+  def.cpus = 8;
+  def.solver = 'mumps';
+  def.memory = '4096';
+  def.restart = true;
+  def.verbose = true;
+  def.extraArgs = '-d 2 "custom arg"';
+  def.unknownFields = { site_queue: 'fem_cluster' };
+
+  const text = serializeZsetExport(def);
+  const parsed = parseZsetExport(text.replace(/\n/g, '\r\n'));
+  assert.deepEqual(parsed, def);
+  assert.equal(validateZsetExport(parsed).length, 0);
+
+  const cliArgs = buildZsetCliArgs(parsed);
+  assert.deepEqual(cliArgs, ['-p', '8', '-S', 'mumps', '-m', '4096', '-r', '-v', '-d', '2', 'custom arg', 'zset_cube']);
+  const preview = formatZsetCliPreview('Zrun', parsed);
+  assert.ok(preview.includes('Zrun -p 8 -S mumps -m 4096 -r -v') && preview.endsWith('zset_cube'));
+
+  const badIssues = validateZsetExport(parseZsetExport('problem = bad name\ncpus = 0\n'));
+  assert.ok(badIssues.some((i) => i.field === 'problem' && i.severity === 'error'));
+  assert.ok(badIssues.some((i) => i.field === 'cpus' && i.severity === 'error'));
+
+  const msgSample = [
+    'INCREMENT 1 TIME = 0.5 DTIME = 0.5',
+    '  ITER 1 RESIDUAL = 1.2e-2',
+    '  ITER 2 RESIDUAL = 3.4e-7',
+    'WARNING: LARGE STRAIN INCREMENT DETECTED',
+    'INCREMENT 2 TIME = 1.0 DTIME = 0.5',
+    '  ITER 1 RESIDUAL = 4.5e-8',
+    'JOB FINISHED',
+  ].join('\r\n');
+  const prog = parseZsetMsgProgress(msgSample);
+  assert.equal(prog.status, 'completed');
+  assert.equal(prog.increments.length, 2);
+  assert.equal(prog.increments[0].iterations, 2);
+  assert.ok(Math.abs(prog.increments[1].residual - 4.5e-8) < 1e-12);
+  const diags = parseZsetMsgDiagnostics(msgSample);
+  assert.equal(diags.length, 1);
+  assert.equal(diags[0].severity, 'warning');
+  assert.equal(diags[0].line, 4);
+
+  // Z7PATH auto-discovery
+  const dirs = getStandardZsetSearchDirs('linux', '/home/eng', { Z7PATH: '/opt/Z9.2' });
+  assert.ok(dirs.includes('/opt/Z9.2/bin'));
+  assert.equal(isAutoZsetSetting(''), true);
+  assert.equal(isAutoZsetSetting('Zrun'), true);
+  assert.equal(isAutoZsetSetting('/custom/Zrun'), false);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fem-zset-disc-'));
+  try {
+    const binDir = path.join(tmpRoot, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeZrun = path.join(binDir, 'Zrun');
+    fs.writeFileSync(fakeZrun, '#!/bin/sh\n', { mode: 0o755 });
+    const found = await discoverZsetExecutables({
+      platform: 'linux',
+      pathCandidates: [],
+      extraDirs: [binDir],
+      envVars: { Z7PATH: tmpRoot },
+    });
+    assert.equal(found.length, 1);
+    assert.equal(found[0].source, 'env');
+    assert.equal(await resolveZsetExecutable('Zrun', { platform: 'linux', pathCandidates: [], extraDirs: [binDir], envVars: { Z7PATH: tmpRoot } }), fakeZrun);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

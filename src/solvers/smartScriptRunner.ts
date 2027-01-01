@@ -21,6 +21,7 @@ import {
   resolveCodeAsterExecution,
   resolveCommandPath,
   resolveSalomeExecution,
+  resolveZsetExecutable,
 } from './solverRuntimeAdapter.js';
 
 export class FemScriptCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
@@ -183,7 +184,7 @@ export class SmartScriptRunner {
     if (isCustomCommandTemplate(zrunBin)) {
       shellCommandLine = expandCommandTemplate(zrunBin, { file: fileName, stem, dir: scriptDir });
     } else {
-      const foundZrun = await resolveCommandPath(zrunBin);
+      const foundZrun = await resolveZsetExecutable(zrunBin);
       if (!foundZrun) {
         void this.promptMissingRunner(
           `Z-set runner ('${zrunBin}') was not found on PATH. Browse to your Zrun binary or configure a custom template.`,

@@ -403,6 +403,144 @@ export async function resolveAbaqusExecutable(
   return discovered[0]?.path ?? null;
 }
 
+export interface ZsetExecutableCandidate {
+  path: string;
+  label: string;
+  source: 'path' | 'env' | 'standard-dir';
+}
+
+export function isAutoZsetSetting(val?: string): boolean {
+  const trimmed = (val ?? '').trim().toLowerCase();
+  return !trimmed || trimmed === 'zrun' || trimmed === 'auto';
+}
+
+/**
+ * Bounded O(1) standard Z-set (ZéBuLoN) installation directories on Windows and Linux/macOS.
+ */
+export function getStandardZsetSearchDirs(
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir(),
+  envVars: Record<string, string | undefined> = process.env
+): string[] {
+  const dirs: string[] = [];
+  const add = (d: string | undefined) => {
+    const trimmed = d?.trim();
+    if (trimmed && !dirs.includes(trimmed)) dirs.push(trimmed);
+  };
+  const z7 = envVars.Z7PATH;
+  if (platform === 'win32') {
+    const p = path.win32;
+    const pf = envVars.ProgramFiles || 'C:\\Program Files';
+    if (z7) {
+      add(p.join(z7, 'bin'));
+      add(z7);
+    }
+    add('C:\\Zset\\bin');
+    add('D:\\Zset\\bin');
+    add(p.join(pf, 'Zset', 'bin'));
+    return dirs;
+  }
+  if (z7) {
+    add(path.posix.join(z7, 'bin'));
+    add(z7);
+  }
+  add('/opt/Zset/bin');
+  add('/opt/zset/bin');
+  add('/usr/local/Zset/bin');
+  add('/usr/local/zset/bin');
+  add(path.posix.join(homeDir, 'Zset', 'bin'));
+  return dirs;
+}
+
+export async function discoverZsetExecutables(opts?: {
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  envVars?: Record<string, string | undefined>;
+  pathCandidates?: string[];
+  extraDirs?: string[];
+}): Promise<ZsetExecutableCandidate[]> {
+  const platform = opts?.platform ?? process.platform;
+  const homeDir = opts?.homeDir ?? os.homedir();
+  const envVars = opts?.envVars ?? process.env;
+  const seen = new Set<string>();
+  const results: ZsetExecutableCandidate[] = [];
+
+  const pushCandidate = (fullPath: string, source: ZsetExecutableCandidate['source']) => {
+    const clean = fullPath.trim();
+    if (!clean) return;
+    const norm = platform === 'win32' ? path.win32.normalize(clean).toLowerCase() : path.posix.normalize(clean);
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    const name = clean.split(/[\\/]/).pop() || clean;
+    const srcTag = source === 'path' ? 'PATH' : source === 'env' ? 'Z7PATH' : 'Z-set';
+    results.push({ path: clean, label: `${name} (${srcTag})`, source });
+  };
+
+  if (opts?.pathCandidates) {
+    for (const c of opts.pathCandidates) {
+      if (c && (await isExistingFile(c))) pushCandidate(c, 'path');
+    }
+  } else {
+    const locator = platform === 'win32' ? 'where' : 'which';
+    try {
+      const { stdout } = await execFileAsync(locator, ['Zrun'], { timeout: 2500 });
+      for (const line of stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed && (await isExistingFile(trimmed))) pushCandidate(trimmed, 'path');
+      }
+    } catch {
+      // Not on PATH — continue to Z7PATH / standard dirs
+    }
+  }
+
+  const launcherRe = platform === 'win32' ? /^zrun(?:\.(?:exe|bat|cmd))?$/i : /^Zrun$/;
+  const searchDirs = opts?.extraDirs ?? getStandardZsetSearchDirs(platform, homeDir, envVars);
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const rawZ7 = envVars.Z7PATH?.trim() ?? '';
+  const normZ7 = rawZ7
+    ? (platform === 'win32' ? pathApi.normalize(rawZ7).toLowerCase() : pathApi.normalize(rawZ7)).replace(/[\\/]+$/, '')
+    : '';
+  for (const dir of searchDirs) {
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      const normDir = (platform === 'win32' ? pathApi.normalize(dir).toLowerCase() : pathApi.normalize(dir)).replace(
+        /[\\/]+$/,
+        ''
+      );
+      const isEnvDir = Boolean(normZ7 && (normDir === normZ7 || normDir.startsWith(normZ7 + pathApi.sep)));
+      for (const ent of entries) {
+        if (!ent.isFile() && !ent.isSymbolicLink()) continue;
+        if (!launcherRe.test(ent.name)) continue;
+        const full = path.join(dir, ent.name);
+        if (await isExistingFile(full)) {
+          pushCandidate(full, isEnvDir ? 'env' : 'standard-dir');
+        }
+      }
+    } catch {
+      // Directory absent or unreadable
+    }
+  }
+
+  const sourceOrder: Record<ZsetExecutableCandidate['source'], number> = {
+    path: 0,
+    env: 1,
+    'standard-dir': 2,
+  };
+  results.sort((a, b) => sourceOrder[a.source] - sourceOrder[b.source] || a.path.localeCompare(b.path));
+  return results;
+}
+
+export async function resolveZsetExecutable(
+  configuredPath?: string,
+  opts?: Parameters<typeof discoverZsetExecutables>[0]
+): Promise<string | null> {
+  if (!isAutoZsetSetting(configuredPath)) {
+    return resolveCommandPath((configuredPath ?? '').trim());
+  }
+  const discovered = await discoverZsetExecutables(opts);
+  return discovered[0]?.path ?? null;
+}
+
 export async function resolveCommandPath(cmd: string): Promise<string | null> {
   const trimmed = cmd.trim();
   if (!trimmed) return null;
