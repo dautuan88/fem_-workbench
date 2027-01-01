@@ -22,6 +22,7 @@ import {
   ContainerEngine,
   ContainerSolverKind,
   DEFAULT_CODE_ASTER_DOCKER_IMAGE,
+  discoverAbaqusExecutables,
   isValidContainerImageTag,
   listLocalContainerImages,
   rankContainerImagesForSolver,
@@ -649,9 +650,28 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
             };
 
     const current = cfg.get<string>(meta.settingKey, meta.defaultVal);
-    const items: Array<vscode.QuickPickItem & { choice: string }> = [
+    const items: Array<vscode.QuickPickItem & { choice: string; detectedPath?: string }> = [];
+
+    if (solver === 'abaqus') {
+      const detected = await discoverAbaqusExecutables();
+      for (const cand of detected) {
+        const isCurrent = current.trim() && cand.path.toLowerCase() === current.trim().toLowerCase();
+        items.push({
+          label: `${cand.versionSortKey >= 999999 ? '$(star-full)' : '$(terminal)'} ${cand.label}${isCurrent ? ' (Current)' : ''}`,
+          description: cand.path,
+          detail: 'Auto-discovered SIMULIA Abaqus CLI (used by .export_abaqus, Abaqus Python meshing & .odb viewer)',
+          choice: 'detected',
+          detectedPath: cand.path,
+        });
+      }
+    }
+
+    items.push(
       {
-        label: `$(search) Auto-Detect on PATH (${meta.defaultVal || 'default'})`,
+        label:
+          solver === 'abaqus'
+            ? '$(search) Auto-Detect Abaqus (PATH + SIMULIA standard dirs)'
+            : `$(search) Auto-Detect on PATH (${meta.defaultVal || 'default'})`,
         description: 'Reset to default auto-detection',
         choice: 'auto',
       },
@@ -664,8 +684,8 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
         label: '$(terminal) Custom Shell Command Template...',
         description: 'Supports {file}, {stem}, {dir}, {wslDir}',
         choice: 'template',
-      },
-    ];
+      }
+    );
     if (solver === 'abaqus') {
       items.push({
         label: '$(remote) Configure Remote SSH Host for .odb Extraction...',
@@ -676,9 +696,18 @@ export class EnvironmentOnboardingManager implements vscode.Disposable {
 
     const picked = await vscode.window.showQuickPick(items, {
       placeHolder: `Configure ${meta.name} executable path or runner`,
+      matchOnDescription: true,
+      matchOnDetail: true,
     });
     if (!picked) return undefined;
     const target = this.getConfigTarget();
+
+    if (picked.choice === 'detected' && picked.detectedPath) {
+      await cfg.update(meta.settingKey, picked.detectedPath, target);
+      await this.refreshStatusBar(true);
+      void vscode.window.showInformationMessage(`FEM Workbench ${meta.name} path set to '${picked.detectedPath}'.`);
+      return picked.detectedPath;
+    }
 
     if (picked.choice === 'browse') {
       const browsed = await vscode.window.showOpenDialog({

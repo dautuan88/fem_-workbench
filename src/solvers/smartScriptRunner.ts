@@ -17,6 +17,7 @@ import {
   DEFAULT_CODE_ASTER_DOCKER_IMAGE,
   expandCommandTemplate,
   isCustomCommandTemplate,
+  resolveAbaqusExecutable,
   resolveCodeAsterExecution,
   resolveCommandPath,
   resolveSalomeExecution,
@@ -312,7 +313,7 @@ export class SmartScriptRunner {
           shellCommandLine: expandCommandTemplate(abaqusCfg, { file: scriptName, stem, dir: scriptDir }),
         };
       }
-      const foundAbaqus = await resolveCommandPath(abaqusCfg);
+      const foundAbaqus = await resolveAbaqusExecutable(abaqusCfg);
       if (foundAbaqus) {
         return det.abaqusUsesCae
           ? { executable: foundAbaqus, args: ['cae', `noGUI=${scriptName}`] }

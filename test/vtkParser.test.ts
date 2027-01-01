@@ -49,12 +49,16 @@ import {
 import {
   buildCodeAsterContainerArgs,
   buildContainerCommand,
+  discoverAbaqusExecutables,
   expandCommandTemplate,
   getExtraExecutableDirs,
+  getStandardAbaqusSearchDirs,
+  isAutoAbaqusSetting,
   isImageMatchingSolver,
   isValidContainerImageTag,
   parseDockerImagesOutput,
   rankContainerImagesForSolver,
+  resolveAbaqusExecutable,
   resolveCodeAsterExecution,
   resolveFenicsxExecution,
   resolveSalomeExecution,
@@ -3410,4 +3414,90 @@ test('v0.17.0 Abaqus Job Studio (.export_abaqus): parser, serializer, validator,
   });
   assert.equal(buildAbaqusTerminateInvocation('/opt/abaqus/Commands/abaqus', 'bad; rm -rf /', 'linux'), null);
   assert.equal(buildAbaqusTerminateInvocation('', 'bracket_1', 'linux'), null);
+});
+
+test('v0.17.1 Abaqus Auto-Discovery & Version Ranking (Windows + Linux standard SIMULIA dirs)', async () => {
+  const winDirs = getStandardAbaqusSearchDirs('win32', 'C:\\Users\\eng', {
+    ProgramFiles: 'C:\\Program Files',
+    SIMULIA_HOME: 'F:\\SIMULIA',
+  });
+  assert.ok(winDirs.includes('F:\\SIMULIA\\Commands'));
+  assert.ok(winDirs.includes('C:\\SIMULIA\\Commands'));
+  assert.ok(winDirs.includes('C:\\Program Files\\Dassault Systemes\\SIMULIA\\Commands'));
+
+  const linDirs = getStandardAbaqusSearchDirs('linux', '/home/eng', { SIMULIA_HOME: '/apps/SIMULIA' });
+  assert.ok(linDirs.includes('/apps/SIMULIA/Commands'));
+  assert.ok(linDirs.includes('/opt/SIMULIA/Commands'));
+  assert.ok(linDirs.includes('/opt/abaqus/Commands'));
+  assert.ok(linDirs.includes('/home/eng/SIMULIA/Commands'));
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fem-abq-disc-'));
+  try {
+    const cmdDir = path.join(tmpRoot, 'Commands');
+    fs.mkdirSync(cmdDir, { recursive: true });
+    const abq6141 = path.join(cmdDir, 'abq6141');
+    const abq2022 = path.join(cmdDir, 'abq2022');
+    const abq2025 = path.join(cmdDir, 'abq2025');
+    const abqCanon = path.join(cmdDir, 'abaqus');
+    const unrelated = path.join(cmdDir, 'README.txt');
+    const explicitBin = path.join(tmpRoot, 'custom_abaqus');
+    for (const f of [abq6141, abq2022, abq2025, abqCanon, unrelated, explicitBin]) {
+      fs.writeFileSync(f, '#!/bin/sh\n', { mode: 0o755 });
+    }
+
+    const found = await discoverAbaqusExecutables({
+      platform: 'linux',
+      pathCandidates: [],
+      extraDirs: [cmdDir],
+      envVars: {},
+    });
+    assert.deepEqual(
+      found.map((c) => path.basename(c.path)),
+      ['abaqus', 'abq2025', 'abq2022', 'abq6141']
+    );
+
+    assert.equal(isAutoAbaqusSetting(''), true);
+    assert.equal(isAutoAbaqusSetting('abaqus'), true);
+    assert.equal(isAutoAbaqusSetting('AUTO'), true);
+    assert.equal(isAutoAbaqusSetting(explicitBin), false);
+
+    // Explicit user path always takes priority over auto-discovery
+    const resolvedExplicit = await resolveAbaqusExecutable(explicitBin, {
+      platform: 'linux',
+      pathCandidates: [],
+      extraDirs: [cmdDir],
+      envVars: {},
+    });
+    assert.equal(resolvedExplicit, explicitBin);
+
+    // Empty / 'abaqus' / 'auto' all fall back to top auto-discovered SIMULIA launcher
+    for (const autoVal of ['', 'abaqus', 'auto']) {
+      const resolvedAuto = await resolveAbaqusExecutable(autoVal, {
+        platform: 'linux',
+        pathCandidates: [],
+        extraDirs: [cmdDir],
+        envVars: {},
+      });
+      assert.equal(resolvedAuto, abqCanon);
+    }
+
+    // Windows .bat discovery & ranking (abaqus.bat > abq2025hf2.bat > abq2024.bat)
+    const winDir = path.join(tmpRoot, 'WinCommands');
+    fs.mkdirSync(winDir, { recursive: true });
+    for (const name of ['abq2024.bat', 'abq2025hf2.bat', 'abaqus.bat', 'notes.txt']) {
+      fs.writeFileSync(path.join(winDir, name), '@echo off\r\n');
+    }
+    const winFound = await discoverAbaqusExecutables({
+      platform: 'win32',
+      pathCandidates: [],
+      extraDirs: [winDir],
+      envVars: {},
+    });
+    assert.deepEqual(
+      winFound.map((c) => path.win32.basename(c.path)),
+      ['abaqus.bat', 'abq2025hf2.bat', 'abq2024.bat']
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

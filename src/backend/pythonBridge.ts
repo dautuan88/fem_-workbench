@@ -11,6 +11,7 @@ import {
   getCondaSearchBaseDirs,
   isWindowsStorePythonStub,
 } from '../solvers/onboardingHelpers.js';
+import { isAutoAbaqusSetting, resolveAbaqusExecutable } from '../solvers/solverRuntimeAdapter.js';
 import { EnvironmentProbe, GmshRemeshOptions } from '../types/fem.js';
 
 const execFileAsync = promisify(execFile);
@@ -56,6 +57,7 @@ export class PythonBridge implements vscode.Disposable {
   public invalidatePythonCache(): void {
     this.probeEpoch++;
     this.cachedResolvedPython = undefined;
+    this.cachedAbaqusAutoPath = undefined;
     this.cachedNumpyReady = false;
     this.cachedH5pyReady = false;
     this.killWorker();
@@ -300,11 +302,34 @@ export class PythonBridge implements vscode.Disposable {
     return results;
   }
 
+  private cachedAbaqusAutoPath: string | null | undefined = undefined;
+  private abaqusDiscoveryPromise: Promise<void> | null = null;
+
+  private ensureAbaqusAutoDiscovered(): Promise<void> {
+    if (this.cachedAbaqusAutoPath !== undefined) return Promise.resolve();
+    if (!this.abaqusDiscoveryPromise) {
+      this.abaqusDiscoveryPromise = resolveAbaqusExecutable('')
+        .then((p) => {
+          this.cachedAbaqusAutoPath = p;
+        })
+        .catch(() => {
+          this.cachedAbaqusAutoPath = null;
+        })
+        .finally(() => {
+          this.abaqusDiscoveryPromise = null;
+        });
+    }
+    return this.abaqusDiscoveryPromise;
+  }
+
   private buildEnv(): NodeJS.ProcessEnv {
     const pyRoot = this.getBundledPythonRoot();
     const existing = process.env.PYTHONPATH;
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
-    const abaqusPath = cfg.get<string>('abaqusPath', '').trim();
+    const configuredAbaqus = cfg.get<string>('abaqusPath', '').trim();
+    const abaqusPath = isAutoAbaqusSetting(configuredAbaqus)
+      ? (this.cachedAbaqusAutoPath ?? '')
+      : configuredAbaqus;
     const abaqusSshHost = cfg.get<string>('abaqusSshHost', '').trim();
     const abaqusSshCommand = cfg.get<string>('abaqusSshCommand', 'abaqus').trim() || 'abaqus';
     return {
@@ -324,6 +349,7 @@ export class PythonBridge implements vscode.Disposable {
     token?: vscode.CancellationToken,
     pythonOverride?: string
   ): Promise<string> {
+    await this.ensureAbaqusAutoDiscovered();
     const py = pythonOverride ?? (await this.resolvePythonPath());
     const controller = new AbortController();
     const sub = token?.onCancellationRequested(() => controller.abort());
@@ -459,6 +485,7 @@ export class PythonBridge implements vscode.Disposable {
         throw new Error('Operation cancelled.');
       }
       const py = await this.resolvePythonPath();
+      await this.ensureAbaqusAutoDiscovered();
       const proc = this.ensureWorker(py);
       const id = crypto.randomUUID();
       const subdivideQuadratic = vscode.workspace

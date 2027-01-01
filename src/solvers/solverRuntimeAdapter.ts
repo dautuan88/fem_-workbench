@@ -199,6 +199,190 @@ async function isExistingFile(filePath: string): Promise<boolean> {
   }
 }
 
+export interface AbaqusExecutableCandidate {
+  path: string;
+  label: string;
+  source: 'path' | 'env' | 'standard-dir';
+  versionSortKey: number;
+}
+
+/**
+ * Bounded O(1) standard SIMULIA Abaqus installation directories on Windows and Linux.
+ * Never performs a recursive whole-disk scan.
+ */
+export function getStandardAbaqusSearchDirs(
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir(),
+  envVars: Record<string, string | undefined> = process.env
+): string[] {
+  const dirs: string[] = [];
+  const add = (d: string | undefined) => {
+    const trimmed = d?.trim();
+    if (trimmed && !dirs.includes(trimmed)) dirs.push(trimmed);
+  };
+
+  if (platform === 'win32') {
+    const p = path.win32;
+    const simuliaHome = envVars.SIMULIA_HOME;
+    if (simuliaHome) {
+      add(p.join(simuliaHome, 'Commands'));
+      add(simuliaHome);
+    }
+    const pf = envVars.ProgramFiles || 'C:\\Program Files';
+    add('C:\\SIMULIA\\Commands');
+    add('D:\\SIMULIA\\Commands');
+    add('E:\\SIMULIA\\Commands');
+    add(p.join(pf, 'Dassault Systemes', 'SIMULIA', 'Commands'));
+    add(p.join(pf, 'SIMULIA', 'Commands'));
+    return dirs;
+  }
+
+  const simuliaHome = envVars.SIMULIA_HOME;
+  if (simuliaHome) {
+    add(path.posix.join(simuliaHome, 'Commands'));
+    add(simuliaHome);
+  }
+  add('/opt/SIMULIA/Commands');
+  add('/opt/abaqus/Commands');
+  add('/usr/SIMULIA/Commands');
+  add('/usr/local/SIMULIA/Commands');
+  add('/var/DassaultSystemes/SIMULIA/Commands');
+  add(path.posix.join(homeDir, 'SIMULIA', 'Commands'));
+  return dirs;
+}
+
+export function isAutoAbaqusSetting(val?: string): boolean {
+  const trimmed = (val ?? '').trim().toLowerCase();
+  return !trimmed || trimmed === 'abaqus' || trimmed === 'auto';
+}
+
+function parseAbaqusLauncherRank(fileName: string): number {
+  const base = fileName.replace(/\.(?:bat|cmd|exe)$/i, '').toLowerCase();
+  if (base === 'abaqus') return 999999;
+  const m = /^abq(\d{4})(?:hf(\d+))?$/.exec(base);
+  if (!m) return 0;
+  const num = Number(m[1]);
+  const hf = Number(m[2] ?? 0);
+  // Modern year-based releases (abq2016..abq2099) always outrank legacy 6.xx releases (e.g. abq6141)
+  if (num >= 2000 && num <= 2099) {
+    return num * 100 + hf;
+  }
+  return 100000 + num;
+}
+
+/**
+ * Auto-discover installed SIMULIA Abaqus CLI launchers (`abaqus`, `abaqus.bat`, `abq2024.bat`, etc.)
+ * across PATH, environment hints (`ABAQUS_BAT_PATH`, `SIMULIA_HOME`), and standard SIMULIA directories.
+ */
+export async function discoverAbaqusExecutables(opts?: {
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  envVars?: Record<string, string | undefined>;
+  pathCandidates?: string[];
+  extraDirs?: string[];
+}): Promise<AbaqusExecutableCandidate[]> {
+  const platform = opts?.platform ?? process.platform;
+  const homeDir = opts?.homeDir ?? os.homedir();
+  const envVars = opts?.envVars ?? process.env;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const seen = new Set<string>();
+  const results: AbaqusExecutableCandidate[] = [];
+
+  const pushCandidate = (fullPath: string, source: AbaqusExecutableCandidate['source']) => {
+    const clean = fullPath.trim();
+    if (!clean) return;
+    const norm = platform === 'win32' ? path.win32.normalize(clean).toLowerCase() : path.posix.normalize(clean);
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    const name = pathApi.basename(clean);
+    const rank = parseAbaqusLauncherRank(name);
+    const srcTag = source === 'path' ? 'PATH' : source === 'env' ? 'ENV' : 'SIMULIA';
+    results.push({
+      path: clean,
+      label: `${name} (${srcTag})`,
+      source,
+      versionSortKey: rank,
+    });
+  };
+
+  // 1. Explicit environment hints
+  for (const envPath of [envVars.ABAQUS_BAT_PATH, envVars.FEM_ABAQUS_PATH]) {
+    if (envPath?.trim() && (await isExistingFile(envPath.trim()))) {
+      pushCandidate(envPath.trim(), 'env');
+    }
+  }
+
+  // 2. PATH lookup (injectable for deterministic unit tests)
+  if (opts?.pathCandidates) {
+    for (const c of opts.pathCandidates) {
+      if (c && (await isExistingFile(c))) pushCandidate(c, 'path');
+    }
+  } else {
+    const locator = platform === 'win32' ? 'where' : 'which';
+    try {
+      const { stdout } = await execFileAsync(locator, ['abaqus'], { timeout: 2500 });
+      for (const line of stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed && (await isExistingFile(trimmed))) pushCandidate(trimmed, 'path');
+      }
+    } catch {
+      // Not on PATH — continue to standard SIMULIA directories
+    }
+  }
+
+  // 3. Standard SIMULIA install directories (non-recursive O(1) readdir)
+  const launcherRe =
+    platform === 'win32'
+      ? /^(?:abaqus|abq\d{4}(?:hf\d+)?)\.(?:bat|cmd|exe)$/i
+      : /^(?:abaqus|abq\d{4}(?:hf\d+)?)$/i;
+  const searchDirs = opts?.extraDirs ?? getStandardAbaqusSearchDirs(platform, homeDir, envVars);
+  for (const dir of searchDirs) {
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isFile() && !ent.isSymbolicLink()) continue;
+        if (!launcherRe.test(ent.name)) continue;
+        const full = path.join(dir, ent.name);
+        if (await isExistingFile(full)) pushCandidate(full, 'standard-dir');
+      }
+    } catch {
+      // Directory does not exist or is unreadable
+    }
+  }
+
+  const sourceOrder: Record<AbaqusExecutableCandidate['source'], number> = {
+    path: 0,
+    env: 1,
+    'standard-dir': 2,
+  };
+  results.sort((a, b) => {
+    if (sourceOrder[a.source] !== sourceOrder[b.source]) {
+      return sourceOrder[a.source] - sourceOrder[b.source];
+    }
+    if (b.versionSortKey !== a.versionSortKey) {
+      return b.versionSortKey - a.versionSortKey;
+    }
+    return a.path.localeCompare(b.path);
+  });
+  return results;
+}
+
+/**
+ * Resolve the Abaqus CLI executable:
+ * - Respects an explicit user-configured path (`femWorkbench.abaqusPath`) when non-empty and not `'abaqus'`/`'auto'`.
+ * - Otherwise auto-discovers across PATH + `SIMULIA_HOME` + standard SIMULIA installation directories.
+ */
+export async function resolveAbaqusExecutable(
+  configuredPath?: string,
+  opts?: Parameters<typeof discoverAbaqusExecutables>[0]
+): Promise<string | null> {
+  if (!isAutoAbaqusSetting(configuredPath)) {
+    return resolveCommandPath((configuredPath ?? '').trim());
+  }
+  const discovered = await discoverAbaqusExecutables(opts);
+  return discovered[0]?.path ?? null;
+}
+
 export async function resolveCommandPath(cmd: string): Promise<string | null> {
   const trimmed = cmd.trim();
   if (!trimmed) return null;

@@ -24,7 +24,7 @@ import { executeTrackedFemTask } from './femTaskRunner.js';
 import {
   expandCommandTemplate,
   isCustomCommandTemplate,
-  resolveCommandPath,
+  resolveAbaqusExecutable,
 } from './solverRuntimeAdapter.js';
 
 const execFileAsync = promisify(execFile);
@@ -149,7 +149,7 @@ export class AbaqusRunner implements vscode.Disposable {
       });
       executable = '';
     } else {
-      const resolvedBin = await resolveCommandPath(configuredBin);
+      const resolvedBin = await resolveAbaqusExecutable(configuredBin);
       if (!resolvedBin) {
         const osHint =
           process.platform === 'darwin'

@@ -1,9 +1,6 @@
-import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
+import { resolveAbaqusExecutable as resolveAbaqusFromRuntime } from '../solvers/solverRuntimeAdapter.js';
 
 export interface CompanionFileInfo {
   name: string;
@@ -58,23 +55,7 @@ export async function findCompanionOpenFiles(filePath: string): Promise<Companio
 }
 
 export async function resolveAbaqusExecutable(configuredPath: string): Promise<string | null> {
-  const candidates = [configuredPath.trim(), (process.env.FEM_ABAQUS_PATH ?? '').trim()].filter(Boolean);
-  for (const c of candidates) {
-    try {
-      await fs.access(c);
-      return c;
-    } catch {
-      // Try next or PATH lookup
-    }
-  }
-  try {
-    const probeCmd = process.platform === 'win32' ? 'where' : 'which';
-    const { stdout } = await execFileAsync(probeCmd, ['abaqus'], { timeout: 2500 });
-    const first = stdout.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim();
-    return first || null;
-  } catch {
-    return null;
-  }
+  return resolveAbaqusFromRuntime(configuredPath);
 }
 
 const SAFE_SSH_HOST_RE = /^[A-Za-z0-9._@:+-]+$/;

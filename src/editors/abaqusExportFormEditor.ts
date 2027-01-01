@@ -9,6 +9,7 @@ import {
   serializeAbaqusExport,
   validateAbaqusExport,
 } from '../parsers/abaqusExportParser.js';
+import { isAutoAbaqusSetting, resolveAbaqusExecutable } from '../solvers/solverRuntimeAdapter.js';
 
 interface AbaqusExportWebviewMessage {
   type: 'ready' | 'updateManifest' | 'runJob' | 'dataCheck' | 'openRawText' | 'browseInput' | 'browseUser' | 'browseScratch';
@@ -36,6 +37,7 @@ export class AbaqusExportFormEditorProvider implements vscode.CustomTextEditorPr
 
     let applyingEdit = false;
     let editChain: Promise<void> = Promise.resolve();
+    let cachedAutoBin: string | null | undefined = undefined;
 
     const pushState = async () => {
       const manifest = parseAbaqusExport(document.getText());
@@ -67,8 +69,19 @@ export class AbaqusExportFormEditorProvider implements vscode.CustomTextEditorPr
         }
       }
 
-      const abaqusBin =
-        vscode.workspace.getConfiguration('femWorkbench').get<string>('abaqusPath', '').trim() || 'abaqus';
+      const configuredBin = vscode.workspace
+        .getConfiguration('femWorkbench')
+        .get<string>('abaqusPath', '')
+        .trim();
+      let abaqusBin: string;
+      if (isAutoAbaqusSetting(configuredBin)) {
+        if (cachedAutoBin === undefined) {
+          cachedAutoBin = await resolveAbaqusExecutable('');
+        }
+        abaqusBin = cachedAutoBin || 'abaqus';
+      } else {
+        abaqusBin = configuredBin;
+      }
       const cliPreview = formatAbaqusCliPreview(abaqusBin, manifest);
 
       await webviewPanel.webview.postMessage({
@@ -149,9 +162,17 @@ export class AbaqusExportFormEditorProvider implements vscode.CustomTextEditorPr
       }
     });
 
+    const cfgSub = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('femWorkbench.abaqusPath')) {
+        cachedAutoBin = undefined;
+        void pushState();
+      }
+    });
+
     webviewPanel.onDidDispose(() => {
       docSub.dispose();
       msgSub.dispose();
+      cfgSub.dispose();
     });
   }
 

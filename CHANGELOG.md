@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.17.1] - 2027-01-01
+
+### Added (Abaqus Auto-Discovery & Multi-Version Picker)
+- **Zero-Config SIMULIA Abaqus Discovery (`src/solvers/solverRuntimeAdapter.ts`)**:
+  - Added bounded O(1) auto-discovery (`discoverAbaqusExecutables`, `resolveAbaqusExecutable`, `getStandardAbaqusSearchDirs`) scanning `PATH`, `ABAQUS_BAT_PATH` / `SIMULIA_HOME`, and standard Windows/Linux SIMULIA directories (`C:\SIMULIA\Commands`, `D:\SIMULIA\Commands`, `Program Files\Dassault Systemes\SIMULIA\Commands`, `/opt/SIMULIA/Commands`, `/opt/abaqus/Commands`, `/usr/SIMULIA/Commands`, `/usr/local/SIMULIA/Commands`, `/var/DassaultSystemes/SIMULIA/Commands`, `~/SIMULIA/Commands`) for canonical `abaqus` and versioned `abq20xx` launchers (sorted newest-first).
+  - Unified across all Abaqus consumers: **Abaqus Job Studio (`.export_abaqus`)**, **Abaqus Python meshing & CAE scripts (`abaqus cae noGUI=` / `abaqus python`)**, **`.odb` direct extraction (`PythonBridge` / `proprietaryHandler`)**, and **Live CLI Preview** (with explicit `femWorkbench.abaqusPath` always taking precedence).
+- **1-Click Abaqus Version Picker (`src/solvers/environmentOnboarding.ts`)**:
+  - **Configure Solver Runner → Abaqus** now lists every auto-discovered Abaqus launcher/version on the machine for 1-click selection alongside Auto-Detect, manual Browse, Custom Shell Template, and Remote SSH.
+
 ## [0.17.0] - 2027-01-01
 
 ### Added (Abaqus Job Studio — `.export_abaqus` Form Editor, Live `.sta`/`.msg`/`.dat` Monitor & Auto-Open `.odb`)
