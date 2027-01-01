@@ -33,7 +33,7 @@ import vtkPointPicker from '@kitware/vtk.js/Rendering/Core/PointPicker.js';
 import { Representation } from '@kitware/vtk.js/Rendering/Core/Property/Constants.js';
 import vtkGenericRenderWindow from '@kitware/vtk.js/Rendering/Misc/GenericRenderWindow.js';
 
-import { DecodedFwbPayload, decodeFwb1, decodeFwbAny } from '../parsers/fwbCodec.js';
+import { DecodedFwbPayload, decodeFwbAny } from '../parsers/fwbCodec.js';
 import {
   FieldAssociation,
   FwbBufferRef,
@@ -46,7 +46,6 @@ import {
 import {
   AsmeLinearizationResult,
   buildShrunkPolysAndPoints,
-  buildTechnicalReportCsv,
   chooseDefaultComponent,
   chooseDefaultFieldName,
   ColorScaleMode,
@@ -68,7 +67,6 @@ import {
   getDiagnosticGuide,
   getTotalMeshNodeCount,
   isGmshDatasetHeader,
-  isInternalMetadataField,
   isStressInvariantMode,
   mapPolyDataCellToPolyIndex,
   MousePreset,
@@ -92,12 +90,25 @@ import {
   evaluateCalculatorExpression,
   FieldLookupEntry,
   filterPolys,
-  filterPolysByThreshold,
-  findSurfaceCellsTouchingNodes,
   LineSample,
   sampleScalarAlongLine,
   sampleTensorAlongLine,
 } from './filters.js';
+import {
+  buildGotoBarHtml,
+  buildSmeshInfoTableHtml,
+  formatFieldComponentLabel,
+  paintColorbarCanvas,
+} from './colorbarUi.js';
+import { buildTechnicalReportExport, compositeReportScreenshot } from './mediaExport.js';
+import {
+  computeGroupMasksForStep,
+  computeWarpedPointsArray,
+  displaySparseId,
+  getCellVertices as extractCellVertices,
+  resolveCellIndexByDisplayId as lookupCellIndexByDisplayId,
+  resolveNodeIndexByDisplayId as lookupNodeIndexByDisplayId,
+} from './meshGeometryHelpers.js';
 
 declare function acquireVsCodeApi(): {
   postMessage(msg: WebviewToHostMessage): void;
@@ -213,7 +224,6 @@ class FemWebviewApp {
   private mousePreset: MousePreset = 'paraview';
   private focusHud = false;
   private sidebarTab: 'all' | 'model' | 'color' | 'filters' | 'gmsh' = 'all';
-  private sourceVisible = true;
   private outlineEnabled = false;
   private deformEnabled = false;
   private undeformedGhostEnabled = false;
@@ -3032,21 +3042,7 @@ class FemWebviewApp {
   }
 
   private getCellVertices(polys: Uint32Array, targetCellIdx: number): number[] {
-    let ptr = 0;
-    let c = 0;
-    while (ptr < polys.length) {
-      const n = polys[ptr++];
-      if (c === targetCellIdx) {
-        const verts: number[] = [];
-        for (let k = 0; k < n && ptr + k < polys.length; k++) {
-          verts.push(polys[ptr + k]);
-        }
-        return verts;
-      }
-      ptr += n;
-      c++;
-    }
-    return [];
+    return extractCellVertices(polys, targetCellIdx);
   }
 
   private syncGroupChipsUi(): void {
@@ -3085,16 +3081,15 @@ class FemWebviewApp {
     const df = this.getCombinedFields(ts).find((f) => f.name === this.deformFieldName);
     if (!df || df.numTuples !== ts.numPoints) return basePts;
     const dArr = this.getFieldData(activePayload, df);
-    const warped = outBuf && outBuf.length === basePts.length ? outBuf : new Float32Array(basePts.length);
-    const nc = df.numComponents;
     const harmonicMult = this.warpHarmonicEnabled ? Math.sin(this.harmonicPhase) : 1.0;
-    const effScale = this.deformScale * harmonicMult;
-    for (let i = 0; i < ts.numPoints; i++) {
-      warped[i * 3] = basePts[i * 3] + effScale * (dArr[i * nc] ?? 0);
-      warped[i * 3 + 1] = basePts[i * 3 + 1] + effScale * (dArr[i * nc + 1] ?? 0);
-      warped[i * 3 + 2] = basePts[i * 3 + 2] + effScale * (nc >= 3 ? dArr[i * nc + 2] ?? 0 : 0);
-    }
-    return warped;
+    return computeWarpedPointsArray(
+      basePts,
+      dArr,
+      ts.numPoints,
+      df.numComponents,
+      this.deformScale * harmonicMult,
+      outBuf
+    );
   }
 
   private computeSelectedGroupMasks(
@@ -3102,95 +3097,18 @@ class FemWebviewApp {
     ts: FwbTimestepMeta,
     polys: Uint32Array,
     isVolumeSlice: boolean
-  ): {
-    allowedCells: Set<number> | null;
-    highlightedNodes: Set<number>;
-    highlightedLineSegs: number[];
-    interiorElementFallback: boolean;
-  } {
-    const highlightedNodes = new Set<number>();
-    const highlightedLineSegs: number[] = [];
-    if (this.selectedGroupKeys.size === 0) {
-      return { allowedCells: null, highlightedNodes, highlightedLineSegs, interiorElementFallback: false };
-    }
-
-    let filterCellsActive = false;
-    const allowedCells = new Set<number>();
-    const fieldCache = new Map<string, Float32Array>();
-    const getScalarField = (name: string): Float32Array | null => {
-      if (fieldCache.has(name)) return fieldCache.get(name)!;
-      const meta = ts.fields.find((f) => f.name === name);
-      if (!meta) return null;
-      const arr = this.getFieldData(activePayload, meta);
-      fieldCache.set(name, arr);
-      return arr;
-    };
-
-    const nodeSetForIsolation = new Set<number>();
-    const fallbackElemNodes = new Set<number>();
-    for (const key of this.selectedGroupKeys) {
-      const g = this.groupMetaByKey.get(key);
-      if (!g) continue;
-      if (g.lineSegments && g.lineSegments.length > 0) {
-        for (let i = 0; i < g.lineSegments.length; i++) highlightedLineSegs.push(g.lineSegments[i]);
-      }
-      if (g.nodeIndices && g.nodeIndices.length > 0) {
-        for (const nid of g.nodeIndices) {
-          if (g.kind === 'element') {
-            fallbackElemNodes.add(nid);
-          } else {
-            highlightedNodes.add(nid);
-            if (g.kind === 'node') nodeSetForIsolation.add(nid);
-          }
-        }
-      } else if (g.kind === 'node' && g.fieldName) {
-        const arr = getScalarField(g.fieldName);
-        const fams = new Set(g.familyIds ?? (typeof g.familyId === 'number' ? [g.familyId] : []));
-        if (arr && fams.size > 0) {
-          for (let i = 0; i < arr.length; i++) {
-            if (fams.has(Math.round(arr[i]))) {
-              highlightedNodes.add(i);
-              nodeSetForIsolation.add(i);
-            }
-          }
-        }
-      }
-
-      if (g.kind === 'element' && !isVolumeSlice) {
-        filterCellsActive = true;
-        if (g.surfaceCellIndices && g.surfaceCellIndices.length > 0) {
-          for (const ci of g.surfaceCellIndices) allowedCells.add(ci);
-        } else if (g.fieldName) {
-          const arr = getScalarField(g.fieldName);
-          const fams = new Set(g.familyIds ?? (typeof g.familyId === 'number' ? [g.familyId] : []));
-          if (arr && fams.size > 0) {
-            for (let ci = 0; ci < arr.length; ci++) {
-              if (fams.has(Math.round(arr[ci]))) allowedCells.add(ci);
-            }
-          }
-        }
-      }
-    }
-
-    if (!isVolumeSlice && this.isolateNodeGroupCells && nodeSetForIsolation.size > 0) {
-      filterCellsActive = true;
-      for (const ci of findSurfaceCellsTouchingNodes(polys, nodeSetForIsolation)) {
-        allowedCells.add(ci);
-      }
-    }
-
-    let interiorElementFallback = false;
-    if (filterCellsActive && allowedCells.size === 0 && fallbackElemNodes.size > 0) {
-      interiorElementFallback = true;
-      for (const nid of fallbackElemNodes) highlightedNodes.add(nid);
-    }
-
-    return {
-      allowedCells: filterCellsActive ? allowedCells : null,
-      highlightedNodes,
-      highlightedLineSegs,
-      interiorElementFallback,
-    };
+  ) {
+    return computeGroupMasksForStep({
+      selectedGroupKeys: this.selectedGroupKeys,
+      groupMetaByKey: this.groupMetaByKey,
+      polys,
+      isVolumeSlice,
+      isolateNodeGroupCells: this.isolateNodeGroupCells,
+      getFieldData: (name) => {
+        const meta = ts.fields.find((f) => f.name === name);
+        return meta ? this.getFieldData(activePayload, meta) : null;
+      },
+    });
   }
 
   private applyActiveStep(resetCameraFlag: boolean): void {
@@ -3939,24 +3857,7 @@ class FemWebviewApp {
 
   private updateColorbar(field: FwbFieldMeta, minVal: number, maxVal: number): void {
     this.elColorbar.classList.remove('hidden');
-    const compLabel =
-      field.numComponents === 1
-        ? ''
-        : this.activeComponent === '__magnitude__'
-          ? ' |Mag|'
-          : this.activeComponent === '__von_mises__'
-            ? ' (VM)'
-            : this.activeComponent === '__principal_1__'
-              ? ' (σ1)'
-              : this.activeComponent === '__principal_2__'
-                ? ' (σ2)'
-                : this.activeComponent === '__principal_3__'
-                  ? ' (σ3)'
-                  : this.activeComponent === '__hydrostatic__'
-                    ? ' (σm)'
-                    : this.activeComponent === '__triaxiality__'
-                      ? ' (η)'
-                      : ` [${field.componentNames[parseInt(this.activeComponent, 10) || 0] ?? this.activeComponent}]`;
+    const compLabel = formatFieldComponentLabel(field, this.activeComponent);
     const unitLabel = this.colorUnit || field.unit || '';
     this.elColorbarTitle.textContent = `${field.name}${compLabel}`;
     this.elColorbarSub.textContent = `${field.association}${field.provenance !== 'raw' ? ` · ${field.provenance}` : ''}${unitLabel ? ` (${unitLabel})` : ''}${this.colorScale === 'log10' ? ' · Log10' : ''}${this.colorBands < 256 ? ` · ${this.colorBands} bands` : ''}`;
@@ -3966,31 +3867,15 @@ class FemWebviewApp {
         ? formatNum(Math.sqrt(Math.max(1e-12, minVal * maxVal)))
         : formatNum(0.5 * (minVal + maxVal));
     this.elTickMin.textContent = formatNum(minVal);
-
-    const ctx = this.elColorbarCanvas.getContext('2d');
-    if (!ctx) return;
-    const h = this.elColorbarCanvas.height;
-    const w = this.elColorbarCanvas.width;
-    const rgb = [0, 0, 0];
-    const bands = this.colorBands;
-    for (let y = 0; y < h; y++) {
-      if (this.yieldClampEnabled && y < 7) {
-        ctx.fillStyle = 'rgb(240, 36, 36)';
-        ctx.fillRect(0, y, w, 1);
-        continue;
-      }
-      let t = 1 - y / Math.max(1, h - 1);
-      if (bands < 256) {
-        t = (Math.floor(Math.min(0.9999, t) * bands) + 0.5) / bands;
-      }
-      const v =
-        this.colorScale === 'log10' && minVal > 0 && maxVal > minVal
-          ? minVal * Math.pow(maxVal / minVal, t)
-          : minVal + t * (maxVal - minVal);
-      this.lut.getColor(v, rgb);
-      ctx.fillStyle = `rgb(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)})`;
-      ctx.fillRect(0, y, w, 1);
-    }
+    paintColorbarCanvas(
+      this.elColorbarCanvas,
+      this.lut,
+      minVal,
+      maxVal,
+      this.colorScale,
+      this.colorBands,
+      this.yieldClampEnabled
+    );
   }
 
   private applyRepresentation(): void {
@@ -4239,35 +4124,12 @@ class FemWebviewApp {
   private exportTechnicalReportCsv(): void {
     const stepCtx = this.getCurrentStepTs();
     if (!stepCtx) return;
-    const hdr = stepCtx.payload.header;
-    const ts = stepCtx.ts;
-    const fields = Object.values(ts.fields).map((f) => ({
-      name: f.name,
-      association: f.association,
-      provenance: f.provenance,
-      numComponents: f.numComponents,
-      componentNames: f.componentNames,
-      data: stepCtx.payload.sliceFloat32(f.buffer),
-    }));
-    const meta = (hdr.metadata ?? {}) as Record<string, unknown>;
-    const bcCount = Array.isArray(meta.bcMarkers) ? meta.bcMarkers.length : 0;
-    const loadCount = Array.isArray(meta.loadMarkers) ? meta.loadMarkers.length : 0;
-    const csvContent = buildTechnicalReportCsv({
-      fileName: this.elFilename.textContent || hdr.sourcePath || 'fem-model',
-      format: hdr.format,
-      solverHint: hdr.solverHint,
-      timestepLabel: ts.label,
-      numPoints: getTotalMeshNodeCount(ts),
-      numSurfaceCells: ts.numSurfaceCells,
-      numVolumeCells: ts.numVolumeCells,
-      groupsCount: hdr.groups?.length ?? 0,
-      bcCount,
-      loadCount,
-      cellTypesSummary: ts.cellTypesSummary ?? {},
-      fields,
-    });
-    const base = (this.elFilename.textContent || 'fem-model').replace(/\.[^.]+$/, '');
-    vscode.postMessage({ type: 'saveCsvExport', suggestedName: `${base}_technical_report.csv`, csvContent });
+    const { suggestedName, csvContent } = buildTechnicalReportExport(
+      stepCtx.payload,
+      stepCtx.ts,
+      this.elFilename.textContent || ''
+    );
+    vscode.postMessage({ type: 'saveCsvExport', suggestedName, csvContent });
   }
 
   private abortWebmRecording(): void {
@@ -4419,54 +4281,17 @@ class FemWebviewApp {
 
       let finalDataUrl = dataUrl;
       if (mode === 'report' || mode === 'report4x' || mode === 'transparent') {
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const im = new Image();
-          im.onload = () => resolve(im);
-          im.onerror = reject;
-          im.src = dataUrl;
+        finalDataUrl = await compositeReportScreenshot(dataUrl, {
+          mode,
+          effectiveScale,
+          titleText: this.elFilename.textContent || 'FEM Result',
+          showColorbar: !this.elColorbar.classList.contains('hidden'),
+          colorbarTitle: this.elColorbarTitle.textContent || '',
+          colorbarCanvas: this.elColorbarCanvas,
+          tickMax: this.elTickMax.textContent || '',
+          tickMid: this.elTickMid.textContent || '',
+          tickMin: this.elTickMin.textContent || '',
         });
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          if (mode === 'report' || mode === 'report4x') {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-          } else {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-          }
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-          const uiScale = Math.max(0.75, effectiveScale / 2);
-          const pad = Math.round(24 * uiScale);
-          const cardW = Math.min(Math.round(280 * uiScale), Math.floor(canvas.width * 0.3));
-          const cardH = Math.min(Math.round(220 * uiScale), Math.max(120, canvas.height - 2 * pad));
-          const cardX = canvas.width - cardW - pad;
-          const cardY = pad;
-          const tickMaxW = Math.max(40, cardW - Math.round(60 * uiScale));
-
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-          ctx.strokeStyle = '#cbd5e1';
-          ctx.lineWidth = Math.max(2, Math.round(2 * uiScale));
-          ctx.fillRect(cardX, cardY, cardW, cardH);
-          ctx.strokeRect(cardX, cardY, cardW, cardH);
-
-          ctx.fillStyle = '#0f172a';
-          ctx.font = `bold ${Math.round(18 * uiScale)}px sans-serif`;
-          ctx.fillText(this.elFilename.textContent || 'FEM Result', cardX + Math.round(14 * uiScale), cardY + Math.round(26 * uiScale), cardW - Math.round(28 * uiScale));
-          if (!this.elColorbar.classList.contains('hidden')) {
-            ctx.font = `600 ${Math.round(15 * uiScale)}px sans-serif`;
-            ctx.fillText(this.elColorbarTitle.textContent || '', cardX + Math.round(14 * uiScale), cardY + Math.round(50 * uiScale), cardW - Math.round(28 * uiScale));
-            const barH = Math.max(40, cardH - Math.round(84 * uiScale));
-            ctx.drawImage(this.elColorbarCanvas, cardX + Math.round(16 * uiScale), cardY + Math.round(64 * uiScale), Math.round(24 * uiScale), barH);
-            ctx.font = `${Math.round(14 * uiScale)}px monospace`;
-            ctx.fillText(this.elTickMax.textContent || '', cardX + Math.round(50 * uiScale), cardY + Math.round(76 * uiScale), tickMaxW);
-            ctx.fillText(this.elTickMid.textContent || '', cardX + Math.round(50 * uiScale), cardY + Math.round(64 * uiScale) + Math.round(barH / 2), tickMaxW);
-            ctx.fillText(this.elTickMin.textContent || '', cardX + Math.round(50 * uiScale), cardY + Math.round(64 * uiScale) + barH, tickMaxW);
-          }
-          finalDataUrl = canvas.toDataURL('image/png');
-        }
       }
 
       const base = (this.elFilename.textContent || 'fem-view').replace(/\.[^.]+$/, '');
@@ -4826,107 +4651,43 @@ class FemWebviewApp {
   private updateSmeshInfoTable(ts: FwbTimestepMeta | undefined): void {
     const host = document.getElementById('smesh-info-table');
     if (!host) return;
-    if (!ts) {
-      host.innerHTML = '';
-      return;
-    }
-    const totalNodes = getTotalMeshNodeCount(ts);
-    const rows: Array<[string, string]> = [['Nodes', totalNodes.toLocaleString()]];
-    if (totalNodes > ts.numPoints) {
-      rows.push(['Surface Nodes', ts.numPoints.toLocaleString()]);
-    }
-    rows.push(
-      ['Surface Faces', ts.numSurfaceCells.toLocaleString()],
-      ['Volume Elements', ts.numVolumeCells.toLocaleString()]
-    );
-    const b = this.polyData.getBounds();
-    if (Array.isArray(b) && b.length === 6 && b.every((v) => Number.isFinite(v)) && b[1] >= b[0]) {
-      rows.push([
-        'Box (Lx×Ly×Lz)',
-        `${formatNum(b[1] - b[0])} × ${formatNum(b[3] - b[2])} × ${formatNum(b[5] - b[4])}`,
-      ]);
-    }
-    const summary = ts.cellTypesSummary ?? {};
-    for (const [rawType, count] of Object.entries(summary)) {
-      if (!count) continue;
-      const cleanType = rawType.replace(/^VTK_/i, '');
-      rows.push([cleanType, Number(count).toLocaleString()]);
-    }
-    host.innerHTML = `<table>${rows
-      .map(([k, v]) => `<tr><td>${this.escapeHtml(k)}</td><td>${this.escapeHtml(v)}</td></tr>`)
-      .join('')}</table>`;
+    host.innerHTML = ts ? buildSmeshInfoTableHtml(ts, this.polyData.getBounds(), formatNum) : '';
   }
 
   private displayNodeId(nodeIdx0: number): number {
-    const arr = this.activeOriginalNodeIds;
-    if (arr && nodeIdx0 >= 0 && nodeIdx0 < arr.length && arr[nodeIdx0] > 0) {
-      return arr[nodeIdx0];
-    }
-    return nodeIdx0 + 1;
+    return displaySparseId(this.activeOriginalNodeIds, nodeIdx0);
   }
 
   private displayCellId(srcCellIdx0: number): number {
-    const arr = this.activeOriginalCellIds;
-    if (arr && srcCellIdx0 >= 0 && srcCellIdx0 < arr.length && arr[srcCellIdx0] > 0) {
-      return arr[srcCellIdx0];
-    }
-    return srcCellIdx0 + 1;
+    return displaySparseId(this.activeOriginalCellIds, srcCellIdx0);
   }
 
   private resolveNodeIndexByDisplayId(displayId: number): number {
     const stepCtx = this.getCurrentStepTs();
     if (!stepCtx) return -1;
-    const arr = this.activeOriginalNodeIds;
-    if (arr && arr.length === stepCtx.ts.numPoints) {
-      if (this.origNodeIdToIdx.size === 0) {
-        for (let i = 0; i < arr.length; i++) {
-          const id = arr[i];
-          if (id > 0 && !this.origNodeIdToIdx.has(id)) this.origNodeIdToIdx.set(id, i);
-        }
-      }
-      return this.origNodeIdToIdx.get(displayId) ?? -1;
-    }
-    return displayId >= 1 && displayId <= stepCtx.ts.numPoints ? displayId - 1 : -1;
+    return lookupNodeIndexByDisplayId(
+      this.activeOriginalNodeIds,
+      this.origNodeIdToIdx,
+      stepCtx.ts.numPoints,
+      displayId
+    );
   }
 
   private resolveCellIndexByDisplayId(displayId: number): number {
     const stepCtx = this.getCurrentStepTs();
     if (!stepCtx) return -1;
-    const arr = this.activeOriginalCellIds;
-    if (arr && arr.length === stepCtx.ts.numSurfaceCells) {
-      if (this.activeCellToSourceCell) {
-        for (let rc = 0; rc < this.activeCellToSourceCell.length; rc++) {
-          const sc = this.activeCellToSourceCell[rc];
-          if (arr[sc] === displayId) return sc;
-        }
-      }
-      if (this.origCellIdToSrcCell.size === 0) {
-        for (let i = 0; i < arr.length; i++) {
-          const id = arr[i];
-          if (id > 0 && !this.origCellIdToSrcCell.has(id)) this.origCellIdToSrcCell.set(id, i);
-        }
-      }
-      return this.origCellIdToSrcCell.get(displayId) ?? -1;
-    }
-    return displayId >= 1 && displayId <= stepCtx.ts.numSurfaceCells ? displayId - 1 : -1;
+    return lookupCellIndexByDisplayId(
+      this.activeOriginalCellIds,
+      this.activeCellToSourceCell,
+      this.origCellIdToSrcCell,
+      stepCtx.ts.numSurfaceCells,
+      displayId
+    );
   }
 
   private renderGotoBarHtml(mode: 'node' | 'element', currentId1Based?: number, hasFocus = false): string {
-    const label = mode === 'node' ? 'Node' : 'Elem';
-    const valAttr = currentId1Based && currentId1Based > 0 ? ` value="${currentId1Based}"` : '';
     const hasOrig = mode === 'node' ? Boolean(this.activeOriginalNodeIds) : Boolean(this.activeOriginalCellIds);
-    const placeholder = hasOrig ? 'Solver ID' : '1-based';
-    const focusBtn = hasFocus
-      ? `<button id="btn-focus-picked" class="fw-btn" style="padding:1px 6px;font-size:10px" title="Center camera on selected ${label}">Focus</button>`
-      : '';
-    return `
-      <div class="fw-goto-bar">
-        <span style="font-size:10px;opacity:0.8">${label} ID:</span>
-        <input id="inp-goto-id" class="fw-input" type="number" min="1" step="1" placeholder="${placeholder}"${valAttr} />
-        <button id="btn-goto-id" class="fw-btn" style="padding:1px 6px;font-size:10px">Go</button>
-        ${focusBtn}
-      </div>
-    `;
+    return buildGotoBarHtml(mode, currentId1Based, hasOrig, hasFocus);
   }
 
   private bindGotoBar(mode: 'node' | 'element', focusPos?: [number, number, number]): void {

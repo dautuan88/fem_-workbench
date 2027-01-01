@@ -25,6 +25,20 @@ import {
   validateCodeAsterExport,
 } from '../src/parsers/exportParser.js';
 import { decodeFwb1, decodeFwbAny, encodeFwb1 } from '../src/parsers/fwbCodec.js';
+import {
+  buildGotoBarHtml,
+  buildSmeshInfoTableHtml,
+  formatFieldComponentLabel,
+} from '../src/webview/colorbarUi.js';
+import { buildTechnicalReportExport } from '../src/webview/mediaExport.js';
+import {
+  computeGroupMasksForStep,
+  computeWarpedPointsArray,
+  displaySparseId,
+  getCellVertices,
+  resolveCellIndexByDisplayId,
+  resolveNodeIndexByDisplayId,
+} from '../src/webview/meshGeometryHelpers.js';
 import { parseAbaqusFilText, parseCalculixFrdText } from '../src/parsers/filFrdParser.js';
 import {
   normalizeCollapsedAbaqusCell,
@@ -3805,4 +3819,93 @@ test('v0.21.1 P0: ANSYS .rst never invokes dead-end Python bridge even with AWP_
     else process.env.AWP_ROOT252 = prev;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('v0.23.0 Webview modular helpers: meshGeometryHelpers, colorbarUi & mediaExport', async () => {
+  const polys = new Uint32Array([3, 0, 1, 2, 4, 2, 3, 4, 5]);
+  assert.deepEqual(getCellVertices(polys, 0), [0, 1, 2]);
+  assert.deepEqual(getCellVertices(polys, 1), [2, 3, 4, 5]);
+  assert.deepEqual(getCellVertices(polys, 99), []);
+
+  const origNodeIds = new Uint32Array([101, 202, 303]);
+  assert.equal(displaySparseId(origNodeIds, 1), 202);
+  assert.equal(displaySparseId(null, 1), 2);
+  const nCache = new Map<number, number>();
+  assert.equal(resolveNodeIndexByDisplayId(origNodeIds, nCache, 3, 303), 2);
+  assert.equal(resolveNodeIndexByDisplayId(origNodeIds, nCache, 3, 999), -1);
+
+  const origCellIds = new Uint32Array([10, 20]);
+  const cCache = new Map<number, number>();
+  assert.equal(resolveCellIndexByDisplayId(origCellIds, null, cCache, 2, 20), 1);
+
+  const warped = computeWarpedPointsArray(
+    new Float32Array([0, 0, 0, 1, 2, 3]),
+    new Float32Array([1, 0, -1, 0, 2, 0]),
+    2,
+    3,
+    10
+  );
+  assert.deepEqual(Array.from(warped), [10, 0, -10, 1, 22, 3]);
+
+  const masks = computeGroupMasksForStep({
+    selectedGroupKeys: new Set(['g1']),
+    groupMetaByKey: new Map([
+      ['g1', { name: 'Top', kind: 'element', surfaceCellIndices: [1], nodeIndices: [2, 3] }],
+    ]),
+    polys,
+    isVolumeSlice: false,
+    isolateNodeGroupCells: false,
+    getFieldData: () => null,
+  });
+  assert.deepEqual(Array.from(masks.allowedCells ?? []), [1]);
+
+  assert.equal(
+    formatFieldComponentLabel(
+      {
+        name: 'SIG',
+        association: 'point',
+        provenance: 'raw',
+        numComponents: 6,
+        numTuples: 2,
+        componentNames: ['SXX', 'SYY', 'SZZ', 'SXY', 'SYZ', 'SXZ'],
+        unit: 'MPa',
+        sourceName: 'SIG',
+        min: 0,
+        max: 100,
+        magnitudeMin: 0,
+        magnitudeMax: 100,
+        buffer: { byteOffset: 0, byteLength: 0, dtype: 'float32' },
+      },
+      '__von_mises__'
+    ),
+    ' (VM)'
+  );
+  assert.ok(buildGotoBarHtml('node', 42, true, true).includes('value="42"'));
+
+  const enc = encodeFwb1({
+    sourcePath: '/tmp/test_beam.vtu',
+    format: 'vtu',
+    solverHint: 'fenicsx',
+    warnings: [],
+    timesteps: [
+      {
+        index: 0,
+        timeValue: 0,
+        label: 't=0',
+        points: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+        polys: new Uint32Array([3, 0, 1, 2]),
+        lines: new Uint32Array(0),
+        numSurfaceCells: 1,
+        numVolumeCells: 0,
+        cellTypesSummary: { VTK_TRIANGLE: 1 },
+        fields: [],
+      },
+    ],
+  });
+  const dec = await decodeFwbAny(enc);
+  const tbl = buildSmeshInfoTableHtml(dec.header.timesteps[0], [0, 1, 0, 1, 0, 0], (v) => v.toFixed(1));
+  assert.ok(tbl.includes('TRIANGLE') && tbl.includes('1.0 × 1.0 × 0.0'));
+  const rep = buildTechnicalReportExport(dec, dec.header.timesteps[0], 'test_beam.vtu');
+  assert.equal(rep.suggestedName, 'test_beam_technical_report.csv');
+  assert.ok(rep.csvContent.includes('test_beam.vtu'));
 });

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.23.0] - 2027-01-01
+
+### Refactored (Package 3 P1 — Modular Webview Decomposition)
+- **Decomposed `src/webview/index.ts` Monolith**: Extracted pure, testable domain modules:
+  - `src/webview/meshGeometryHelpers.ts`: sparse solver ID lookup, cell vertex extraction, warped coordinate computation, and multi-group selection masking.
+  - `src/webview/mediaExport.ts`: high-DPI report/transparent screenshot canvas compositing and technical report CSV builder.
+  - `src/webview/colorbarUi.ts`: colorbar label/canvas rendering, SMESH mesh info table HTML, and Node/Element Go-To bar HTML.
+
 ## [0.22.0] - 2027-01-01
 
 ### Refactored & Optimized (Package 2 P1 — Shared Studio/Monitor Foundations & ODB Performance)
