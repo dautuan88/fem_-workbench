@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.1] - 2027-01-01
+
+### Added (Marketplace Live Demo Video & Screenshots for Code_Aster & FEniCSx)
+- **Marketplace Live Execution Demo GIF (`media/code_aster_fenicsx_live_demo.gif`)**: Added a 4-scene real VS Code animated demo showcasing live **Code_Aster Docker** execution (auto-revealed Terminal + Live Solver Status Bar spinner + auto-opened `resultats.rmed`) and live **FEniCSx (DOLFINx)** execution (depth-2 subdirectory auto-opened `post_results/sub_run/fenicsx_sub.pvd` + SMESH `#N`/`#E` Numbering Overlay & Zero-Python Mesh Quality / Controls).
+- **High-Resolution Screenshots (`media/screenshots/code_aster_live_rmed.png`, `media/screenshots/fenicsx_live_auto_open.png`)**: Added to `README.md` and wired into `FEM_VERIFY_PUBLIC_MEDIA=1` Marketplace HTTP 200 verification (15 public media URLs total).
+
 ## [0.13.0] - 2027-01-01
 
 ### Added & Improved (Live Solver Terminal UX, Status Bar Job Monitor & Recursive Auto-Open FEA Results)

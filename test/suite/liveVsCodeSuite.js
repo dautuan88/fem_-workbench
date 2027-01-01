@@ -533,6 +533,9 @@ exports.run = async () => {
       'https://github.com/dautuan88/fem_-workbench/raw/main/media/gmsh_zset_salome_demo.gif',
       'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/gmsh_script_run.png',
       'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/zset_ut_results.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/code_aster_fenicsx_live_demo.gif',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/code_aster_live_rmed.png',
+      'https://github.com/dautuan88/fem_-workbench/raw/main/media/screenshots/fenicsx_live_auto_open.png',
     ];
     for (const u of urls) {
       const resp = await fetch(u, { method: 'HEAD', redirect: 'follow' });
@@ -2439,19 +2442,26 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
   // Helper: wait for an auto-opened FEM 3D Viewer iframe displaying `expectedFile` (without manual vscode.openWith!)
   const waitForAutoOpenedViewer = async (prevIds, expectedFile, timeoutMs = 45000) => {
     const deadline = Date.now() + timeoutMs;
+    const nonViewerIds = new Set();
     while (Date.now() < deadline) {
       const list = await httpGetJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
       const candidates = list.filter(
-        (t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench') && !prevIds.has(t.id)
+        (t) =>
+          t.type === 'iframe' &&
+          t.url.includes('dautuan88.fem-workbench') &&
+          !prevIds.has(t.id) &&
+          !nonViewerIds.has(t.id)
       );
       for (const cand of candidates) {
         let cdp;
         try {
           cdp = await createCdpClient(cand.webSocketDebuggerUrl, 'active-frame');
           const snap = await cdp.evalJs(
-            `({ fn: document.getElementById('lbl-filename')?.textContent || '', stats: document.getElementById('lbl-stats')?.textContent || '', fields: Array.from(document.getElementById('sel-field')?.options || []).map((o) => o.value) })`
+            `({ hasViewer: Boolean(document.getElementById('lbl-filename')), isConv: (document.body?.textContent || '').includes('Newton Convergence'), fn: document.getElementById('lbl-filename')?.textContent || '', stats: document.getElementById('lbl-stats')?.textContent || '', fields: Array.from(document.getElementById('sel-field')?.options || []).map((o) => o.value) })`
           );
-          if (snap.fn.includes(expectedFile) && snap.stats.includes('pts')) {
+          if (snap.isConv && !snap.hasViewer) {
+            nonViewerIds.add(cand.id);
+          } else if (snap.fn.includes(expectedFile) && snap.stats.includes('pts')) {
             return { cdp, snap };
           }
           cdp.ws.close();
@@ -2474,7 +2484,11 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
     const rmedOut = path.join(WS_DIR, 'resultats.rmed');
     if (fs.existsSync(rmedOut)) fs.unlinkSync(rmedOut);
     const prevAsterIds = await listIframeIds();
+    const expDoc = await vscode.workspace.openTextDocument(exportUri);
+    await vscode.window.showTextDocument(expDoc, { viewColumn: vscode.ViewColumn.One, preview: false });
     await vscode.commands.executeCommand('femWorkbench.runCodeAster', exportUri);
+    await new Promise((r) => setTimeout(r, 1400));
+    await captureDemoShot(wbCdp, '10_aster_running_terminal.png');
     const asterOk = await waitUntil(() => {
       const m = path.join(WS_DIR, 'code_aster_demo.mess');
       return fs.existsSync(m) && fs.readFileSync(m, 'utf8').includes('DIAGNOSTIC JOB : OK');
@@ -2486,6 +2500,17 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       asterRmedSnap.fields.some((f) => /DEPL|SIEQ|SIGM/i.test(f)),
       `Expected auto-opened Code_Aster resultats.rmed to expose DEPL/SIEQ/SIGM fields, got: ${JSON.stringify(asterRmedSnap)}`
     );
+    await asterRmedCdp.evalJs(`(() => {
+      const sel = document.getElementById('sel-field');
+      if (sel) {
+        const sieq = Array.from(sel.options).find((o) => /SIEQ_NOEU|DEPL/i.test(o.value));
+        if (sieq) { sel.value = sieq.value; sel.dispatchEvent(new Event('change')); }
+      }
+      const def = document.getElementById('chk-deform');
+      if (def && !def.checked) def.click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 450));
+    await captureDemoShot(wbCdp, '11_aster_auto_opened_rmed.png');
     asterRmedCdp.ws.close();
     await vscode.commands.executeCommand('femWorkbench.openMessConvergence', vscode.Uri.file(path.join(WS_DIR, 'code_aster_demo.mess')));
     const messWebviewOk = await waitUntil(async () => {
@@ -2493,6 +2518,7 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       return list.some((t) => t.type === 'iframe' && t.url.includes('dautuan88.fem-workbench'));
     }, 8000);
     assert.equal(messWebviewOk, true, 'Expected openMessConvergence to display Convergence Monitor webview');
+    await captureDemoShot(wbCdp, '12_aster_convergence_monitor.png');
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     summary.stages.liveCodeAster = { ok: asterOk, autoOpenedRmed: asterRmedSnap.fn, stats: asterRmedSnap.stats, fields: asterRmedSnap.fields };
     recordStep('Live Code_Aster Docker -> Auto-Open resultats.rmed in 3D Viewer', `${asterRmedSnap.stats} (${asterRmedSnap.fields.join(', ')})`);
@@ -2533,12 +2559,26 @@ convert_to_vtu(${JSON.stringify(path.join(WS_DIR, 'abaqus_bracket.inp'))}, ${JSO
       'utf8'
     );
     const prevFxAutoIds = await listIframeIds();
+    const fxSubDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(fxSubScriptPath));
+    await vscode.window.showTextDocument(fxSubDoc, { viewColumn: vscode.ViewColumn.One, preview: false });
     await vscode.commands.executeCommand('femWorkbench.runFenicsx', vscode.Uri.file(fxSubScriptPath));
+    await new Promise((r) => setTimeout(r, 1200));
+    await captureDemoShot(wbCdp, '13_fenicsx_script_running.png');
     const { cdp: fxAutoCdp, snap: fxAutoSnap } = await waitForAutoOpenedViewer(prevFxAutoIds, 'fenicsx_sub.pvd', 40000);
     assert.ok(
       fxAutoSnap.stats.includes('27 pts') && fxAutoSnap.fields.includes('Temperature'),
       `Expected FEniCSx depth-2 auto-opened fenicsx_sub.pvd with 27 pts & Temperature, got: ${JSON.stringify(fxAutoSnap)}`
     );
+    await new Promise((r) => setTimeout(r, 400));
+    await captureDemoShot(wbCdp, '14_fenicsx_auto_opened_pvd.png');
+    await fxAutoCdp.evalJs(`(() => {
+      document.getElementById('btn-num-nodes')?.click();
+      document.getElementById('btn-num-elems')?.click();
+      const qa = document.getElementById('acc-smesh-quality');
+      if (qa) { qa.open = true; qa.dispatchEvent(new Event('toggle')); }
+    })()`);
+    await new Promise((r) => setTimeout(r, 350));
+    await captureDemoShot(wbCdp, '15_fenicsx_smesh_quality.png');
     fxAutoCdp.ws.close();
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     await waitUntil(async () => vscode.tasks.taskExecutions.length === 0, 5000);

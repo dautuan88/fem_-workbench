@@ -18,6 +18,14 @@
 
 *(Interactive preview covering 3D VTU warp, Von Mises / Principal Stresses / Triaxiality, 6-Tensor ASME VIII Div.2 Stress Linearization, Physical Group Surface Integrals, Smooth Order-2, 4x Ultra-HD PNG & WebM Video export, Multi-Case Summary CSV, Gmsh 3D Studio CAD inspection & refinement, Code_Aster `.export` Form + `.comm` validation, and Abaqus `.inp`/`.dat`/`.fil` checks directly inside VS Code.)*
 
+### Video Demo: Live FEA Solver Execution & Auto-Open 3D Results — Code_Aster & FEniCSx
+
+![Code_Aster & FEniCSx Live Solver Execution and Auto-Open 3D Results](media/code_aster_fenicsx_live_demo.gif)
+
+- **Code_Aster Live Execution (`.export` → Live Terminal + Status Bar + Auto-Opened `.rmed`)**: Clicking Run immediately reveals the live Task Terminal with real-time `run_aster` logs, displays a **Live Solver Status Bar** spinner (`Show Live Terminal` / `Stop Job`), live-polls the `.mess` **Convergence Monitor**, and automatically opens the generated `resultats.rmed` (`DEPL`, `SIEF_ELGA`, `SIEQ_NOEU`, `SIGM_ELNO`) side-by-side in the 3D Viewer once `DIAGNOSTIC JOB : OK` finishes.
+- **FEniCSx / DOLFINx Live Execution (`.py` → Depth-2 Auto-Opened `.pvd`/`.xdmf` + SMESH `#N`/`#E` & Quality)**: Runs Serial, MPI, or Docker (`dolfinx/dolfinx:stable`) scripts with live terminal logs and automatically discovers & opens newly generated results even inside nested subdirectories (e.g. `post_results/sub_run/fenicsx_sub.pvd`), ready for immediate SMESH `#N`/`#E` ID overlay and Zero-Python **Mesh Quality / Controls**.
+- **Commercial Solvers (`Abaqus`, `ANSYS`, `Z-set`)**: Zero-Python result & mesh visualization (`.inp`/`.dat`/`.fil`/`.cdb`/`.geof`/`.ut`/`.odb` bridge) and runner configurators are included; live commercial solver execution demos will be added once verified on licensed workstations.
+
 ### Video Demo: Smart Mesh & Solver Workflows — Gmsh Python, Salome-Meca & Z-set (ZéBuLoN)
 
 ![Gmsh Python Script to 3D Mesh, Salome-Meca & Z-set Live Demo](media/gmsh_zset_salome_demo.gif)
@@ -48,6 +56,8 @@ Instead of switching constantly between VS Code, SSH terminals, Gmsh, and ParaVi
 | ![Code_Aster Workbench](media/screenshots/code_aster_workbench.png) | ![Abaqus Precheck](media/screenshots/abaqus_precheck.png) |
 | **Gmsh Python Script (`import gmsh`) → Auto-Opened 3D Mesh Beside Editor** | **Z-set (ZéBuLoN) `.ut` Multi-Timestep Stress (`SIG σ1`, Zero-Python)** |
 | ![Gmsh Python Script to 3D Mesh](media/screenshots/gmsh_script_run.png) | ![Z-set Multi-Timestep Results](media/screenshots/zset_ut_results.png) |
+| **Live Code_Aster Docker (`DIAGNOSTIC JOB : OK`) → Auto-Opened `resultats.rmed`** | **Live FEniCSx (`post_results/sub_run/fenicsx_sub.pvd`) + SMESH `#N`/`#E` & Quality** |
+| ![Code_Aster Live Auto-Opened RMED](media/screenshots/code_aster_live_rmed.png) | ![FEniCSx Live Auto-Opened PVD & SMESH](media/screenshots/fenicsx_live_auto_open.png) |
 
 **Synchronized Split Compare (A/B + Diff B−A) & Top-25 Extremes SpreadSheet View:**
 
