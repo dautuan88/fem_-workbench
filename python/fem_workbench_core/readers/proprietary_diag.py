@@ -94,7 +94,10 @@ def inspect_proprietary_result(path: str | Path) -> dict[str, Any]:
             )
         except ModuleNotFoundError:
             dpf_installed = False
-        lic_env = os.environ.get("ANSYSLMD_LICENSE_FILE") or os.environ.get("AWP_ROOT241") or ""
+        lic_env = (
+            os.environ.get("ANSYSLMD_LICENSE_FILE")
+            or next((v for k, v in os.environ.items() if k.upper().startswith("AWP_ROOT") and k[8:].isdigit() and v), "")
+        )
         return {
             "path": str(p),
             "format": ext.lstrip("."),

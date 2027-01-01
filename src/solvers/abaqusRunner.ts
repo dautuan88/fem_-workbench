@@ -177,6 +177,31 @@ export class AbaqusRunner implements vscode.Disposable {
     }
 
     const jobName = effectiveManifest.job.trim() || path.basename(exportUri.fsPath, path.extname(exportUri.fsPath));
+    const lckPath = path.join(cwd, `${jobName}.lck`);
+    try {
+      await fs.access(lckPath);
+      const lckChoice = await vscode.window.showWarningMessage(
+        `Abaqus lock file '${jobName}.lck' already exists in this folder — Abaqus will abort unless it is removed (ensure no other job '${jobName}' is still running).`,
+        'Delete .lck & Run',
+        'Run Anyway',
+        'Cancel'
+      );
+      if (lckChoice === 'Delete .lck & Run') {
+        try {
+          await fs.unlink(lckPath);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          void vscode.window.showErrorMessage(
+            `Cannot delete lock file '${jobName}.lck' (another Abaqus process may still hold it): ${msg}`
+          );
+          return;
+        }
+      } else if (lckChoice !== 'Run Anyway') {
+        return;
+      }
+    } catch {
+      // No stale .lck file — normal path
+    }
     const staPath = path.join(cwd, `${jobName}.sta`);
     const msgPath = path.join(cwd, `${jobName}.msg`);
     const datPath = path.join(cwd, `${jobName}.dat`);

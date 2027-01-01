@@ -199,6 +199,80 @@ def main():
             "types": np.asarray(cell_types, dtype=np.int32),
         }
 
+        def _sec_tag(sp_obj):
+            if sp_obj is None:
+                return ""
+            desc = str(getattr(sp_obj, "description", "") or "").strip()
+            if not desc:
+                return ""
+            up = desc.upper()
+            if "SPOS" in up or "TOP" in up or "FRACTION = 1.0" in up or "FRACTION=1.0" in up:
+                return "SPOS"
+            if "SNEG" in up or "BOT" in up or "FRACTION = -1.0" in up or "FRACTION=-1.0" in up:
+                return "SNEG"
+            if "MID" in up or "FRACTION = 0.0" in up or "FRACTION=0.0" in up:
+                return "MID"
+            safe = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in desc)[:20].strip("_")
+            return safe or "SP"
+
+        def _emit_element_buckets(fo_name, cnames, ncomp, buckets, f_meta):
+            if not buckets:
+                return
+            if len(buckets) > 1:
+                env_arr = None
+                env_mag = None
+                for tag in sorted(buckets.keys()):
+                    arr, counts = buckets[tag]
+                    nz = counts > 0
+                    if np.any(nz):
+                        if ncomp > 1:
+                            arr[nz] /= counts[nz].astype(np.float32)[:, None]
+                        else:
+                            arr[nz] /= counts[nz].astype(np.float32)
+                    fname = "%s [%s]" % (str(fo_name), tag) if tag else str(fo_name)
+                    akey = "f_%d_%s_%s" % (len(steps_meta), str(fo_name), tag or "base")
+                    save_dict[akey] = arr
+                    f_meta["fields"].append({
+                        "name": fname,
+                        "key": akey,
+                        "association": "cell",
+                        "componentNames": cnames,
+                    })
+                    mag = np.linalg.norm(arr, axis=1) if ncomp > 1 else np.abs(arr)
+                    if env_arr is None:
+                        env_arr = arr.copy()
+                        env_mag = mag
+                    else:
+                        mask = mag > env_mag
+                        env_arr[mask] = arr[mask]
+                        env_mag[mask] = mag[mask]
+                if env_arr is not None:
+                    ekey = "f_%d_%s_ENV_MAX" % (len(steps_meta), str(fo_name))
+                    save_dict[ekey] = env_arr
+                    f_meta["fields"].append({
+                        "name": "%s [ENV_MAX]" % str(fo_name),
+                        "key": ekey,
+                        "association": "cell",
+                        "componentNames": cnames,
+                    })
+            else:
+                tag = next(iter(buckets.keys()))
+                arr, counts = buckets[tag]
+                nz = counts > 0
+                if np.any(nz):
+                    if ncomp > 1:
+                        arr[nz] /= counts[nz].astype(np.float32)[:, None]
+                    else:
+                        arr[nz] /= counts[nz].astype(np.float32)
+                akey = "f_%d_%s" % (len(steps_meta), str(fo_name))
+                save_dict[akey] = arr
+                f_meta["fields"].append({
+                    "name": str(fo_name),
+                    "key": akey,
+                    "association": "cell",
+                    "componentNames": cnames,
+                })
+
         steps_meta = []
         for s_name, step in odb.steps.items():
             for f_idx, frame in enumerate(step.frames):
@@ -208,11 +282,76 @@ def main():
                     "fields": [],
                 }
                 for fo_name, fo in frame.fieldOutputs.items():
+                    cnames = [str(c) for c in (getattr(fo, "componentLabels", None) or [])]
+                    blocks = getattr(fo, "bulkDataBlocks", None)
+                    if blocks:
+                        sample_blk = None
+                        for b in blocks:
+                            bd = getattr(b, "data", None)
+                            if bd is not None and len(bd) > 0:
+                                sample_blk = b
+                                break
+                        if sample_blk is None:
+                            continue
+                        bd0 = np.asarray(sample_blk.data, dtype=np.float32)
+                        ncomp = int(bd0.shape[1]) if bd0.ndim == 2 else 1
+                        pos_str = str(getattr(sample_blk, "position", "")).strip().upper()
+                        if pos_str == "NODAL" or pos_str.endswith(".NODAL"):
+                            arr = np.zeros((n_pts, ncomp) if ncomp > 1 else (n_pts,), dtype=np.float32)
+                            for b in blocks:
+                                bd = np.asarray(getattr(b, "data", []), dtype=np.float32)
+                                if bd.size == 0:
+                                    continue
+                                inst_obj = getattr(b, "instance", None)
+                                iu = str(inst_obj.name if inst_obj is not None else "").upper()
+                                labels = getattr(b, "nodeLabels", None)
+                                if labels is None:
+                                    continue
+                                gidx = np.fromiter((node_map.get((iu, int(lb)), -1) for lb in labels), dtype=np.int64, count=len(labels))
+                                valid = gidx >= 0
+                                if np.any(valid):
+                                    vals_b = bd[valid] if ncomp > 1 else bd[valid].reshape(-1)
+                                    arr[gidx[valid]] = vals_b
+                            akey = "f_%d_%s" % (len(steps_meta), str(fo_name))
+                            save_dict[akey] = arr
+                            f_meta["fields"].append({
+                                "name": str(fo_name),
+                                "key": akey,
+                                "association": "point",
+                                "componentNames": cnames,
+                            })
+                        else:
+                            buckets = {}
+                            for b in blocks:
+                                bd = np.asarray(getattr(b, "data", []), dtype=np.float32)
+                                if bd.size == 0:
+                                    continue
+                                inst_obj = getattr(b, "instance", None)
+                                iu = str(inst_obj.name if inst_obj is not None else "").upper()
+                                labels = getattr(b, "elementLabels", None)
+                                if labels is None:
+                                    continue
+                                tag = _sec_tag(getattr(b, "sectionPoint", None))
+                                if tag not in buckets:
+                                    buckets[tag] = (
+                                        np.zeros((n_cells, ncomp) if ncomp > 1 else (n_cells,), dtype=np.float32),
+                                        np.zeros((n_cells,), dtype=np.int32),
+                                    )
+                                arr_t, cnt_t = buckets[tag]
+                                cidx = np.fromiter((elem_map.get((iu, int(lb)), -1) for lb in labels), dtype=np.int64, count=len(labels))
+                                valid = cidx >= 0
+                                if np.any(valid):
+                                    vc = cidx[valid]
+                                    vals_b = bd[valid] if ncomp > 1 else bd[valid].reshape(-1)
+                                    np.add.at(arr_t, vc, vals_b)
+                                    np.add.at(cnt_t, vc, 1)
+                            _emit_element_buckets(fo_name, cnames, ncomp, buckets, f_meta)
+                        continue
+
                     vals = fo.values
                     if not vals:
                         continue
                     sample = vals[0]
-                    cnames = [str(c) for c in (getattr(fo, "componentLabels", None) or [])]
                     v_data = getattr(sample, "data", None)
                     ncomp = len(v_data) if hasattr(v_data, "__len__") else 1
                     pos_str = str(getattr(sample, "position", "")).strip().upper()
@@ -224,31 +363,31 @@ def main():
                             g = node_map.get((iu, int(v.nodeLabel)))
                             if g is not None:
                                 arr[g] = v.data
-                        assoc = "point"
+                        akey = "f_%d_%s" % (len(steps_meta), str(fo_name))
+                        save_dict[akey] = arr
+                        f_meta["fields"].append({
+                            "name": str(fo_name),
+                            "key": akey,
+                            "association": "point",
+                            "componentNames": cnames,
+                        })
                     else:
-                        arr = np.zeros((n_cells, ncomp) if ncomp > 1 else (n_cells,), dtype=np.float32)
-                        counts = np.zeros((n_cells,), dtype=np.int32)
+                        buckets = {}
                         for v in vals:
                             inst_obj = getattr(v, "instance", None)
                             iu = str(inst_obj.name if inst_obj is not None else "").upper()
                             c = elem_map.get((iu, int(v.elementLabel)))
                             if c is not None:
-                                arr[c] += v.data
-                                counts[c] += 1
-                        nz = counts > 0
-                        if ncomp > 1:
-                            arr[nz] /= counts[nz].astype(np.float32)[:, None]
-                        else:
-                            arr[nz] /= counts[nz].astype(np.float32)
-                        assoc = "cell"
-                    akey = "f_%d_%s" % (len(steps_meta), str(fo_name))
-                    save_dict[akey] = arr
-                    f_meta["fields"].append({
-                        "name": str(fo_name),
-                        "key": akey,
-                        "association": assoc,
-                        "componentNames": cnames,
-                    })
+                                tag = _sec_tag(getattr(v, "sectionPoint", None))
+                                if tag not in buckets:
+                                    buckets[tag] = (
+                                        np.zeros((n_cells, ncomp) if ncomp > 1 else (n_cells,), dtype=np.float32),
+                                        np.zeros((n_cells,), dtype=np.int32),
+                                    )
+                                arr_t, cnt_t = buckets[tag]
+                                arr_t[c] += v.data
+                                cnt_t[c] += 1
+                        _emit_element_buckets(fo_name, cnames, ncomp, buckets, f_meta)
                 steps_meta.append(f_meta)
 
         meta = {
@@ -258,7 +397,7 @@ def main():
             "steps": steps_meta,
         }
         save_dict["__meta_json__"] = np.asarray([json.dumps(meta)])
-        np.savez(out_npz, **save_dict)
+        np.savez_compressed(out_npz, **save_dict)
     finally:
         odb.close()
 
@@ -403,7 +542,10 @@ def read_abaqus_odb(path: str | Path, include_volume: bool = True) -> FemDataset
         script_path.write_text(_ODB_EXTRACT_SCRIPT, encoding="utf-8")
 
         if abaqus_exe:
-            cmd = [abaqus_exe, "python", str(script_path), str(p), str(npz_path)]
+            if os.name == "nt" and abaqus_exe.lower().endswith((".bat", ".cmd")):
+                cmd = ["cmd.exe", "/d", "/c", "call", abaqus_exe, "python", str(script_path), str(p), str(npz_path)]
+            else:
+                cmd = [abaqus_exe, "python", str(script_path), str(p), str(npz_path)]
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
             if proc.returncode != 0 or not npz_path.exists():
                 detail = (proc.stderr or proc.stdout or "").strip()

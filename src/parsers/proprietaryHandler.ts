@@ -125,8 +125,11 @@ export async function buildProprietaryOfflineError(
     };
   }
 
-  // ANSYS .rst / .rth / .rmg / .rfl: only invoke Python if ANSYS license env is visibly configured
-  const hasAnsysEnv = Boolean(process.env.ANSYSLMD_LICENSE_FILE || process.env.AWP_ROOT241);
+  // ANSYS .rst / .rth / .rmg / .rfl: only invoke Python if ANSYS license or any AWP_ROOTxxx env is configured
+  const hasAnsysEnv = Boolean(
+    process.env.ANSYSLMD_LICENSE_FILE ||
+      Object.keys(process.env).some((k) => /^AWP_ROOT\d{3,}$/i.test(k) && Boolean(process.env[k]?.trim()))
+  );
   if (hasAnsysEnv) {
     return { canInvokePythonBridge: true, companions, errorMessage: '' };
   }

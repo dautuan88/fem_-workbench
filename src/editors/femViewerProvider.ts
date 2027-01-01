@@ -57,6 +57,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       runRemesh?: () => Promise<void>;
       reload?: () => Promise<void>;
       lazyPvdSteps?: LazyPvdStepSpec[];
+      lazyWorkerPath?: string;
       lazyPvdStepCache?: Map<number, Uint8Array>;
       groups?: Array<{ name: string; kind?: string; count?: number }>;
     }
@@ -215,6 +216,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       runRemesh: undefined as (() => Promise<void>) | undefined,
       reload: undefined as (() => Promise<void>) | undefined,
       lazyPvdSteps: undefined as LazyPvdStepSpec[] | undefined,
+      lazyWorkerPath: undefined as string | undefined,
       lazyPvdStepCache: undefined as Map<number, Uint8Array> | undefined,
       groups: [] as Array<{ name: string; kind?: string; count?: number }>,
     };
@@ -712,7 +714,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     const fileName = path.basename(compareUri.fsPath);
     try {
       await this.postMsg(panel, { type: 'status', message: `Loading compare file ${fileName}...`, cancellable: true });
-      const payloadBytes = await this.buildFwbPayload(compareUri, panel, token);
+      const payloadBytes = await this.buildFwbPayload(compareUri, panel, token, true);
       await this.streamPayloadBytes(panel, payloadBytes, fileName, 'compare', token);
       await this.postMsg(panel, { type: 'status', message: '__hide__' });
     } catch (err: unknown) {
@@ -805,6 +807,19 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     return best;
   }
 
+  private static readonly MAX_LAZY_STEP_CACHE = 8;
+
+  private putLazyStepCache(cache: Map<number, Uint8Array> | undefined, stepIdx: number, bytes: Uint8Array): void {
+    if (!cache) return;
+    if (cache.has(stepIdx)) cache.delete(stepIdx);
+    cache.set(stepIdx, bytes);
+    while (cache.size > FemViewerProvider.MAX_LAZY_STEP_CACHE) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+
   private async streamLazyPvdTimestep(
     pvdUri: vscode.Uri,
     panel: vscode.WebviewPanel,
@@ -812,11 +827,16 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
     token?: vscode.CancellationToken
   ): Promise<void> {
     const state = FemViewerProvider.allPanels.get(panel);
-    const stepSpec = state?.lazyPvdSteps?.[stepIdx];
-    if (!state || !stepSpec) return;
+    if (!state) return;
+    const stepSpec = state.lazyPvdSteps?.[stepIdx];
+    const workerPath = state.lazyWorkerPath;
+    if (!stepSpec && !workerPath) return;
 
     let cached = state.lazyPvdStepCache?.get(stepIdx);
-    if (!cached) {
+    if (cached) {
+      // Refresh LRU recency on hit
+      this.putLazyStepCache(state.lazyPvdStepCache, stepIdx, cached);
+    } else if (stepSpec) {
       const warnings: string[] = [];
       const loaded = await this.loadSinglePvdGroup(
         pvdUri,
@@ -839,9 +859,23 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         warnings,
         timesteps: [loaded],
       });
-      state.lazyPvdStepCache?.set(stepIdx, cached);
+      this.putLazyStepCache(state.lazyPvdStepCache, stepIdx, cached);
+    } else if (workerPath) {
+      try {
+        const res = await this.pythonBridge.loadFwbStepPayload(workerPath, stepIdx, token);
+        cached = res.bytes;
+        this.putLazyStepCache(state.lazyPvdStepCache, stepIdx, cached);
+      } catch (err: unknown) {
+        if (token?.isCancellationRequested) return;
+        await this.postMsg(panel, {
+          type: 'error',
+          message: `Failed to load timestep ${stepIdx} from ${path.basename(workerPath)}: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        return;
+      }
     }
 
+    if (!cached) return;
     await this.streamPayloadBytes(
       panel,
       cached,
@@ -1106,9 +1140,18 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
   private async buildFwbPayload(
     uri: vscode.Uri,
     panel: vscode.WebviewPanel | undefined,
-    token?: vscode.CancellationToken
+    token?: vscode.CancellationToken,
+    isCompare = false
   ): Promise<Uint8Array> {
     const ext = path.extname(uri.fsPath).toLowerCase();
+    if (!isCompare && panel) {
+      const ps = FemViewerProvider.allPanels.get(panel);
+      if (ps) {
+        ps.lazyPvdSteps = undefined;
+        ps.lazyWorkerPath = undefined;
+        ps.lazyPvdStepCache = undefined;
+      }
+    }
     const cfg = vscode.workspace.getConfiguration('femWorkbench');
     const backendMode = cfg.get<'auto' | 'typescript-only' | 'python-preferred'>('backendMode', 'auto');
     const maxDirectMB = cfg.get<number>('maxDirectFileSizeMB', 64);
@@ -1183,7 +1226,12 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
             : `Running local Abaqus/vendor bridge for ${path.basename(uri.fsPath)}...`,
           cancellable: true,
         });
-        const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token);
+        const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token, { lazySteps: Boolean(panel && !isCompare) });
+        const ps = panel && !isCompare ? FemViewerProvider.allPanels.get(panel) : undefined;
+        if (ps && res.deferredSteps) {
+          ps.lazyWorkerPath = uri.fsPath;
+          ps.lazyPvdStepCache = new Map();
+        }
         return res.bytes;
       }
 
@@ -1466,7 +1514,12 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
         cancellable: true,
       });
       try {
-        const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token);
+        const res = await this.pythonBridge.loadFwbPayload(uri.fsPath, token, { lazySteps: Boolean(panel && !isCompare) });
+        const ps = panel && !isCompare ? FemViewerProvider.allPanels.get(panel) : undefined;
+        if (ps && res.deferredSteps) {
+          ps.lazyWorkerPath = uri.fsPath;
+          ps.lazyPvdStepCache = new Map();
+        }
         return res.bytes;
       } catch (err: unknown) {
         if (token?.isCancellationRequested) throw err;
@@ -1506,6 +1559,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       const panelState = panel ? FemViewerProvider.allPanels.get(panel) : undefined;
       if (panelState) {
         panelState.lazyPvdSteps = undefined;
+        panelState.lazyWorkerPath = undefined;
         panelState.lazyPvdStepCache = undefined;
       }
 
@@ -1536,7 +1590,7 @@ export class FemViewerProvider implements vscode.CustomReadonlyEditorProvider {
       }
 
       // Stream step 0 immediately and lazily fetch steps 1..N-1 on demand when >2 timesteps exist
-      if (groupedSteps.length > 2) {
+      if (groupedSteps.length > 2 && !isCompare) {
         const warnings: string[] = [];
         const pvdGroupsBox: FwbGroupMeta[][] = [];
         const step0 = await this.loadSinglePvdGroup(

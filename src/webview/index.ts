@@ -5666,7 +5666,13 @@ class FemWebviewApp {
       } else if (entry.kind === 'timestep') {
         const sIdx = entry.timestepIndex ?? 0;
         this.pendingTimesteps.delete(sIdx);
+        if (this.lazyStepPayloads.has(sIdx)) this.lazyStepPayloads.delete(sIdx);
         this.lazyStepPayloads.set(sIdx, decoded);
+        while (this.lazyStepPayloads.size > 8) {
+          const oldest = this.lazyStepPayloads.keys().next().value;
+          if (oldest === undefined || oldest === this.activeStep) break;
+          this.lazyStepPayloads.delete(oldest);
+        }
         if (this.activeStep === sIdx) {
           this.applyActiveStep(false);
         } else if (this.plotLineEnabled && this.plotAxis === 'overTime') {

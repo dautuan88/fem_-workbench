@@ -2,7 +2,7 @@
   "name": "fem-workbench",
   "displayName": "FEM Workbench",
   "description": "Multi-solver FEM Workbench & Zero-Python 3D VTK/VTU/MED/RMED/XDMF/Z-set (.geof/.ut)/Abaqus/ANSYS Viewer for Code_Aster, Salome, FEniCSx, Gmsh & Z-set (Docker, Podman, Native).",
-  "version": "0.17.2",
+  "version": "0.18.0",
   "publisher": "dautuan88",
   "author": {
     "name": "FEM Workbench Contributors"
@@ -132,12 +132,6 @@
           },
           {
             "filenamePattern": "*.odb"
-          },
-          {
-            "filenamePattern": "*.rst"
-          },
-          {
-            "filenamePattern": "*.rth"
           }
         ],
         "priority": "default"

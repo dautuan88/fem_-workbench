@@ -56,15 +56,36 @@ export function isCustomCommandTemplate(spec: string): boolean {
   return /\{(?:file|stem|dir|wslDir|ranks)\}/.test(spec);
 }
 
+function isInsideQuotes(template: string, offset: number): boolean {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < offset; i++) {
+    const ch = template[i];
+    if (ch === '\\' && inDouble) {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+  }
+  return inSingle || inDouble;
+}
+
+function quoteTemplateValueIfNeeded(value: string, template: string, matchOffset: number): string {
+  if (!/\s/.test(value)) return value;
+  if (isInsideQuotes(template, matchOffset)) return value;
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
 export function expandCommandTemplate(template: string, ctx: CommandTemplateContext): string {
   const wslDir = toWslPath(ctx.dir);
   const ranksStr = String(ctx.ranks ?? 1);
-  return template
-    .replace(/\{file\}/g, () => ctx.file)
-    .replace(/\{stem\}/g, () => ctx.stem)
-    .replace(/\{dir\}/g, () => ctx.dir)
-    .replace(/\{wslDir\}/g, () => wslDir)
-    .replace(/\{ranks\}/g, () => ranksStr);
+  return template.replace(/\{(file|stem|dir|wslDir|ranks)\}/g, (_match, key: string, offset: number) => {
+    if (key === 'ranks') return ranksStr;
+    const raw =
+      key === 'file' ? ctx.file : key === 'stem' ? ctx.stem : key === 'dir' ? ctx.dir : wslDir;
+    return quoteTemplateValueIfNeeded(raw, template, offset);
+  });
 }
 
 export function buildSingularityCommand(

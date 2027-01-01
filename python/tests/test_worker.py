@@ -149,3 +149,165 @@ def test_python_version_floor_probe_and_utf8_worker_roundtrip(tmp_path: Path) ->
     resp = json.loads(proc.stdout.strip().splitlines()[-1])
     assert resp["ok"] is True
     assert out_fwb.exists() and out_fwb.stat().st_size > 0
+
+
+def test_worker_lazy_steps_and_load_step(tmp_path: Path) -> None:
+    """Verify v0.18.0 worker lazySteps deferred loading + on-demand load_step."""
+    import struct
+
+    vtu_files = []
+    for k in range(4):
+        f = tmp_path / f"step_{k}.vtu"
+        f.write_text(
+            f"""<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+  <UnstructuredGrid>
+    <Piece NumberOfPoints="3" NumberOfCells="1">
+      <Points>
+        <DataArray type="Float32" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 0 1 0</DataArray>
+      </Points>
+      <Cells>
+        <DataArray type="Int32" Name="connectivity" format="ascii">0 1 2</DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">3</DataArray>
+        <DataArray type="UInt8" Name="types" format="ascii">5</DataArray>
+      </Cells>
+      <PointData>
+        <DataArray type="Float32" Name="TEMP" format="ascii">{k * 10} {k * 10 + 1} {k * 10 + 2}</DataArray>
+      </PointData>
+    </Piece>
+  </UnstructuredGrid>
+</VTKFile>
+""",
+            encoding="utf-8",
+        )
+        vtu_files.append(f)
+
+    pvd = tmp_path / "transient.pvd"
+    datasets_xml = "\n".join(
+        f'    <DataSet timestep="{k * 0.5}" file="step_{k}.vtu"/>' for k in range(4)
+    )
+    pvd.write_text(
+        f'<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n  <Collection>\n{datasets_xml}\n  </Collection>\n</VTKFile>\n',
+        encoding="utf-8",
+    )
+
+    out_init = tmp_path / "init.fwb"
+    out_step2 = tmp_path / "step2.fwb"
+    r1 = worker.handle_request(
+        {"id": "lz1", "cmd": "load", "inputPath": str(pvd), "outPath": str(out_init), "lazySteps": True}
+    )
+    assert r1["ok"] is True
+    assert r1["deferredSteps"] == 4
+    raw1 = out_init.read_bytes()
+    assert raw1[:4] == b"FWB1"
+    hdr_len = struct.unpack("<I", raw1[4:8])[0]
+    hdr1 = json.loads(raw1[8 : 8 + hdr_len].decode("utf-8"))
+    assert len(hdr1["timesteps"]) == 4
+    assert hdr1["timesteps"][0]["numPoints"] == 3
+    assert hdr1["timesteps"][1]["metadata"].get("deferred") is True
+    assert hdr1["timesteps"][2]["metadata"].get("deferred") is True
+
+    r2 = worker.handle_request(
+        {"id": "lz2", "cmd": "load_step", "inputPath": str(pvd), "stepIndex": 2, "outPath": str(out_step2)}
+    )
+    assert r2["ok"] is True
+    raw2 = out_step2.read_bytes()
+    hdr2_len = struct.unpack("<I", raw2[4:8])[0]
+    hdr2 = json.loads(raw2[8 : 8 + hdr2_len].decode("utf-8"))
+    assert len(hdr2["timesteps"]) == 1
+    assert hdr2["timesteps"][0]["numPoints"] == 3
+    assert abs(hdr2["timesteps"][0]["timeValue"] - 1.0) < 1e-6
+
+    # Out-of-range load_step returns ok=False cleanly without raising
+    r_bad_neg = worker.handle_request(
+        {"id": "lz3", "cmd": "load_step", "inputPath": str(pvd), "stepIndex": -1, "outPath": str(out_step2)}
+    )
+    assert r_bad_neg["ok"] is False
+    r_bad_hi = worker.handle_request(
+        {"id": "lz4", "cmd": "load_step", "inputPath": str(pvd), "stepIndex": 99, "outPath": str(out_step2)}
+    )
+    assert r_bad_hi["ok"] is False
+
+
+def test_odb_extract_bulk_data_blocks_shell_spos_sneg_separation(tmp_path: Path) -> None:
+    """Verify v0.18.0 ODB extractor uses bulkDataBlocks and preserves SPOS/SNEG/ENV_MAX shell bending stresses."""
+    import os
+    import numpy as np
+    from fem_workbench_core.readers.odb_reader import _ODB_EXTRACT_SCRIPT
+
+    mock_pkg = tmp_path / "mock_py"
+    mock_pkg.mkdir()
+    (mock_pkg / "odbAccess.py").write_text(
+        """
+import numpy as np
+
+class _Obj:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+def openOdb(path, readOnly=True):
+    nodes = [
+        _Obj(label=1, coordinates=(0.0, 0.0, 0.0)),
+        _Obj(label=2, coordinates=(1.0, 0.0, 0.0)),
+        _Obj(label=3, coordinates=(1.0, 1.0, 0.0)),
+        _Obj(label=4, coordinates=(0.0, 1.0, 0.0)),
+    ]
+    elems = [
+        _Obj(label=10, type="S4R", connectivity=(1, 2, 3, 4)),
+        _Obj(label=11, type="S4R", connectivity=(1, 2, 3, 4)),
+    ]
+    inst = _Obj(name="PART-1-1", nodes=nodes, elements=elems, nodeSets={}, elementSets={}, surfaces={})
+    ra = _Obj(instances={"PART-1-1": inst}, nodeSets={}, elementSets={}, surfaces={})
+
+    blk_spos = _Obj(
+        position="INTEGRATION_POINT",
+        instance=inst,
+        elementLabels=np.array([10], dtype=np.int32),
+        sectionPoint=_Obj(description="SPOS, (fraction = 1.0)"),
+        data=np.array([[100.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+    )
+    blk_sneg = _Obj(
+        position="INTEGRATION_POINT",
+        instance=inst,
+        elementLabels=np.array([10], dtype=np.int32),
+        sectionPoint=_Obj(description="SNEG, (fraction = -1.0)"),
+        data=np.array([[-100.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+    )
+    blk_solid = _Obj(
+        position="INTEGRATION_POINT",
+        instance=inst,
+        elementLabels=np.array([11], dtype=np.int32),
+        sectionPoint=None,
+        data=np.array([[55.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+    )
+    fo_s = _Obj(componentLabels=["S11", "S22", "S33", "S12"], bulkDataBlocks=[blk_spos, blk_sneg], values=[])
+    fo_mix = _Obj(componentLabels=["S11", "S22", "S33", "S12"], bulkDataBlocks=[blk_solid, blk_spos], values=[])
+    frame = _Obj(frameValue=1.0, fieldOutputs={"S": fo_s, "S_MIX": fo_mix})
+    step = _Obj(frames=[frame])
+    return _Obj(rootAssembly=ra, steps={"Step-1": step}, close=lambda: None)
+""",
+        encoding="utf-8",
+    )
+
+    script = tmp_path / "extract_odb.py"
+    script.write_text(_ODB_EXTRACT_SCRIPT, encoding="utf-8")
+    out_npz = tmp_path / "out.npz"
+    env = {**os.environ, "PYTHONPATH": str(mock_pkg)}
+    subprocess.run(
+        [sys.executable, str(script), str(tmp_path / "dummy.odb"), str(out_npz)],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    with np.load(str(out_npz), allow_pickle=False) as arc:
+        meta = json.loads(arc["__meta_json__"].tolist()[0])
+        fields = {f["name"]: arc[f["key"]] for f in meta["steps"][0]["fields"]}
+        assert "S [SPOS]" in fields and "S [SNEG]" in fields and "S [ENV_MAX]" in fields
+        assert abs(float(fields["S [SPOS]"][0, 0]) - 100.0) < 1e-4
+        assert abs(float(fields["S [SNEG]"][0, 0]) - (-100.0)) < 1e-4
+        assert abs(abs(float(fields["S [ENV_MAX]"][0, 0])) - 100.0) < 1e-4
+        # Mixed solid (sectionPoint=None) + single-SP shell (SPOS) must keep BOTH buckets
+        assert "S_MIX" in fields and "S_MIX [SPOS]" in fields and "S_MIX [ENV_MAX]" in fields
+        assert abs(float(fields["S_MIX"][1, 0]) - 55.0) < 1e-4
+        assert abs(float(fields["S_MIX [SPOS]"][0, 0]) - 100.0) < 1e-4

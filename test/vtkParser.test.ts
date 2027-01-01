@@ -2090,7 +2090,7 @@ test('v0.2.5 REX: .odb default editor priority, standalone odb_to_vtu.py executi
   const defaultViewer = pkg.contributes.customEditors.find((e: { viewType: string }) => e.viewType === 'femWorkbench.viewer');
   assert.equal(defaultViewer.priority, 'default');
   const pats = defaultViewer.selector.map((s: { filenamePattern: string }) => s.filenamePattern);
-  assert.ok(pats.includes('*.odb') && pats.includes('*.rst') && pats.includes('*.rth'));
+  assert.ok(pats.includes('*.odb'));
 
   const script = buildStandaloneOdbToVtuScript();
   assert.match(script, /from odbAccess import openOdb/);
@@ -3406,7 +3406,7 @@ test('v0.17.0 Abaqus Job Studio (.export_abaqus): parser, serializer, validator,
   // Cross-platform graceful terminate invocation (Windows .bat -> cmd.exe, Linux direct, invalid job rejected)
   assert.deepEqual(buildAbaqusTerminateInvocation('C:\\SIMULIA\\Commands\\abaqus.bat', 'bracket_1', 'win32'), {
     file: 'cmd.exe',
-    args: ['/d', '/s', '/c', 'C:\\SIMULIA\\Commands\\abaqus.bat', 'terminate', 'job=bracket_1'],
+    args: ['/d', '/c', 'C:\\SIMULIA\\Commands\\abaqus.bat', 'terminate', 'job=bracket_1'],
   });
   assert.deepEqual(buildAbaqusTerminateInvocation('/opt/abaqus/Commands/abaqus', 'bracket_1', 'linux'), {
     file: '/opt/abaqus/Commands/abaqus',
@@ -3499,5 +3499,57 @@ test('v0.17.1 Abaqus Auto-Discovery & Version Ranking (Windows + Linux standard 
     );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('v0.18.0 Chief Engineer Hardening: safe template quoting, .rst/.rth not default editor, AWP_ROOT251', async () => {
+  // Space-containing paths are auto-quoted without double-quoting already-quoted placeholders
+  const expanded = expandCommandTemplate('cd {dir} && abaqus job={stem} input="{file}" cpus={ranks}', {
+    file: 'my bracket 1.inp',
+    stem: 'my bracket 1',
+    dir: '/tmp/my project dir',
+    ranks: 8,
+  });
+  assert.equal(
+    expanded,
+    'cd "/tmp/my project dir" && abaqus job="my bracket 1" input="my bracket 1.inp" cpus=8'
+  );
+  // Composite quoted placeholders & nested bash -lc quotes must never emit nested double-quotes
+  assert.equal(
+    expandCommandTemplate('python3 "{dir}/{file}"', {
+      file: 'my file.py',
+      stem: 'my file',
+      dir: '/tmp/my dir',
+    }),
+    'python3 "/tmp/my dir/my file.py"'
+  );
+  assert.equal(
+    expandCommandTemplate('wsl -d Ubuntu -- bash -lc "cd \'{wslDir}\' && python3 {file}"', {
+      file: 'my file.py',
+      stem: 'my file',
+      dir: 'C:\\My Models',
+    }),
+    'wsl -d Ubuntu -- bash -lc "cd \'/mnt/c/My Models\' && python3 my file.py"'
+  );
+
+  // package.json must not hijack *.rst / *.rth at default priority
+  const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')) as {
+    contributes: { customEditors: Array<{ viewType: string; selector: Array<{ filenamePattern: string }> }> };
+  };
+  const viewerEd = pkg.contributes.customEditors.find((e) => e.viewType === 'femWorkbench.viewer');
+  assert.ok(viewerEd);
+  const pats = viewerEd.selector.map((s) => s.filenamePattern);
+  assert.equal(pats.includes('*.rst'), false);
+  assert.equal(pats.includes('*.rth'), false);
+
+  // Dynamic AWP_ROOTxxx env detection (e.g. ANSYS 2025 R1 AWP_ROOT251)
+  const prev251 = process.env.AWP_ROOT251;
+  try {
+    process.env.AWP_ROOT251 = '/opt/ansys_inc/v251';
+    const diag = await buildProprietaryOfflineError('/tmp/fake_model.rst', '');
+    assert.equal(diag.canInvokePythonBridge, true);
+  } finally {
+    if (prev251 === undefined) delete process.env.AWP_ROOT251;
+    else process.env.AWP_ROOT251 = prev251;
   }
 });

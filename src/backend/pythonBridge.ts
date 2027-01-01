@@ -27,6 +27,7 @@ interface WorkerResponse {
   ok?: boolean;
   payloadPath?: string;
   warnings?: string[];
+  deferredSteps?: number;
   error?: string;
 }
 
@@ -475,7 +476,8 @@ export class PythonBridge implements vscode.Disposable {
 
   private async runWorkerRequest(
     payload: Record<string, unknown>,
-    token?: vscode.CancellationToken
+    token?: vscode.CancellationToken,
+    timeoutMs = 120_000
   ): Promise<WorkerResponse> {
     if (token?.isCancellationRequested) {
       throw new Error('Operation cancelled.');
@@ -503,9 +505,9 @@ export class PythonBridge implements vscode.Disposable {
           if (this.workerPending.delete(id)) {
             sub?.dispose();
             this.killWorker();
-            reject(new Error(`Python backend worker timed out after 120s (${py}).`));
+            reject(new Error(`Python backend worker timed out after ${Math.round(timeoutMs / 1000)}s (${py}).`));
           }
-        }, 120_000);
+        }, timeoutMs);
         this.workerPending.set(id, {
           resolve: (r) => {
             clearTimeout(timer);
@@ -542,19 +544,23 @@ export class PythonBridge implements vscode.Disposable {
     tmpPrefix: string,
     outFileName: string,
     workerReq: Record<string, unknown>,
-    token?: vscode.CancellationToken
-  ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
+    token?: vscode.CancellationToken,
+    timeoutMs?: number
+  ): Promise<{ bytes: Uint8Array; warnings: string[]; deferredSteps?: number }> {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), tmpPrefix));
     const outPath = path.join(tmpDir, outFileName);
     try {
-      const parsed = await this.runWorkerRequest({ ...workerReq, outPath }, token);
+      const parsed = await this.runWorkerRequest({ ...workerReq, outPath }, token, timeoutMs);
       const buf = await fs.readFile(outPath);
       const warnings = Array.isArray(parsed.warnings)
         ? parsed.warnings.filter((w): w is string => typeof w === 'string')
         : [];
+      const deferredSteps =
+        typeof parsed.deferredSteps === 'number' && parsed.deferredSteps > 0 ? parsed.deferredSteps : undefined;
       return {
         bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
         warnings,
+        deferredSteps,
       };
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
@@ -572,17 +578,44 @@ export class PythonBridge implements vscode.Disposable {
 
   public async loadFwbPayload(
     filePath: string,
-    token?: vscode.CancellationToken
-  ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
+    token?: vscode.CancellationToken,
+    opts?: { lazySteps?: boolean; timeoutMs?: number }
+  ): Promise<{ bytes: Uint8Array; warnings: string[]; deferredSteps?: number }> {
+    const ext = path.extname(filePath).toLowerCase();
+    // Commercial .odb extraction (local Abaqus or Remote SSH) needs up to 360s to outlive odb_reader.py's 180s/300s subprocess timeouts
+    const effectiveTimeout = opts?.timeoutMs ?? (ext === '.odb' ? 360_000 : undefined);
     return this.runFwbCommand(
       'fwb-',
       'payload.fwb',
       {
         cmd: 'load',
         inputPath: filePath,
+        lazySteps: Boolean(opts?.lazySteps),
         compress: this.shouldCompressWire() ? 'auto' : 'never',
       },
-      token
+      token,
+      effectiveTimeout
+    );
+  }
+
+  public async loadFwbStepPayload(
+    filePath: string,
+    stepIndex: number,
+    token?: vscode.CancellationToken
+  ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
+    const ext = path.extname(filePath).toLowerCase();
+    const effectiveTimeout = ext === '.odb' ? 360_000 : undefined;
+    return this.runFwbCommand(
+      'fwb-step-',
+      'step.fwb',
+      {
+        cmd: 'load_step',
+        inputPath: filePath,
+        stepIndex,
+        compress: this.shouldCompressWire() ? 'auto' : 'never',
+      },
+      token,
+      effectiveTimeout
     );
   }
 

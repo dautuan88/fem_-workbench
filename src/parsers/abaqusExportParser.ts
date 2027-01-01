@@ -230,7 +230,7 @@ export function buildAbaqusTerminateInvocation(
   const job = jobName.trim();
   if (!bin || !job || !/^[A-Za-z0-9_.-]+$/.test(job)) return null;
   if (platform === 'win32' && /\.(?:bat|cmd)$/i.test(bin)) {
-    return { file: 'cmd.exe', args: ['/d', '/s', '/c', bin, 'terminate', `job=${job}`] };
+    return { file: 'cmd.exe', args: ['/d', '/c', bin, 'terminate', `job=${job}`] };
   }
   return { file: bin, args: ['terminate', `job=${job}`] };
 }

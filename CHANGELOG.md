@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.0] - 2027-01-01
+
+### Fixed & Improved (Chief Engineer Hardening — Large Models, Shell `.odb` Physics & Cross-Platform Safety)
+- **Lazy Multi-Step Streaming & Bounded LRU Cache (`python/fem_workbench_core/worker.py`, `src/backend/pythonBridge.ts`, `src/editors/femViewerProvider.ts`)**:
+  - Extended lazy per-timestep streaming (`cmd: "load"` with `lazySteps: true` + `cmd: "load_step"`) beyond `.pvd` to all multi-step Python-loaded datasets (`.rmed`, `.xdmf`, `.odb`), streaming step `0` immediately and fetching steps `1..N-1` on demand.
+  - Added an 8-step LRU eviction cap to `lazyPvdStepCache` so scrubbing long transient simulations no longer grows Extension Host RAM unboundedly.
+- **Abaqus `.odb` Physics, Speed & Runtime Robustness (`python/fem_workbench_core/readers/odb_reader.py`, `src/solvers/abaqusRunner.ts`, `src/parsers/abaqusExportParser.ts`, `src/backend/pythonBridge.ts`)**:
+  - Upgraded `.odb` extraction to vectorized `fo.bulkDataBlocks` (with `fo.values` fallback) and compressed `.npz` output (`np.savez_compressed`).
+  - **Shell Bending Physics Fix**: Separated multi-section-point shell outputs (`SPOS`, `SNEG`, `MID`, plus max-magnitude `[ENV_MAX]`) instead of averaging opposite top/bottom bending fibers to zero.
+  - Aligned Python worker timeout for `.odb` loads to `360s` (outliving `odb_reader.py`'s `180s` local / `300s` SSH subprocess timeouts), wrapped Windows `.bat`/`.cmd` invocations with `cmd.exe /d /c` (safe for paths with spaces), and added stale `<job>.lck` detection with 1-click **Delete `.lck` & Run** before launching Abaqus jobs.
+- **ANSYS `.rst`/`.rth` & Custom Command Template Quoting (`package.json`, `src/parsers/proprietaryHandler.ts`, `src/solvers/solverRuntimeAdapter.ts`)**:
+  - Removed `*.rst` and `*.rth` from `"priority": "default"` custom editor selectors so VS Code no longer hijacks those files into an error stub; updated ANSYS environment detection to match any `AWP_ROOTxxx` version variable (not only `AWP_ROOT241`).
+  - Auto-quoted `{file}`, `{dir}`, `{wslDir}`, and `{stem}` in `expandCommandTemplate` whenever values contain spaces (without double-quoting already-quoted placeholders).
+
 ## [0.17.2] - 2027-01-01
 
 ### Fixed

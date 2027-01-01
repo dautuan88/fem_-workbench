@@ -7,12 +7,15 @@ import json
 import os
 import sys
 from collections import OrderedDict
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from .converters import export_fwb_payload, load_fem_dataset
 from .gmsh_runner import run_gmsh_workflow
-from .schema import FemDataset
+from .schema import FemDataset, FemTimeStep
 from .surface import slice_volumetric_dataset
 
 MAX_CACHED_DATASETS = 2
@@ -63,7 +66,48 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
 
     if cmd == "load":
         ds = _load_cached(str(req["inputPath"]), include_volume=False, subdivide_quadratic=subdiv)
-        out_path = export_fwb_payload(ds, str(req["outPath"]), compress=str(req.get("compress", "never")))
+        lazy_steps = bool(req.get("lazySteps", False))
+        export_ds = ds
+        deferred_count = 0
+        if lazy_steps and len(ds.timesteps) > 2:
+            empty_pts = np.empty((0, 3), dtype=np.float32)
+            empty_idx = np.empty(0, dtype=np.uint32)
+            first = ds.timesteps[0]
+            stub_steps = [first]
+            for ts in ds.timesteps[1:]:
+                stub_steps.append(
+                    FemTimeStep(
+                        step_index=ts.step_index,
+                        time_value=ts.time_value,
+                        label=ts.label,
+                        points=empty_pts,
+                        polys=empty_idx,
+                        lines=empty_idx,
+                        num_volume_cells=ts.num_volume_cells,
+                        num_surface_cells=ts.num_surface_cells,
+                        cell_types_summary=dict(ts.cell_types_summary),
+                        fields={},
+                        metadata={"deferred": True},
+                    )
+                )
+            export_ds = replace(ds, timesteps=stub_steps)
+            deferred_count = len(ds.timesteps)
+        out_path = export_fwb_payload(export_ds, str(req["outPath"]), compress=str(req.get("compress", "never")))
+        return {
+            "id": req_id,
+            "ok": True,
+            "payloadPath": str(out_path),
+            "warnings": ds.warnings,
+            "deferredSteps": deferred_count,
+        }
+
+    if cmd == "load_step":
+        ds = _load_cached(str(req["inputPath"]), include_volume=False, subdivide_quadratic=subdiv)
+        step_idx = int(req.get("stepIndex", 0))
+        if step_idx < 0 or step_idx >= len(ds.timesteps):
+            return {"id": req_id, "ok": False, "error": f"Timestep index {step_idx} out of range (0..{len(ds.timesteps) - 1})"}
+        single_ds = replace(ds, timesteps=[ds.timesteps[step_idx]])
+        out_path = export_fwb_payload(single_ds, str(req["outPath"]), compress=str(req.get("compress", "never")))
         return {"id": req_id, "ok": True, "payloadPath": str(out_path), "warnings": ds.warnings}
 
     if cmd == "slice":
