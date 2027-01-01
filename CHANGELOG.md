@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.15.1] - 2027-01-01
+
+### Documentation
+- **Docker Quick Tips (`README.md`)**: Added concise cross-platform Docker guidance for **Linux** (`docker` group, automatic `-u uid:gid` file ownership, Spack `/opt/activate.sh`), **macOS Apple Silicon** (native ARM64 `dolfinx`, auto `--platform linux/amd64` + Rosetta tip for `Code_Aster`/`Salome`), **Windows** (WSL2 backend), multi-version tag switching, and HPC/Remote-SSH alternatives.
+
 ## [0.15.0] - 2027-01-01
 
 ### Removed & Simplified (Remove Salome-Meca & `.sif` Code_Aster/Salome Plumbing — Docker-First)

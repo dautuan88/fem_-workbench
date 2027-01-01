@@ -203,6 +203,13 @@ FEM Workbench never requires solvers on your local laptop and **never installs p
 - **Auto-Discovery**: GUI VS Code automatically probes standard Docker/Podman/Homebrew/Conda paths and discovers installed Conda `dolfinx` environments even when your workspace uses a separate `.venv` for Gmsh.
 - **Visualizer-Only Mode**: On restricted corporate laptops without admin rights, switch **Status Bar → `FEM: Visualizer Mode`** (`femWorkbench.operatingMode = "visualizer-only"`) to silence all solver prompts while keeping full Zero-Python 3D visualization active.
 
+#### Docker Quick Tips (Linux / macOS / Windows)
+- **Linux**: Add your user to the `docker` group (`sudo usermod -aG docker $USER`, then re-login) or use rootless Podman. FEM Workbench automatically runs Linux Docker containers with `-u uid:gid`, `HOME=/tmp`, `TMPDIR=/tmp`, `USER`, and `LOGNAME` so generated `.rmed`/`.med`/`.vtu`/`.pvd` files remain user-owned (never `root`) and auto-activates Spack (`/opt/activate.sh`) inside `simvia/code_aster:stable`.
+- **macOS (Apple Silicon M1–M4)**: `dolfinx/dolfinx:stable` runs natively on `linux/arm64`. For `simvia/code_aster` and `simvia/salome` (`linux/amd64`), FEM Workbench automatically adds `--platform linux/amd64`; enable **Use Rosetta for x86_64/amd64 emulation** in Docker Desktop for best performance.
+- **Windows**: Use **Docker Desktop (WSL2 backend)** or Podman. Keep large simulation workspaces on a fast local drive or inside the WSL2 filesystem for best I/O speed.
+- **Switching Solver Versions**: Pull any official tag (`simvia/code_aster:18.1.0`, `simvia/salome:9.16.0`, `dolfinx/dolfinx:v0.12.0`) and switch in 1 click via **Configure Solver Runner → Select Local Docker / Podman Image & Version**.
+- **No Docker / HPC Clusters**: Use **Native** binaries, **VS Code Remote - SSH**, or a **Custom Command Template** (e.g. `module load code_aster && run_aster {file}`).
+
 | Component | Linux | macOS (Intel / ARM64) | Windows |
 |---|---|---|---|
 | **Zero-Python Viewer & Editors** (`.vtu`/`.pvtu`/`.vtp`/`.vtk`/`.pvd`/`.med`/`.rmed`/`.msh`/`.geof`/`.ut`/`.inp`/`.cdb`/`.xdmf`) | Native | Native | Native |
